@@ -657,7 +657,7 @@ h1 {
   color: var(--icon-hover);
 }
 
-.regenerate-button.regenerate-empty,
+.regenerate-button.regenerate-labeled,
 .continue-button {
   width: auto;
   min-height: 32px;

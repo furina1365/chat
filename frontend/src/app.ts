@@ -911,12 +911,13 @@ function createMessageView(conversation: Conversation, message: Message) {
     actions.append(copy);
     const regenerate = document.createElement('button');
     regenerate.className = 'regenerate-button';
-    const emptyFailure = message.state === 'failed' && !message.content && !message.reasoning;
-    regenerate.title = emptyFailure ? '重新生成' : '重新生成这条回复';
+    const showRegenerateLabel = !message.content && !message.continue_from
+      && (message.state === 'failed' || message.state === 'interrupted');
+    regenerate.title = showRegenerateLabel ? '重新生成' : '重新生成这条回复';
     regenerate.setAttribute('aria-label', regenerate.title);
     regenerate.append(icon('retry'));
-    if (emptyFailure) {
-      regenerate.classList.add('regenerate-empty');
+    if (showRegenerateLabel) {
+      regenerate.classList.add('regenerate-labeled');
       regenerate.append('重新生成');
     }
     regenerate.addEventListener('click', () => regenerateReply(conversation));

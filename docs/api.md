@@ -73,7 +73,11 @@
 
 发送和重新生成需要 `provider`、`model`，可以指定 `reasoning_effort`。继续生成发送 `continue_message_id`（当前助手回复 ID）和 `continue_from`（历史返回的回复版本标识），服务端沿用原模型和思考强度。
 
-`GET /api/conversation` 和 `POST /api/conversation/select` 为当前可续写的回复返回 `continue_from`。已有正文的 DeepSeek 回复在停止、中断、失败或长度截断后可续写，直到达到正文与思考的总上限。续写保持用户消息和助手回复 ID，使用原问题、上下文和已保存的正文前缀。正在生成、版本变化或选中另一条回复时，新续写请求返回 409。
+`GET /api/conversation` 和 `POST /api/conversation/select` 为当前可续写的回复返回 `continue_from`。已有正文的 DeepSeek 回复在停止、中断、失败或长度截断后可续写，直到达到正文与思考的总上限。DeepSeek Flash 及其旧名称 `deepseek-v4-flash`、`deepseek-v4-flash-vision-exp` 也可从仅有思考的回复续写。续写保持用户消息和助手回复 ID，使用原问题、上下文及已保存的前缀。正在生成、版本变化或选中另一条回复时，新续写请求返回 409。
+
+仅有思考时，原生续写请求把最后一条助手消息设置为 `prefix: true`、`content: ""`，并将已保存的思考填入 `reasoning_content`。两个旧名称由 DeepSeek 路由到同一 Flash 模型。[前缀接口](https://api-docs.deepseek.com/api/create-chat-completion/) · [模型列表](https://api-docs.deepseek.com/quick_start/pricing/)
+
+模型没有仅思考续写能力，或上游明确拒绝思考前缀时，保留原思考和结束原因，历史省略 `continue_from`，可对原问题重新生成。明确拒绝使用错误码 `reasoning_prefix_unsupported`。连接失败和临时上游错误保留已保存内容及 `continue_from`，可用新的 `request_id` 继续生成。
 
 聊天请求的 request_id 为 1–80 位字母、数字、下划线或连字符。相同对话内同一 request_id 和相同问题只启动一次生成，内容不同时返回 409。已完成的重试返回已保存的回复；生成中的重试返回 409。失败或中断后重新生成使用新的 request_id。每个对话同时最多生成一条回复，不跨模型调用持有事务。
 

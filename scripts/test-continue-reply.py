@@ -38,10 +38,28 @@ class Model(FIRST["Model"]):
             self.server.calls[question].append((self.path, data))
             attempt = len(self.server.calls[question])
         try:
+            if continuation:
+                rejection = "This model does not support reasoning_content in the assistant prefix."
+                if case == "reasoning-rejected":
+                    return self.http_error(422, rejection)
+                if case == "reasoning-retry" and attempt == 2:
+                    return self.http_error(503, rejection)
+                if case == "reasoning-retry" and attempt == 3:
+                    return self.http_error(400, "reasoning_content must be a string.")
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            if data["model"] == "ordinary-model":
+            if case in ("reasoning-only", "reasoning-retry", "reasoning-interrupted") and continuation:
+                self.delta({"reasoning_content": " followed by more thought"})
+                self.delta({"content": "The answer"})
+                self.end_stream("stop")
+            elif case.startswith("reasoning-") and attempt == 1:
+                self.delta({"reasoning_content": "First thought"})
+                if case == "reasoning-interrupted":
+                    self.wait_for_disconnect()
+                else:
+                    self.end_stream("length")
+            elif data["model"] == "ordinary-model":
                 self.delta({"content": "sibling"})
                 self.end_stream("length")
             elif question.startswith("follow-up:"):
@@ -94,6 +112,11 @@ class Model(FIRST["Model"]):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def http_error(self, status, message):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"error": {"message": message}}).encode())
 
     def wait_for_release(self, question, phase):
         while not self.server.stopping.is_set() and not self.server.gates[question, phase].wait(0.05):
@@ -298,6 +321,110 @@ def accumulated_limit(chat, _model, _start_peer):
             "the combined cap did not retain the exact saved and accepted text")
 
 
+def reasoning_only(chat, model, _start_peer):
+    question = "reasoning-only:" + uuid.uuid4().hex
+    chat_id = conversation(chat, question)
+    original = complete(chat, send_question(chat_id, question, reasoning_effort="max"))
+    require(original[-1][0] == "error" and "长度" in original[-1][1]["error"], str(original))
+    user, partial = history(chat, chat_id)["messages"]
+    require(partial["content"] == "" and partial["reasoning"] == "First thought" and
+            partial["finish_reason"] == "length" and partial.get("continue_from"), str(partial))
+    frames = complete(chat, continuation(chat_id, partial))
+    require([event for event, _ in frames] == ["meta", "reasoning_delta", "delta", "done"] and
+            frames[0][1]["assistant_message_id"] == partial["id"] and
+            frames[0][1]["user_message_id"] == user["id"] and
+            frames[1][1]["text"] == " followed by more thought", str(frames))
+    saved_user, saved = history(chat, chat_id)["messages"]
+    require(saved_user == user and saved["id"] == partial["id"] and
+            saved["state"] == "completed" and saved["finish_reason"] == "stop" and
+            saved["content"] == "The answer" and saved["reasoning"] == "First thought followed by more thought" and
+            "continue_from" not in saved, str(saved))
+    path, request_body = model.calls[question][1]
+    require(path == "/beta/chat/completions" and request_body["reasoning_effort"] == "max" and
+            request_body["thinking"] == {"type": "enabled"} and
+            request_body["messages"] == [{"role": "user", "content": question},
+                                         {"role": "assistant", "content": "", "prefix": True,
+                                          "reasoning_content": "First thought"}], str(request_body))
+
+
+def reasoning_rejected(chat, model, _start_peer):
+    question = "reasoning-rejected:" + uuid.uuid4().hex
+    chat_id = conversation(chat, question)
+    complete(chat, send_question(chat_id, question))
+    user, partial = history(chat, chat_id)["messages"]
+    failed = continuation(chat_id, partial)
+    frames = complete(chat, failed)
+    require(frames[-1][0] == "error" and frames[-1][1]["code"] == "reasoning_prefix_unsupported", str(frames))
+    rejected = latest(chat, chat_id)
+    require(rejected["id"] == partial["id"] and rejected["content"] == "" and
+            rejected["reasoning"] == "First thought" and rejected["finish_reason"] == "length" and
+            rejected["state"] == "failed" and partial["error"] in rejected["error"] and
+            "continue_from" not in rejected, str(rejected))
+    chat.api("/api/chat", 400, request(chat_id, continue_message_id=rejected["id"],
+                                       continue_from=failed["request_id"]))
+    frames = complete(chat, request(chat_id, provider="ordinary", model="ordinary-model",
+                                    regenerate_message_id=user["id"]))
+    require(frames[-1][0] == "done" and latest(chat, chat_id)["content"] == "sibling" and
+            len(model.calls[question]) == 3, "regeneration did not use the original question")
+    selected, _ = chat.api("/api/conversation/select", 200,
+                            {"conversation_id": chat_id, "message_id": rejected["id"]})
+    require(selected["messages"][-1]["reasoning"] == rejected["reasoning"] and
+            "continue_from" not in selected["messages"][-1], "selecting the saved reply restored an unsupported action")
+
+
+def reasoning_interrupted(chat, _model, _start_peer):
+    question = "reasoning-interrupted:" + uuid.uuid4().hex
+    chat_id = conversation(chat, question)
+    with stream(chat, send_question(chat_id, question)) as frames:
+        reply_id = next(frames)[1]["assistant_message_id"]
+        require(next(frames) == ("reasoning_delta", {"text": "First thought"}), "missing the first thought")
+    partial = settled_history(chat, chat_id)["messages"][-1]
+    require(partial["id"] == reply_id and partial["state"] == "interrupted" and
+            partial["reasoning"] == "First thought" and not partial["content"] and partial.get("continue_from"),
+            str(partial))
+    frames = complete(chat, continuation(chat_id, partial))
+    require(frames[-1][0] == "done" and latest(chat, chat_id)["id"] == reply_id,
+            "could not continue the interrupted thought in place")
+
+
+def reasoning_retry(chat, model, _start_peer):
+    question = "reasoning-retry:" + uuid.uuid4().hex
+    chat_id = conversation(chat, question)
+    complete(chat, send_question(chat_id, question))
+    partial = latest(chat, chat_id)
+    for _ in range(2):
+        candidate = continuation(chat_id, partial)
+        frames = complete(chat, candidate)
+        require(frames[-1][0] == "error" and frames[-1][1]["code"] == "generation_failed", str(frames))
+        saved = latest(chat, chat_id)
+        revision = saved.get("continue_from")
+        require(saved["id"] == partial["id"] and saved["reasoning"] == "First thought" and
+                saved["content"] == "" and saved["finish_reason"] == "length" and saved["state"] == "failed" and
+                revision and revision != partial["continue_from"], str(saved))
+        partial = saved
+    frames = complete(chat, continuation(chat_id, partial))
+    saved = latest(chat, chat_id)
+    require(frames[-1][0] == "done" and saved["content"] == "The answer" and
+            saved["reasoning"] == "First thought followed by more thought" and len(model.calls[question]) == 4,
+            f"retry did not continue the original reasoning exactly once: {saved}")
+
+
+def reasoning_model_unsupported(chat, model, _start_peer):
+    question = "reasoning-model-unsupported:" + uuid.uuid4().hex
+    chat_id = conversation(chat, question)
+    initial = request(chat_id, provider="ordinary", model="ordinary-model", content=question)
+    complete(chat, initial)
+    user, saved = history(chat, chat_id)["messages"]
+    require(saved["reasoning"] == "First thought" and saved["content"] == "" and
+            saved["finish_reason"] == "length" and "continue_from" not in saved, str(saved))
+    chat.api("/api/chat", 400, request(chat_id, continue_message_id=saved["id"],
+                                       continue_from=initial["request_id"]))
+    frames = complete(chat, request(chat_id, provider="ordinary", model="ordinary-model",
+                                    regenerate_message_id=user["id"]))
+    require(frames[-1][0] == "done" and latest(chat, chat_id)["content"] == "sibling" and
+            len(model.calls[question]) == 2, "regeneration did not use the original question")
+
+
 def stale(chat, model, start_peer):
     question = "stale:" + uuid.uuid4().hex
     username = "continue_" + uuid.uuid4().hex[:12]
@@ -343,7 +470,10 @@ def stale(chat, model, start_peer):
 
 
 CASES = {"same-reply": same_reply, "repeat": repeat, "disconnect": disconnect, "branch": branch,
-         "accumulated-limit": accumulated_limit, "stale": stale}
+         "accumulated-limit": accumulated_limit, "stale": stale, "reasoning-only": reasoning_only,
+         "reasoning-rejected": reasoning_rejected, "reasoning-retry": reasoning_retry,
+         "reasoning-interrupted": reasoning_interrupted,
+         "reasoning-model-unsupported": reasoning_model_unsupported}
 
 
 def run_backend(name, binary, ports, cases):

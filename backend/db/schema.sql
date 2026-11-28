@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS messages (
   model_provider TEXT NULL,
   model_name TEXT NULL,
   reasoning_effort VARCHAR(8) CHARACTER SET ascii NULL,
+  reasoning_prefix_unsupported BOOLEAN NOT NULL DEFAULT FALSE,
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL,
   KEY messages_conversation (conversation_id, id),

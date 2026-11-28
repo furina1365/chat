@@ -189,7 +189,7 @@ def unexpected_end(chat, case):
         require(next(events)[0] == "meta", "missing meta")
         require(next(events) == ("delta", {"text": FIRST_TEXT}), "missing partial content")
         terminal, payload = next(events)
-        require(terminal == "error" and payload["error"] == "模型流意外中断，请重新生成。",
+        require(terminal == "error" and payload["error"] == "模型流意外中断，请重试。",
                 f"expected a stream interruption, got {terminal}: {payload}")
         answer = history(chat, conversation)["messages"][-1]
         require(answer["state"] == "failed" and answer["content"] == FIRST_TEXT
