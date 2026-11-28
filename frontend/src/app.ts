@@ -112,13 +112,14 @@ function unsavedFailureMessage(error: unknown): string {
   return errorMessage(error);
 }
 function api<P extends keyof GetResponses>(path: P): Promise<GetResponses[P]>;
-function api<P extends keyof PostContracts>(path: P, body: PostContracts[P]['body']): Promise<PostContracts[P]['response']>;
-async function api(path: string, body?: object): Promise<unknown> {
+function api<P extends keyof PostContracts>(path: P, body: PostContracts[P]['body'], signal?: AbortSignal): Promise<PostContracts[P]['response']>;
+async function api(path: string, body?: object, signal?: AbortSignal): Promise<unknown> {
   const epoch = authEpoch;
   const response = await fetch(`${apiBase}${path}`, {
     method: body === undefined ? 'GET' : 'POST', credentials: 'include',
     headers: body === undefined ? {} : { 'Content-Type': 'application/json', 'X-Chat-Request': '1' },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
   const data: unknown = await response.json().catch(() => ({}));
   if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
@@ -242,6 +243,10 @@ function applyConversation(conversation: Conversation, data: GetResponses[`/api/
   conversationErrors.delete(conversation.id);
   Object.assign(conversation, data.conversation, { loaded: true });
   updateConversationMessages(conversation, data.messages);
+  const action = pendingReplyActions.get(conversation.id);
+  if (action && 'answerId' in action && !pending.has(conversation.id) && !matchingPendingReplyAction(conversation)) {
+    pendingReplyActions.delete(conversation.id);
+  }
   failures.delete(conversation.id);
   scheduleConversationPoll(conversation);
 }
@@ -876,6 +881,7 @@ function createMessageView(conversation: Conversation, message: Message) {
   article.setAttribute('aria-label', message.role === 'user' ? '你' : 'AI 的回复');
   if (message.role === 'user') article.textContent = message.content;
   else {
+    const hasBody = Boolean(message.content.trim());
     const content = document.createElement('div');
     content.className = 'message-content';
     renderContent(content, message.content);
@@ -886,7 +892,7 @@ function createMessageView(conversation: Conversation, message: Message) {
     copy.title = '复制回复';
     copy.setAttribute('aria-label', '复制回复');
     copy.append(icon('copy'));
-    copy.hidden = !message.content.trim();
+    copy.hidden = !hasBody;
     copy.addEventListener('click', async () => {
       try {
         if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(message.content);
@@ -911,7 +917,7 @@ function createMessageView(conversation: Conversation, message: Message) {
     actions.append(copy);
     const regenerate = document.createElement('button');
     regenerate.className = 'regenerate-button';
-    const showRegenerateLabel = !message.content && !message.continue_from
+    const showRegenerateLabel = !hasBody && !message.continue_from
       && (message.state === 'failed' || message.state === 'interrupted');
     regenerate.title = showRegenerateLabel ? '重新生成' : '重新生成这条回复';
     regenerate.setAttribute('aria-label', regenerate.title);
@@ -933,12 +939,12 @@ function createMessageView(conversation: Conversation, message: Message) {
     const versions = replyVersionPicker(conversation, message);
     if (versions) actions.append(versions);
     const interrupted = message.state !== 'generating' && message.interrupted;
-    if (message.reasoning) {
-      const state = message.state === 'generating' && !message.content ? 'thinking'
-        : interrupted && !message.content ? 'interrupted' : 'done';
+    if (message.reasoning?.trim()) {
+      const state = message.state === 'generating' && !hasBody ? 'thinking'
+        : interrupted && !hasBody ? 'interrupted' : 'done';
       article.append(reasoningBlock(message, message.reasoning, state));
     }
-    if (message.content) article.append(content);
+    if (hasBody) article.append(content);
     if (message.error || message.truncated || interrupted) {
       const note = document.createElement('p');
       note.className = 'truncated-note';
@@ -999,7 +1005,9 @@ function renderPendingReply() {
   streamElement?.remove();
   streamElement = null;
   const flight = pending.get(activeId);
-  if (flight && (flight.text || flight.reasoning || flight.continueId)) {
+  const hasBody = Boolean(flight?.text.trim());
+  const hasReasoning = Boolean(flight?.reasoning.trim());
+  if (flight && (hasBody || hasReasoning || flight.continueId)) {
     const article = document.createElement('article');
     article.className = 'message assistant streaming';
     if (flight.continueId) article.dataset.messageId = flight.continueId;
@@ -1007,8 +1015,8 @@ function renderPendingReply() {
     const content = document.createElement('div');
     content.className = 'message-content';
     renderContent(content, flight.text);
-    if (flight.reasoning) article.append(reasoningBlock(flight, flight.reasoning, flight.text ? 'done' : 'thinking'));
-    if (flight.text) article.append(content);
+    if (hasReasoning) article.append(reasoningBlock(flight, flight.reasoning, hasBody ? 'done' : 'thinking'));
+    if (hasBody) article.append(content);
     streamElement = article;
   } else if (flight) {
     const waiting = document.createElement('div');
@@ -1029,7 +1037,7 @@ function updateComposer() {
   const unloaded = activeId !== null && !conversation?.loaded;
   const waiting = pending.has(activeId);
   const flight = pending.get(activeId);
-  const thinking = flight?.reasoning && !flight.text;
+  const thinking = flight?.reasoning.trim() && !flight.text.trim();
   const saving = Boolean(flight && !flight.assistantId && !flight.regenerate && !flight.continueId);
   const unanswered = conversation?.messages.at(-1)?.role === 'user';
   const remote = isGenerating(conversation);
@@ -1296,12 +1304,19 @@ modelMenu.addEventListener('focusout', (event) => {
 });
 window.addEventListener('resize', positionModelMenu);
 $('#reload-models').addEventListener('click', loadModels);
-stopButton.addEventListener('click', () => {
-  const flight = pending.get(activeId);
-  if (flight && !flight.stopped && !flight.finished) {
-    flight.stopped = true;
+stopButton.addEventListener('click', async () => {
+  const conversationId = activeId;
+  if (!conversationId) return;
+  const flight = pending.get(conversationId);
+  if (!flight || flight.stopped || flight.finished) return;
+  flight.stopped = true;
+  updateComposer();
+  try {
+    await api('/api/chat/stop', { conversation_id: conversationId, request_id: flight.requestId }, AbortSignal.timeout(400));
+  } catch {
+    // The stream abort also cancels a request that never registered or reached another instance.
+  } finally {
     flight.controller.abort();
-    updateComposer();
   }
 });
 
@@ -1365,10 +1380,16 @@ function paintStream(id: string) {
   });
 }
 
-function validateChatContext(messages: readonly Pick<Message, 'content'>[]) {
+function validateChatContext(messages: readonly Pick<Message, 'role' | 'content'>[]) {
   const encoder = new TextEncoder();
-  const bytes = messages.reduce((size, message) => size + encoder.encode(message.content).byteLength, 0);
-  if (messages.length <= 200 && bytes <= 240 * 1024) return true;
+  let userBytes = 0;
+  let assistantBytes = 0;
+  for (const message of messages) {
+    const bytes = encoder.encode(message.content).byteLength;
+    if (message.role === 'user') userBytes += bytes;
+    else assistantBytes += bytes;
+  }
+  if (messages.length <= 200 && userBytes <= 240 * 1024 && assistantBytes <= 4 * 1024 * 1024) return true;
   formError = '对话内容过长，请新建对话继续。';
   updateComposer();
   return false;
@@ -1437,12 +1458,13 @@ function reconcileUnconfirmedReply(
       request.rejected = true;
     }
   } else {
-    pendingReplyActions.delete(id);
     if ('answerId' in request) {
+      if (matchingPendingReplyAction(conversation) === request) return;
+      pendingReplyActions.delete(id);
       if (!refreshed) failures.set(id, request.error);
-      else if (answer?.continue_from === request.revision) formError = request.error;
       return;
     }
+    pendingReplyActions.delete(id);
     const completedDuringRetry = existingRequest && answer?.role === 'assistant' && answer.state === 'completed'
       && answer.id !== request.previousAssistantId;
     if (!completedDuringRetry && latestQuestionId(conversation) === request.questionId) {
@@ -1469,7 +1491,8 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
 
   const epoch = authEpoch;
   const flight: PendingReply = {
-    controller: new AbortController(), text: prefix?.content || '', reasoning: prefix?.reasoning || '',
+    controller: new AbortController(), requestId: request.requestId,
+    text: prefix?.content || '', reasoning: prefix?.reasoning || '',
     regenerate: 'questionId' in request, continueId: continuing ? request.answerId : undefined,
     stopped: false, finished: false,
   };
@@ -1547,7 +1570,7 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
         if (!retry || continuing) {
           const reply: Message = {
             ...prefix, id: flight.assistantId, state: 'completed', role: 'assistant',
-            content: flight.text || '模型拒绝回答此问题。', reasoning: flight.reasoning,
+            content: flight.text.trim() ? flight.text : flight.text + '模型拒绝回答此问题。', reasoning: flight.reasoning,
             finish_reason: data.finish_reason, truncated: data.truncated === true,
             error: '', interrupted: false, continue_from: undefined,
           };
@@ -1582,7 +1605,7 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
           interrupted: true, error: savedFlightError, continue_from: undefined,
         };
       } else if (!continuing && !retry && !flight.regenerate && !flight.finished && flight.assistantId
-        && (flight.text || flight.reasoning)) {
+        && (flight.text.trim() || flight.reasoning.trim())) {
         conversation.messages.push({ role: 'assistant', content: flight.text, reasoning: flight.reasoning, interrupted: true });
       }
     }
@@ -1617,7 +1640,7 @@ $('#chat-form').addEventListener('submit', async (event) => {
   const model = selectedModel(conversation);
   if (!text || prompt.disabled || !model || (existing && !existing.rejected) || (conversation && conversationBusy(conversation))
     || (!conversation && (activeId !== null || creatingConversation))) return;
-  if (!validateChatContext([...(conversation?.messages || []), { content: text }])) return;
+  if (!validateChatContext([...(conversation?.messages || []), { role: 'user', content: text }])) return;
   const reasoningEffort = selectedReasoningEffort(model, conversation);
   const epoch = authEpoch;
   if (!conversation) {

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -13,6 +14,20 @@ namespace history
   using ConversationId = std::uint64_t;
   using MessageId = std::uint64_t;
   using TimePoint = std::chrono::system_clock::time_point;
+
+  inline bool IsRequestId(std::string_view id)
+  {
+    return !id.empty() && id.size() <= 80 && id.find_first_not_of(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == id.npos;
+  }
+
+  struct GenerationRef
+  {
+    UserId user_id;
+    ConversationId conversation_id;
+    MessageId message_id;
+    std::string generation_id;
+  };
 
   enum class ErrorCode
   {

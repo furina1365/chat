@@ -68,6 +68,7 @@
 | GET /api/conversation/messages | conversation_id，可选 limit（1–500）、before | items、next_before；包含保留的旧分支 |
 | GET /api/conversation/context | conversation_id、last_message_id | items，沿 parent_id 读取上下文 |
 | POST /api/chat | conversation_id、request_id；stream 可选；content、regenerate_message_id、continue_message_id 三选一，详见下文 | 流式 SSE 或普通 JSON |
+| POST /api/chat/stop | conversation_id、正在生成的请求的 request_id | ok，标记主动停止并取消当前任务 |
 
 `GET /api/models` 为支持思考强度的 DeepSeek Chat Completions 模型返回 `reasoning_efforts: ["high", "max"]`。对应聊天请求可传 `reasoning_effort: "high"` 或 `"max"`，缺省为 `"high"`，两档均启用思考模式。给其他模型传该字段，或使用该模型未声明的档位，返回 `400 invalid_request`。
 
@@ -75,13 +76,19 @@
 
 `GET /api/conversation` 和 `POST /api/conversation/select` 为当前可续写的回复返回 `continue_from`。已有正文的 DeepSeek 回复在停止、中断、失败或长度截断后可续写，直到达到正文与思考的总上限。DeepSeek Flash 及其旧名称 `deepseek-v4-flash`、`deepseek-v4-flash-vision-exp` 也可从仅有思考的回复续写。续写保持用户消息和助手回复 ID，使用原问题、上下文及已保存的前缀。正在生成、版本变化或选中另一条回复时，新续写请求返回 409。
 
+DeepSeek 原生续写使用同源的 `/beta/chat/completions`。配置了代理挂载路径时保留该路径，如 `/deepseek/v1` 对应 `/deepseek/beta/chat/completions`。
+
 仅有思考时，原生续写请求把最后一条助手消息设置为 `prefix: true`、`content: ""`，并将已保存的思考填入 `reasoning_content`。两个旧名称由 DeepSeek 路由到同一 Flash 模型。[前缀接口](https://api-docs.deepseek.com/api/create-chat-completion/) · [模型列表](https://api-docs.deepseek.com/quick_start/pricing/)
+
+发给模型的历史上下文最多 200 条消息，用户正文累计最多 240 KiB，助手正文累计最多 4 MiB（均按 UTF-8 字节）。历史思考不计入上下文。续写使用的当前回复前缀受单条助手回复的正文与思考合计上限约束。
 
 模型没有仅思考续写能力，或上游明确拒绝思考前缀时，保留原思考和结束原因，历史省略 `continue_from`，可对原问题重新生成。明确拒绝使用错误码 `reasoning_prefix_unsupported`。连接失败和临时上游错误保留已保存内容及 `continue_from`，可用新的 `request_id` 继续生成。
 
 聊天请求的 request_id 为 1–80 位字母、数字、下划线或连字符。相同对话内同一 request_id 和相同问题只启动一次生成，内容不同时返回 409。已完成的重试返回已保存的回复；生成中的重试返回 409。失败或中断后重新生成使用新的 request_id。每个对话同时最多生成一条回复，不跨模型调用持有事务。
 
-流式请求获得模型队列名额后立即返回 `200` 和 SSE 注释 `: connected`。队列满时返回 JSON `503`。SSE 事件顺序为 `meta`（conversation_id、user_message_id、assistant_message_id）、`delta` / `reasoning_delta`（text）、`done`（finish_reason、truncated）。首段正文或思考保存后才推送。失败以 `error` 结束。上游因长度上限结束且没有正文时，已收到的思考和 `finish_reason=length` 保存在历史中。`done` 只在最终回复提交 MySQL 成功后发送。普通 JSON 含 reply、reasoning、finish_reason、消息 ID。续写的实时 SSE 只发送新增片段。已完成续写的幂等回放在 `meta` 中标记 `snapshot: true`，随后的增量合起来是该请求保存的完整快照。普通 JSON 始终返回当次请求的完整快照。重新生成在成功前保留原回答。中断或失败的新增分支仍可通过消息接口查询。
+主动停止请求须到达处理该生成的应用实例。账号、对话或请求标识不匹配，以及该任务已结束时，接口返回 404。历史状态为 `interrupted`，主动停止和客户端连接断开分别记录“生成已停止。”和“客户端连接已断开，生成已中断。”。浏览器最多等待停止请求 400ms，随后中止聊天连接。
+
+流式请求获得模型队列名额后立即返回 `200` 和 SSE 注释 `: connected`。队列满时返回 JSON `503`。SSE 事件顺序为 `meta`（conversation_id、user_message_id、assistant_message_id）、`delta` / `reasoning_delta`（text）、`done`（finish_reason、truncated）。首段正文或思考保存后才推送。失败以 `error` 结束。上游因长度上限结束且没有正文或正文只有空白时，已收到的思考和 `finish_reason=length` 保存在历史中。`done` 只在最终回复提交 MySQL 成功后发送。普通 JSON 含 reply、reasoning、finish_reason、消息 ID。续写的实时 SSE 只发送新增片段。已完成续写的幂等回放在 `meta` 中标记 `snapshot: true`，随后的增量合起来是该请求保存的完整快照。普通 JSON 始终返回当次请求的完整快照。重新生成在成功前保留原回答。中断或失败的新增分支仍可通过消息接口查询。
 
 原始 SSE 流、单条上游 SSE 事件、解包后的正文与思考合计大小分别计量。正文与思考合计上限为 4 MiB（UTF-8 字节）。上游流超出任一上限时发送 `error`，其 `code` 为 `generation_failed`，`error` 文本说明具体上限。历史保留已接收的合规增量，回复状态为 `failed`。
 

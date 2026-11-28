@@ -81,6 +81,7 @@ export interface HistoryCursor {
 
 export interface PendingReply {
   controller: AbortController;
+  requestId: string;
   text: string;
   reasoning: string;
   regenerate: boolean;
@@ -155,6 +156,7 @@ export interface PostContracts {
   '/api/auth/email/bind': { body: { email: string; code: string }; response: { user: User } };
   '/api/auth/email/unbind': { body: EmptyBody; response: { user: User } };
   '/api/conversations': { body: { title: string }; response: { conversation: ConversationSummary } };
+  '/api/chat/stop': { body: { conversation_id: string; request_id: string }; response: Ok };
   '/api/conversation/rename': { body: { conversation_id: string; title: string }; response: Ok };
   '/api/conversation/delete': { body: { conversation_id: string }; response: Ok };
   '/api/conversation/select': { body: { conversation_id: string; message_id: string }; response: { conversation: ConversationSummary; messages: Message[] } };

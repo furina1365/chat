@@ -24,6 +24,7 @@ HOST = SUITE["HOST"]
 require = SUITE["require"]
 wait_for = SUITE["wait_for"]
 FIRST_TEXT = "first fragment"
+WHITESPACE = " \n\t"
 
 
 class Model(BaseHTTPRequestHandler):
@@ -49,6 +50,8 @@ class Model(BaseHTTPRequestHandler):
             field = "reasoning_content" if case.endswith("reasoning") else "content"
             if case.startswith("first-"):
                 self.delta({field: ""})
+                if case == "first-after-whitespace":
+                    self.delta({field: WHITESPACE})
                 self.delta({field: FIRST_TEXT})
                 self.wait_for_disconnect()
             elif case.startswith("length-"):
@@ -144,16 +147,19 @@ def stream(chat, case, *, conversation=None, question_id=None):
 def first_output(chat, case):
     event = "reasoning_delta" if case == "first-reasoning" else "delta"
     field = "reasoning" if case == "first-reasoning" else "content"
+    prefix = WHITESPACE if case == "first-after-whitespace" else ""
     with stream(chat, case) as (conversation, events):
         meta_name, meta = next(events)
         require(meta_name == "meta", f"first event was {meta_name}")
+        if prefix:
+            require(next(events) == (event, {"text": prefix}), "expected the whitespace before the first fragment")
         require(next(events) == (event, {"text": FIRST_TEXT}), f"expected first {event}")
         in_progress = history(chat, conversation)["messages"][-1]
         require(in_progress["id"] == meta["assistant_message_id"], "unexpected in-progress message ID")
-        require(in_progress[field] == FIRST_TEXT,
+        require(in_progress[field] == prefix + FIRST_TEXT,
                 f"received {event}, but history has {in_progress[field]!r}")
     finished = settled_history(chat, conversation)["messages"][-1]
-    require(finished["state"] == "interrupted" and finished[field] == FIRST_TEXT,
+    require(finished["state"] == "interrupted" and finished[field] == prefix + FIRST_TEXT,
             f"reopened conversation lost the first {field}: {finished}")
 
 
@@ -244,6 +250,7 @@ def unsuccessful_regenerate(chat, case):
 CASES = {
     "first-reasoning": first_output,
     "first-content": first_output,
+    "first-after-whitespace": first_output,
     "length-content": length_ending,
     "length-reasoning": length_ending,
     "unexpected-end": unexpected_end,
