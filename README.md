@@ -38,13 +38,13 @@ python3 scripts/set-admin-password.py
 
 密码以 scrypt 哈希保存在 `auth.admin_password_hash`；留空时关闭管理登录。管理会话闲置一小时过期，更换密码并重启后旧管理会话失效。页面支持按用户名、邮箱或 ID 搜索、分页、修改用户名、停用/启用账号和退出用户全部设备。停用会撤销会话并阻止登录，保留对话记录。
 
-已有数据库在升级时按缺失的版本执行对应迁移（需 ALTER 权限）：
+已有数据库在启动新版本前，由具备表结构变更权限的数据库管理员 `example_db_admin` 按缺失的版本执行对应迁移：
 
 ```bash
 # 缺少用户管理字段时执行
-mysql -h 127.0.0.1 -u example_user -p example_db < backend/db/migrations/20261114-admin.sql
+mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261114-admin.sql
 # 升级到支持回复续写的版本时执行
-mysql -h 127.0.0.1 -u example_user -p example_db < backend/db/migrations/20261128-continue-reply.sql
+mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261128-continue-reply.sql
 ```
 
 旧回复沿用原有的历史回放和重新生成操作。续写需要原模型信息，从升级后生成的回复开始记录。
@@ -321,18 +321,24 @@ docker compose up -d --no-build --pull never
 
 ### 更新已有部署
 
-新包仍上传到目标机器的 `~/chat/`，然后执行：
+将新包上传到目标机器的 `~/chat/`，停止正在运行的应用并解压：
 
 ```bash
 cd ~/chat
+docker compose stop server
 tar -xzf chat-deploy.tar.gz
+```
+
+数据库管理员先对已有数据库执行尚未应用的[结构迁移](#启动)。从不支持回复续写的版本升级时，执行 `backend/db/migrations/20261128-continue-reply.sql`。迁移完成后启动新版本：
+
+```bash
 docker load -i chat-images.tar
 docker compose up -d --no-build --pull never
 ```
 
 更新只替换有变化的应用容器。包内只带配置模板，解压保留已有 `config.json`、`nginx.conf` 和 `compose.override.yaml`。旧版本的 `compose.override.yaml` 若包含 nginx/mysql/redis 服务，移除这些条目，应用 Compose 只保留 server。
 
-只修改 `config.json` 时，用 `docker compose up -d --no-build --force-recreate server` 重新挂载并启动应用。修改域名或证书后，将站点配置复制到 `/etc/nginx/conf.d/chat.conf`，再执行 `sudo systemctl reload nginx`。表结构升级按对应版本执行迁移 SQL。
+只修改 `config.json` 时，用 `docker compose up -d --no-build --force-recreate server` 重新挂载并启动应用。修改域名或证书后，将站点配置复制到 `/etc/nginx/conf.d/chat.conf`，再执行 `sudo systemctl reload nginx`。
 
 查看日志或停止应用：
 
@@ -381,15 +387,16 @@ ldd ./server
 
 ### 更新已有部署
 
-将新包上传到 `~/chat/`，停止正在运行的程序，再执行：
+将新包上传到 `~/chat/`，停止正在运行的程序并解压：
 
 ```bash
 cd ~/chat
 tar -xzf chat-binary.tar.gz
-./server
 ```
 
-包内仅提供配置模板，更新保留已有 `config.json` 和 `nginx.conf`。表结构升级按对应版本执行迁移 SQL。
+数据库管理员先对已有数据库执行尚未应用的[结构迁移](#启动)。从不支持回复续写的版本升级时，执行 `backend/db/migrations/20261128-continue-reply.sql`。迁移完成后在 `~/chat/` 运行 `./server`。
+
+包内仅提供配置模板，更新保留已有 `config.json` 和 `nginx.conf`。
 
 ## 模型配置
 
@@ -455,7 +462,7 @@ DeepSeek 长回复示例在 `models` 中配置 10 分钟总时限与 60 秒流�
 
 ## 接口
 
-`GET /api/models` 只返回已配置模型的 `provider`、`model`，不包含地址、密钥或生成参数。
+`GET /api/models` 返回已配置模型的 `provider`、`model`，支持思考强度的模型另有 `reasoning_efforts: ["high", "max"]`。
 
 先登录，再通过 `POST /api/conversations` 创建会话。发送聊天时，从 `GET /api/models` 取得实际的 `provider` 和 `model`，用来替换下面请求中的占位值。上下文由后端按会话归属读取。
 

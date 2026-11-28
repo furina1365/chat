@@ -45,8 +45,7 @@ void Limit(std::size_t value, std::size_t maximum)
 { if (!value || value > maximum) throw Error{ErrorCode::InvalidRequest, "分页数量超出范围。"}; }
 void ValidateRequestId(const std::string &request_id)
 {
-  if (request_id.empty() || request_id.size() > 80 ||
-      request_id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != request_id.npos)
+  if (!IsRequestId(request_id))
     throw Error{ErrorCode::InvalidRequest, "请求标识无效。"};
 }
 void Title(const std::string &title)
@@ -54,7 +53,7 @@ void Title(const std::string &title)
 }
 bool Message::CanContinue() const
 {
-  return role == Role::Assistant && !generation_id.empty() && (!content.empty() || !reasoning.empty()) &&
+  return role == Role::Assistant && !generation_id.empty() && (chat::HasMeaningfulText(content) || chat::HasMeaningfulText(reasoning)) &&
       !reasoning_prefix_unsupported &&
       content.size() + reasoning.size() < chat::kMaxAssistantTextBytes &&
       (state == MessageState::Interrupted || state == MessageState::Failed ||
@@ -254,9 +253,9 @@ struct History::Impl
     answer.generation_id = request_id;
     return Turn{std::move(question), std::move(answer), true};
   }
-  void Update(UserId user, ConversationId conversation, MessageId message, const std::string &generation_id,
-              const Progress &progress, const Completion *completion)
+  void Update(const GenerationRef &generation, const Progress &progress, const Completion *completion)
   {
+    const auto &[user, conversation, message, generation_id] = generation;
     if (progress.content.size() + progress.reasoning.size() > chat::kMaxAssistantTextBytes)
       throw Error{ErrorCode::InvalidRequest, "回复内容过大。"};
     auto connection = db::Take(mysql.Acquire());
@@ -306,8 +305,9 @@ struct History::Impl
     }
     db::Take(connection.Commit());
   }
-  void Renew(UserId user, ConversationId conversation, MessageId message, const std::string &generation_id)
+  void Renew(const GenerationRef &generation)
   {
+    const auto &[user, conversation, message, generation_id] = generation;
     auto connection = db::Take(mysql.Acquire());
     db::Take(connection.Begin());
     auto row = Owner(connection, user, conversation, true);
@@ -480,18 +480,15 @@ Result<Turn> History::Continue(UserId user, ConversationId conversation, Message
                                const std::string &revision, const std::string &request,
                                const std::function<bool(const Message &)> &supports_prefix)
 { return Guard<Turn>([&] { return impl_->Continue(user, conversation, message, revision, request, supports_prefix); }); }
-Status History::SaveProgress(UserId user, ConversationId conversation, MessageId message,
-                             const std::string &generation_id, const Progress &progress)
-{ return Guard<std::monostate>([&] { impl_->Update(user, conversation, message, generation_id, progress, nullptr); return std::monostate{}; }); }
-Status History::RenewLease(UserId user, ConversationId conversation, MessageId message, const std::string &generation_id)
-{ return Guard<std::monostate>([&] { impl_->Renew(user, conversation, message, generation_id); return std::monostate{}; }); }
-Status History::Finish(UserId user, ConversationId conversation, MessageId message,
-                       const std::string &generation_id, const Completion &completion)
+Status History::SaveProgress(const GenerationRef &generation, const Progress &progress)
+{ return Guard<std::monostate>([&] { impl_->Update(generation, progress, nullptr); return std::monostate{}; }); }
+Status History::RenewLease(const GenerationRef &generation)
+{ return Guard<std::monostate>([&] { impl_->Renew(generation); return std::monostate{}; }); }
+Status History::Finish(const GenerationRef &generation, const Completion &completion)
 {
   return Guard<std::monostate>([&] {
     if (completion.state == MessageState::Generating) throw Error{ErrorCode::InvalidRequest, "结束状态无效。"};
-    impl_->Update(user, conversation, message, generation_id,
-                  Progress{completion.sequence, completion.content, completion.reasoning}, &completion);
+    impl_->Update(generation, Progress{completion.sequence, completion.content, completion.reasoning}, &completion);
     return std::monostate{};
   });
 }

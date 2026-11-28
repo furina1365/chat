@@ -2446,7 +2446,24 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"只公开模型标识\", () => { const ms=pm.response.json().models; pm.expect(ms).to.be.an(\"array\").and.not.empty; ms.forEach(m=>{pm.expect(m).to.have.all.keys(\"provider\",\"model\"); pm.expect(m.provider).to.be.a(\"string\").and.not.empty; pm.expect(m.model).to.be.a(\"string\").and.not.empty;}); pm.variables.set(\"test_provider\",ms[0].provider); pm.variables.set(\"test_model\",ms[0].model); });"
+                  "pm.test(\"只公开模型标识和可用的思考强度\", () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.all.keys(\"models\");",
+                  "  const { models } = body;",
+                  "  pm.expect(models).to.be.an(\"array\").and.not.empty;",
+                  "  models.forEach(model => {",
+                  "    pm.expect(model.provider).to.be.a(\"string\").and.not.empty;",
+                  "    pm.expect(model.model).to.be.a(\"string\").and.not.empty;",
+                  "    if (Object.prototype.hasOwnProperty.call(model, \"reasoning_efforts\")) {",
+                  "      pm.expect(model).to.have.all.keys(\"provider\", \"model\", \"reasoning_efforts\");",
+                  "      pm.expect(model.reasoning_efforts).to.deep.equal([\"high\", \"max\"]);",
+                  "    } else {",
+                  "      pm.expect(model).to.have.all.keys(\"provider\", \"model\");",
+                  "    }",
+                  "  });",
+                  "  pm.variables.set(\"test_provider\", models[0].provider);",
+                  "  pm.variables.set(\"test_model\", models[0].model);",
+                  "});"
                 ]
               }
             }

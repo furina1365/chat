@@ -18,6 +18,29 @@ namespace ai
     using Json = nlohmann::json;
     using Clock = std::chrono::steady_clock;
     void InitCurl() { transport::InitCurl(); }
+    struct ModelCapabilities
+    {
+      bool reasoning_effort = false;
+      bool body_prefix = false;
+      bool reasoning_prefix = false;
+    };
+
+    ModelCapabilities Capabilities(const ModelConfig &config)
+    {
+      if (config.api != Api::OpenAICompletions || config.provider != "deepseek")
+        return {};
+
+      static constexpr std::pair<std::string_view, ModelCapabilities> known_models[] = {
+        {"deepseek-flash", {true, true, true}},
+        {"deepseek-v4-flash", {true, true, true}},
+        {"deepseek-v4-flash-vision-exp", {true, true, true}},
+        {"deepseek-v4-pro", {true, true, false}},
+      };
+      for (const auto &[model, capabilities] : known_models)
+        if (config.model == model) return capabilities;
+      return {};
+    }
+
     bool IsPrefixValidationError(long status) { return status == 400 || status == 422; }
 
     bool ReasoningPrefixRejected(const std::string &body)
@@ -40,13 +63,22 @@ namespace ai
     std::string PrefixUrl(const std::string &base, const char *endpoint)
     {
       auto url = std::unique_ptr<CURLU, decltype(&curl_url_cleanup)>(curl_url(), curl_url_cleanup);
-      const auto path = std::string("/beta") + endpoint;
-      char *address = nullptr;
+      char *part = nullptr;
       if (!url || curl_url_set(url.get(), CURLUPART_URL, base.c_str(), 0) != CURLUE_OK ||
-          curl_url_set(url.get(), CURLUPART_PATH, path.c_str(), 0) != CURLUE_OK ||
-          curl_url_get(url.get(), CURLUPART_URL, &address, 0) != CURLUE_OK)
+          curl_url_get(url.get(), CURLUPART_PATH, &part, 0) != CURLUE_OK)
         throw std::invalid_argument("模型地址无效");
-      return std::unique_ptr<char, decltype(&curl_free)>(address, curl_free).get();
+      const auto base_path = std::unique_ptr<char, decltype(&curl_free)>(part, curl_free);
+      std::string path(base_path.get());
+      if (path == "/") path.clear();
+      if (path.size() >= 3 && path.compare(path.size() - 3, 3, "/v1") == 0)
+        path.resize(path.size() - 3);
+      if (path.size() < 5 || path.compare(path.size() - 5, 5, "/beta") != 0)
+        path += "/beta";
+      path += endpoint;
+      if (curl_url_set(url.get(), CURLUPART_PATH, path.c_str(), 0) != CURLUE_OK ||
+          curl_url_get(url.get(), CURLUPART_URL, &part, 0) != CURLUE_OK)
+        throw std::invalid_argument("模型地址无效");
+      return std::unique_ptr<char, decltype(&curl_free)>(part, curl_free).get();
     }
 
     struct Transfer : ModelResponseState
@@ -220,15 +252,13 @@ namespace ai
 
   bool ModelClient::SupportsReasoningEffort() const
   {
-    return config_.api == Api::OpenAICompletions && config_.provider == "deepseek" &&
-        (config_.model == "deepseek-flash" || config_.model == "deepseek-v4-pro" ||
-         config_.model == "deepseek-v4-flash" || config_.model == "deepseek-v4-flash-vision-exp");
+    return Capabilities(config_).reasoning_effort;
   }
 
   bool ModelClient::SupportsPrefixCompletion(bool reasoning_only) const
   {
-    return SupportsReasoningEffort() && (!reasoning_only || config_.model == "deepseek-flash" ||
-        config_.model == "deepseek-v4-flash" || config_.model == "deepseek-v4-flash-vision-exp");
+    const auto capabilities = Capabilities(config_);
+    return reasoning_only ? capabilities.reasoning_prefix : capabilities.body_prefix;
   }
 
   Result<ChatResponse> ModelClient::Call(const ChatRequest &request, const TextSink *sink,
@@ -243,7 +273,7 @@ namespace ai
       if (request.reasoning_effort && !SupportsReasoningEffort())
         return Failure(ErrorCode::UnsupportedFeature, "该模型不支持设置思考强度。");
       auto text_budget = chat::kMaxAssistantTextBytes;
-      const bool reasoning_prefix = request.prefix && request.prefix->content.empty();
+      const bool reasoning_prefix = request.prefix && !chat::HasMeaningfulText(request.prefix->content);
       if (request.prefix)
       {
         if (!SupportsPrefixCompletion(reasoning_prefix))
@@ -359,7 +389,7 @@ namespace ai
         ParseBody(Json::parse(transfer.body), transfer);
       if (transfer.failure)
         return with_finish_reason(std::move(*transfer.failure));
-      if (transfer.response.reply.empty() && (!request.prefix || request.prefix->content.empty()) &&
+      if (!chat::HasMeaningfulText(transfer.response.reply) && (!request.prefix || reasoning_prefix) &&
           transfer.response.finish_reason != FinishReason::Refusal
           && transfer.response.finish_reason != FinishReason::Length)
         return with_finish_reason(Failure(ErrorCode::InvalidResponse, "模型没有返回文字回复。"));

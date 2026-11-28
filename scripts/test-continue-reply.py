@@ -25,6 +25,7 @@ history = FIRST["history"]
 settled_history = FIRST["settled_history"]
 wait_for = FIRST["wait_for"]
 TEXT_CAP = 4 * 1024 * 1024
+WHITESPACE = " \n\t\u3000"
 
 
 class Model(FIRST["Model"]):
@@ -38,6 +39,9 @@ class Model(FIRST["Model"]):
             self.server.calls[question].append((self.path, data))
             attempt = len(self.server.calls[question])
         try:
+            if case == "mounted-prefix" and self.path != (
+                    "/deepseek/beta/chat/completions" if continuation else "/deepseek/v1/chat/completions"):
+                return self.http_error(404, "The configured DeepSeek proxy mount is required.")
             if continuation:
                 rejection = "This model does not support reasoning_content in the assistant prefix."
                 if case == "reasoning-rejected":
@@ -53,6 +57,14 @@ class Model(FIRST["Model"]):
                 self.delta({"reasoning_content": " followed by more thought"})
                 self.delta({"content": "The answer"})
                 self.end_stream("stop")
+            elif case == "reasoning-whitespace":
+                if continuation:
+                    self.delta({"content": " 最终回答 "})
+                    self.end_stream("stop")
+                else:
+                    self.delta({"reasoning_content": "First thought"})
+                    self.delta({"content": WHITESPACE})
+                    self.end_stream("length")
             elif case.startswith("reasoning-") and attempt == 1:
                 self.delta({"reasoning_content": "First thought"})
                 if case == "reasoning-interrupted":
@@ -65,6 +77,10 @@ class Model(FIRST["Model"]):
             elif question.startswith("follow-up:"):
                 self.delta({"content": "follow-up answer"})
                 self.end_stream("stop")
+            elif case == "large-history":
+                text = ("b" if continuation else "a") * (130 * 1024)
+                self.delta({"content": text})
+                self.end_stream("stop" if continuation else "length")
             elif case == "accumulated-limit" and not continuation:
                 self.delta({"content": "Before"})
                 remaining = TEXT_CAP - len("Before") - 10
@@ -220,6 +236,80 @@ def same_reply(chat, model, _start_peer):
             "later questions did not see the joined reply")
 
 
+def large_history(chat, model, _start_peer):
+    question = "large-history:" + uuid.uuid4().hex
+    chat_id = conversation(chat, question)
+    require(complete(chat, send_question(chat_id, question))[-1][0] == "done",
+            "first long reply did not finish")
+    partial = latest(chat, chat_id)
+    require(complete(chat, continuation(chat_id, partial))[-1][0] == "done",
+            "long continuation did not finish")
+    saved = latest(chat, chat_id)
+    text = "a" * (130 * 1024) + "b" * (130 * 1024)
+    require(saved["id"] == partial["id"] and saved["content"] == text,
+            "history did not save the two segments as one reply")
+    follow_up = "follow-up:" + uuid.uuid4().hex
+    require(complete(chat, send_question(chat_id, follow_up))[-1][0] == "done",
+            "follow-up after a long reply did not finish")
+    require(model.calls[follow_up][0][1]["messages"][-2] == {"role": "assistant", "content": text},
+            "follow-up did not send the complete saved reply")
+
+
+def mounted_prefix(_chat, model, start_peer):
+    question = "mounted-prefix:" + uuid.uuid4().hex
+    with start_peer("/deepseek/v1") as chat:
+        chat_id = conversation(chat, question)
+        require(complete(chat, send_question(chat_id, question))[-1][0] == "done",
+                "normal generation did not use the configured proxy mount")
+        frames = complete(chat, continuation(chat_id, latest(chat, chat_id)))
+        require(frames[-1][0] == "done", f"continuation did not use the configured proxy mount: {frames}")
+    require([path for path, _ in model.calls[question]] == [
+            "/deepseek/v1/chat/completions", "/deepseek/beta/chat/completions"],
+            "provider paths did not keep the same mount")
+
+
+def manual_stop(chat, model, _start_peer):
+    question = "disconnect:" + uuid.uuid4().hex
+    chat_id = conversation(chat, question)
+    body = send_question(chat_id, question)
+    stop = {"conversation_id": chat_id, "request_id": body["request_id"]}
+    with stream(chat, body) as frames:
+        require([next(frames)[0] for _ in range(3)] == ["meta", "reasoning_delta", "delta"],
+                "generation did not save a reply before Stop")
+        anonymous = SUITE["Chat"](chat.port, chat.process)
+        anonymous.api("/api/chat/stop", 401, stop)
+        anonymous.login()
+        anonymous.api("/api/chat/stop", 404, stop)
+        chat.api("/api/chat/stop", 404, {**stop, "request_id": uuid.uuid4().hex})
+        chat.api("/api/chat/stop", 200, stop)
+        ended = list(frames)
+        require(ended == [("error", {"code": "generation_failed", "error": "生成已停止。"})],
+                f"explicit Stop did not end the same stream: {ended}")
+    saved = latest(chat, chat_id)
+    require(saved["state"] == "interrupted" and saved["content"] == "Before" and
+            saved["error"] == "生成已停止。" and len(model.calls[question]) == 1, str(saved))
+    chat.api("/api/chat/stop", 404, stop)
+
+
+def reasoning_whitespace(chat, model, _start_peer):
+    question = "reasoning-whitespace:" + uuid.uuid4().hex
+    chat_id = conversation(chat, question)
+    frames = complete(chat, send_question(chat_id, question))
+    require(frames[-1][0] == "error" and "达到生成长度上限" in frames[-1][1]["error"],
+            f"whitespace-only body was classified as an answer: {frames}")
+    saved = latest(chat, chat_id)
+    require(saved["state"] == "failed" and saved["finish_reason"] == "length" and
+            saved["reasoning"] == "First thought" and saved.get("continue_from"),
+            f"the reasoning-only prefix was not saved: {saved}")
+    require(complete(chat, continuation(chat_id, saved))[-1][0] == "done",
+            "the saved thought did not continue")
+    prefix = model.calls[question][1][1]["messages"][-1]
+    require(prefix == {"role": "assistant", "prefix": True, "content": "", "reasoning_content": "First thought"},
+            f"upstream did not receive a reasoning-only prefix: {prefix}")
+    require(latest(chat, chat_id)["content"] == WHITESPACE + " 最终回答 ",
+            "continuation did not preserve saved whitespace and the new UTF-8 body")
+
+
 def repeat(chat, model, _start_peer):
     question = "repeat:" + uuid.uuid4().hex
     chat_id = conversation(chat, question)
@@ -254,7 +344,8 @@ def disconnect(chat, model, _start_peer):
         require([next(frames)[0] for _ in range(3)] == ["meta", "reasoning_delta", "delta"],
                 "original reply did not start")
     partial = settled_history(chat, chat_id)["messages"][-1]
-    require(partial["state"] == "interrupted" and partial["content"] == "Before", str(partial))
+    require(partial["state"] == "interrupted" and partial["content"] == "Before" and
+            partial["error"] == "客户端连接已断开，生成已中断。", str(partial))
     first = continuation(chat_id, partial)
     with stream(chat, first) as frames:
         require(next(frames)[1]["assistant_message_id"] == partial["id"], "continuation changed IDs")
@@ -469,9 +560,10 @@ def stale(chat, model, start_peer):
             "stale data reached the final history")
 
 
-CASES = {"same-reply": same_reply, "repeat": repeat, "disconnect": disconnect, "branch": branch,
+CASES = {"same-reply": same_reply, "large-history": large_history, "mounted-prefix": mounted_prefix,
+         "repeat": repeat, "disconnect": disconnect, "manual-stop": manual_stop, "branch": branch,
          "accumulated-limit": accumulated_limit, "stale": stale, "reasoning-only": reasoning_only,
-         "reasoning-rejected": reasoning_rejected, "reasoning-retry": reasoning_retry,
+         "reasoning-whitespace": reasoning_whitespace, "reasoning-rejected": reasoning_rejected, "reasoning-retry": reasoning_retry,
          "reasoning-interrupted": reasoning_interrupted,
          "reasoning-model-unsupported": reasoning_model_unsupported}
 
@@ -479,10 +571,10 @@ CASES = {"same-reply": same_reply, "repeat": repeat, "disconnect": disconnect, "
 def run_backend(name, binary, ports, cases):
     failures = 0
     with model_server() as model:
-        models = [{"provider": provider, "model": name, "api": "openai-completions",
-                   "base_url": f"http://{HOST}:{model.server_port}/v1", "api_key": "local-test"}
-                  for provider, name in (("deepseek", "deepseek-flash"), ("ordinary", "ordinary-model"))]
-        def start_peer():
+        def start_peer(base_path="/v1"):
+            models = [{"provider": provider, "model": name, "api": "openai-completions",
+                       "base_url": f"http://{HOST}:{model.server_port}{base_path}", "api_key": "local-test"}
+                      for provider, name in (("deepseek", "deepseek-flash"), ("ordinary", "ordinary-model"))]
             return SUITE["chat_server"](binary, model, *ports, models=models,
                                        server_options={"generation_lease_ms": 1200})
 

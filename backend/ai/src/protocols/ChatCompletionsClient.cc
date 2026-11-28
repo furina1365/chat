@@ -1,6 +1,7 @@
 #include "ChatCompletionsClient.hpp"
 #include "../ModelResponseState.hpp"
 #include "../SseParser.hpp"
+#include "common/AssistantText.hpp"
 
 #include <stdexcept>
 #include <utility>
@@ -22,8 +23,9 @@ namespace ai
       messages.push_back({{"role", RoleName(message.role)}, {"content", message.content}});
     if (request.prefix)
     {
-      Json prefix{{"role", "assistant"}, {"content", request.prefix->content}, {"prefix", true}};
-      if (request.prefix->content.empty())
+      const bool has_body = chat::HasMeaningfulText(request.prefix->content);
+      Json prefix{{"role", "assistant"}, {"content", has_body ? request.prefix->content : ""}, {"prefix", true}};
+      if (!has_body)
         prefix["reasoning_content"] = request.prefix->reasoning;
       messages.push_back(std::move(prefix));
     }
