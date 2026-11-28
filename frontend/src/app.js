@@ -998,12 +998,12 @@
       actions.append(copy);
       const regenerate = document.createElement("button");
       regenerate.className = "regenerate-button";
-      const emptyFailure = message.state === "failed" && !message.content && !message.reasoning;
-      regenerate.title = emptyFailure ? "\u91CD\u65B0\u751F\u6210" : "\u91CD\u65B0\u751F\u6210\u8FD9\u6761\u56DE\u590D";
+      const showRegenerateLabel = !message.content && !message.continue_from && (message.state === "failed" || message.state === "interrupted");
+      regenerate.title = showRegenerateLabel ? "\u91CD\u65B0\u751F\u6210" : "\u91CD\u65B0\u751F\u6210\u8FD9\u6761\u56DE\u590D";
       regenerate.setAttribute("aria-label", regenerate.title);
       regenerate.append(icon("retry"));
-      if (emptyFailure) {
-        regenerate.classList.add("regenerate-empty");
+      if (showRegenerateLabel) {
+        regenerate.classList.add("regenerate-labeled");
         regenerate.append("\u91CD\u65B0\u751F\u6210");
       }
       regenerate.addEventListener("click", () => regenerateReply(conversation));

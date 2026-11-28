@@ -379,6 +379,10 @@ python3 scripts/test-continue-reply.py \
 
 用例通过聊天接口、历史接口和模拟上游验证同一回复追加、请求重放、再次截断、失败重试、停止、切换版本、累计文本上限及租约过期后的同 ID 接管。[续写回归脚本](../scripts/test-continue-reply.py)
 
+仅思考续写可用 `--case reasoning-only --case reasoning-interrupted --case reasoning-rejected --case reasoning-retry --case reasoning-model-unsupported` 单独验证。用例检查原问题和思考前缀、同一回复追加、上游明确拒绝或模型不支持时的重新生成，以及临时错误后的继续生成。浏览器验收时刷新对话，展开思考并检查对应操作。
+
+真实 DeepSeek Flash 验证使用 Beta Chat Completions、`thinking.type: "enabled"` 和 SSE，在末尾助手消息设 `prefix: true`，正文留空，只在 `reasoning_content` 放随机短码。用户消息要求输出该短码。实测返回 HTTP 200，正文包含该短码，结束事件为 `stop` 和 `[DONE]`。[DeepSeek 前缀接口](https://api-docs.deepseek.com/guides/chat_prefix_completion/)
+
 ## 10. 执行记录模板
 
 | 项目 | 填写内容 |

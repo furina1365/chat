@@ -90,6 +90,7 @@ namespace history
     std::optional<ReplyVersions> versions = std::nullopt;
     std::string generation_id;
     GenerationModel generation_model;
+    bool reasoning_prefix_unsupported = false;
 
     bool CanContinue() const;
   };
@@ -140,5 +141,6 @@ namespace history
     std::string reasoning;
     std::string finish_reason;
     std::string error;
+    bool reasoning_prefix_unsupported = false;
   };
 } // namespace history

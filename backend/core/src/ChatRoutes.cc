@@ -224,7 +224,7 @@ history::Status FinishUnstarted(history::History &history, history::UserId user,
                                history::MessageState state, const std::string &error)
 {
   return history.Finish(user, conversation, message.id, message.generation_id,
-                        {1, state, message.content, message.reasoning, "", error});
+                        {1, state, message.content, message.reasoning, message.finish_reason, error});
 }
 
 bool FinishIfCancelled(history::History &history, history::UserId user, history::ConversationId conversation,
@@ -324,6 +324,8 @@ void Generate(history::History &history, history::UserId user, history::Conversa
     {
       const auto &error = std::get<ai::Error>(result);
       if (error.finish_reason) completion.finish_reason = FinishName(*error.finish_reason);
+      else if (request.prefix && completion.content.empty() && completion.reasoning == assistant.reasoning)
+        completion.finish_reason = assistant.finish_reason;
       switch (error.code)
       {
       case ai::ErrorCode::Timeout:
@@ -332,10 +334,17 @@ void Generate(history::History &history, history::UserId user, history::Conversa
         break;
       case ai::ErrorCode::ConnectTimeout: error_code = "upstream_connect_timeout"; break;
       case ai::ErrorCode::StreamIdleTimeout: error_code = "upstream_idle_timeout"; break;
+      case ai::ErrorCode::UnsupportedReasoningPrefix:
+        error_code = "reasoning_prefix_unsupported";
+        completion.reasoning_prefix_unsupported = true;
+        completion.finish_reason = assistant.finish_reason;
+        break;
       default: break;
       }
       if (save_failed) error_status = "503 Service Unavailable";
       completion.error = save_failed ? "保存回复失败，请刷新历史确认。" : error.message;
+      if (completion.reasoning_prefix_unsupported && !assistant.error.empty())
+        completion.error = assistant.error + " " + completion.error;
       completion.state = error.code == ai::ErrorCode::Cancelled ? history::MessageState::Interrupted : history::MessageState::Failed;
     }
   }
@@ -362,9 +371,10 @@ void Generate(history::History &history, history::UserId user, history::Conversa
   }
   if (completion.state != history::MessageState::Completed)
   {
-    auto message = completion.error.empty() ? "生成已中断，可重新生成。" : completion.error;
+    auto message = completion.error.empty() ? "生成已中断。" : completion.error;
     if (stream) response->SendEvent("error", Json{{"code", error_code}, {"error", message}}.dump(), true);
-    else detail::ReplyError(response, error_status, "generation_failed", message);
+    else detail::ReplyError(response, error_status,
+                            completion.reasoning_prefix_unsupported ? error_code : "generation_failed", message);
     return;
   }
   auto body = Meta(conversation, turn);
@@ -379,10 +389,11 @@ void Generate(history::History &history, history::UserId user, history::Conversa
   }
 }
 
-const ai::ModelClient *PrefixClient(const ai::ModelManager &models, const history::GenerationModel &model)
+const ai::ModelClient *PrefixClient(const ai::ModelManager &models, const history::Message &message)
 {
+  const auto &model = message.generation_model;
   const auto *client = models.Find(model.provider, model.model);
-  return client && client->SupportsPrefixCompletion() ? client : nullptr;
+  return client && client->SupportsPrefixCompletion(message.content.empty()) ? client : nullptr;
 }
 
 Json ConversationView(const history::ConversationView &view, const ai::ModelManager &models)
@@ -391,7 +402,7 @@ Json ConversationView(const history::ConversationView &view, const ai::ModelMana
   if (!view.conversation.active_message_id && !view.messages.empty())
   {
     const auto &message = view.messages.back();
-    if (message.CanContinue() && PrefixClient(models, message.generation_model))
+    if (message.CanContinue() && PrefixClient(models, message))
       result["messages"].back()["continue_from"] = message.generation_id;
   }
   return result;
@@ -488,8 +499,8 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
         return detail::HistoryTake(history.Continue(
             context.user_id, conversation, detail::Id(body, "continue_message_id"),
             detail::String(body, "continue_from"), request_id,
-            [&](const history::GenerationModel &model) {
-              client = PrefixClient(models, model);
+            [&](const history::Message &message) {
+              client = PrefixClient(models, message);
               return client != nullptr;
             }));
       }

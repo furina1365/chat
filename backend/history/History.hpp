@@ -59,7 +59,7 @@ namespace history
     Result<Turn> Continue(UserId user_id, ConversationId conversation_id,
                           MessageId assistant_message_id, const std::string &revision,
                           const std::string &request_id,
-                          const std::function<bool(const GenerationModel &)> &supports_prefix);
+                          const std::function<bool(const Message &)> &supports_prefix);
     // sequence 防止乱序快照覆盖新内容，终态消息不能被旧进度重新置为生成中。
     // 对终态写入进度返回 Conflict，调用方应停止旧生成任务。
     Status SaveProgress(UserId user_id, ConversationId conversation_id,

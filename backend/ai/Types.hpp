@@ -88,7 +88,7 @@ using TextSink = std::function<bool(const std::string &)>;
 
 enum class ErrorCode
 {
-  InvalidRequest, UnsupportedFeature, Authentication, RateLimited,
+  InvalidRequest, UnsupportedFeature, UnsupportedReasoningPrefix, Authentication, RateLimited,
   Timeout, ConnectTimeout, StreamIdleTimeout, Cancelled, Transport, Upstream,
   InvalidResponse, ResourceLimit, Internal
 };

@@ -18,6 +18,25 @@ namespace ai
     using Json = nlohmann::json;
     using Clock = std::chrono::steady_clock;
     void InitCurl() { transport::InitCurl(); }
+    bool IsPrefixValidationError(long status) { return status == 400 || status == 422; }
+
+    bool ReasoningPrefixRejected(const std::string &body)
+    {
+      const auto payload = Json::parse(body, nullptr, false);
+      if (!payload.is_object()) return false;
+      const auto error = payload.find("error");
+      if (error == payload.end() || !error->is_object()) return false;
+      const auto code = error->find("code");
+      if (code != error->end() && (*code == "unsupported_reasoning_prefix" || *code == "reasoning_prefix_unsupported"))
+        return true;
+      const auto message = error->find("message");
+      if (message == error->end() || !message->is_string()) return false;
+      auto text = message->get<std::string>();
+      std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+      return (text.find("reasoning_content") != std::string::npos || text.find("reasoning prefix") != std::string::npos) &&
+             (text.find("not support") != std::string::npos || text.find("unsupported") != std::string::npos);
+    }
+
     std::string PrefixUrl(const std::string &base, const char *endpoint)
     {
       auto url = std::unique_ptr<CURLU, decltype(&curl_url_cleanup)>(curl_url(), curl_url_cleanup);
@@ -40,11 +59,12 @@ namespace ai
       std::unique_ptr<SseParser> parser;
       std::optional<Clock::time_point> idle_deadline;
       bool idle_timed_out = false;
+      bool inspect_prefix_error;
 
       Transfer(const ModelConfig &settings, const CancelToken &token, const TextSink *callback,
-               const TextSink *reasoning_callback, std::size_t text_budget)
+               const TextSink *reasoning_callback, std::size_t text_budget, bool reasoning_prefix)
           : ModelResponseState(text_budget, callback, reasoning_callback),
-            config(settings), cancel(token) {}
+            config(settings), cancel(token), inspect_prefix_error(reasoning_prefix) {}
     };
 
     size_t Header(char *data, size_t size, size_t count, void *context) noexcept
@@ -100,6 +120,11 @@ namespace ai
             return 0;
           }
           if (success) t.body.append(data, length);
+          else if (t.inspect_prefix_error && IsPrefixValidationError(t.http_status))
+          {
+            constexpr std::size_t max_error_bytes = 16 * 1024;
+            t.body.append(data, std::min(length, max_error_bytes - t.body.size()));
+          }
           return length;
         }
         if (t.content_type.find("text/event-stream") == std::string::npos)
@@ -200,9 +225,10 @@ namespace ai
          config_.model == "deepseek-v4-flash" || config_.model == "deepseek-v4-flash-vision-exp");
   }
 
-  bool ModelClient::SupportsPrefixCompletion() const
+  bool ModelClient::SupportsPrefixCompletion(bool reasoning_only) const
   {
-    return SupportsReasoningEffort();
+    return SupportsReasoningEffort() && (!reasoning_only || config_.model == "deepseek-flash" ||
+        config_.model == "deepseek-v4-flash" || config_.model == "deepseek-v4-flash-vision-exp");
   }
 
   Result<ChatResponse> ModelClient::Call(const ChatRequest &request, const TextSink *sink,
@@ -217,9 +243,10 @@ namespace ai
       if (request.reasoning_effort && !SupportsReasoningEffort())
         return Failure(ErrorCode::UnsupportedFeature, "该模型不支持设置思考强度。");
       auto text_budget = chat::kMaxAssistantTextBytes;
+      const bool reasoning_prefix = request.prefix && request.prefix->content.empty();
       if (request.prefix)
       {
-        if (!SupportsPrefixCompletion())
+        if (!SupportsPrefixCompletion(reasoning_prefix))
           return Failure(ErrorCode::UnsupportedFeature, "该模型不支持继续生成。");
         const auto saved_bytes = request.prefix->content.size() + request.prefix->reasoning.size();
         if (saved_bytes >= text_budget)
@@ -252,7 +279,7 @@ namespace ai
       add_header(sink ? "Accept: text/event-stream" : "Accept: application/json");
       for (const auto &header : AuthHeaders(key)) add_header(header);
       auto url = request.prefix ? PrefixUrl(config.base_url, Endpoint()) : config.base_url + Endpoint();
-      Transfer transfer(config, cancel, sink, reasoning_sink, text_budget);
+      Transfer transfer(config, cancel, sink, reasoning_sink, text_budget, reasoning_prefix);
       if (sink)
       {
         auto parse_event = [this, &transfer](const SseEvent &event)
@@ -306,6 +333,9 @@ namespace ai
           error = Failure(ErrorCode::Authentication, "模型认证失败，请检查后端密钥配置。");
         else if (status == 429)
           error = Failure(ErrorCode::RateLimited, "模型请求过于频繁，请稍后重试。");
+        else if (reasoning_prefix && IsPrefixValidationError(status) && code == CURLE_OK &&
+                 ReasoningPrefixRejected(transfer.body))
+          error = Failure(ErrorCode::UnsupportedReasoningPrefix, "当前模型不支持从思考继续生成，请重新生成。");
         error.http_status = static_cast<int>(status);
         return error;
       }
@@ -316,14 +346,14 @@ namespace ai
         if (code == CURLE_OPERATION_TIMEDOUT)
           return with_finish_reason(Failure(ErrorCode::Timeout, "模型请求超时，请重试。"));
         if (sink && status >= 200 && status < 300 && transfer.content_type.find("text/event-stream") != std::string::npos)
-          return with_finish_reason(Failure(ErrorCode::Transport, "模型流意外中断，请重新生成。"));
+          return with_finish_reason(Failure(ErrorCode::Transport, "模型流意外中断，请重试。"));
         return with_finish_reason(Failure(ErrorCode::Transport, "无法连接模型服务或传输中断，请重试。"));
       }
       if (sink)
       {
         transfer.parser->Finish();
         if (!transfer.terminal)
-          return with_finish_reason(Failure(ErrorCode::InvalidResponse, "模型流意外中断，请重新生成。"));
+          return with_finish_reason(Failure(ErrorCode::InvalidResponse, "模型流意外中断，请重试。"));
       }
       else
         ParseBody(Json::parse(transfer.body), transfer);
