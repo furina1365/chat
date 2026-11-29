@@ -2,7 +2,7 @@
   "info": {
     "name": "chat",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "按 2026-11-11 当前接口更新。完整运行时按文件夹顺序执行；每轮创建随机测试账号，自动登录并在结束前删除测试对话、退出测试账号。base_url 指向隔离测试服务，HTTP 下 auth.secure_cookie=false；测试配置 auth.operation_attempts/login_attempts=1000。密码默认 8–128 字符。聊天使用第一个可用模型，运行会调用模型。Cookie 与运行状态仅存 pm.variables，不写回集合变量。邮箱完整流程需 test_mail_url 测试收件桥（见本地 postman/README.md）；未配置时跳过邮箱文件夹。"
+    "description": "完整运行时按文件夹顺序执行；每轮创建随机测试账号，自动登录并在结束前删除测试对话、退出测试账号。base_url 指向隔离测试服务，设置 server.enable_test_routes=true 以启用问候与回显。HTTP 下 auth.secure_cookie=false；测试配置 auth.operation_attempts/login_attempts=1000。密码默认 8–128 字符。聊天使用第一个可用模型，运行会调用模型。Cookie 与运行状态仅存 pm.variables，不写回集合变量。邮箱完整流程需 test_mail_url 测试收件桥（见本地 postman/README.md）；未配置时跳过邮箱文件夹。"
   },
   "auth": {
     "type": "noauth"

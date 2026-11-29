@@ -250,13 +250,22 @@ CHAT-19 需要直接调用 `History::SaveProgress` / `History::Finish` 的测试
 
 原始 HTTP 用例通过 TCP socket 直接连接应用端口，准确控制报文字节与半关闭；Nginx 环境单独记录代理返回结果。解析层错误核对状态码及连接结束，业务 JSON 错误另核对 `code`。
 
+执行问候、回显或依赖它们的 HTTP 解析用例前，在隔离环境中设置 `server.enable_test_routes=true` 并重启。默认关闭和配置校验使用以下回归脚本验证。
+
+```bash
+python3 scripts/test-server-safe-defaults.py \
+  --reactor build-reactor/server --proactor build-proactor/server
+```
+
+脚本需要 Linux、`ss` 和 Docker。它启动临时 MySQL 与 Redis，分别核对两种后端的实际监听地址、回环访问、显式监听配置与测试路由开关。同机 Nginx 的部署验收保持默认监听地址，经代理请求 `/` 并确认首页返回 200。
+
 | 编号 | 优先级 | 操作与输入 | 预期结果 |
 | --- | --- | --- | --- |
 | HTTP-01 | P1 | `/api/hello`、`/api/echo`；合法请求逐字节发送；一个连接发送两条流水线请求 | hello 为 200 文本，echo 原样返回；半包正确解析；每个连接只处理一条请求并关闭 |
 | HTTP-02 | P1 | POST 缺少 Content-Length、声明体长超过 256 KiB、重复 Content-Length、Transfer-Encoding、HTTP/1.0、Upgrade | 分别核对 411、413；其余畸形或不支持请求为 400 |
 | HTTP-03 | P1 | 请求体 256 KiB 与多 1 字节；请求行及头部累计 16384 字节与多 1 字节，另加末尾 CRLFCRLF | 使用 echo 隔离业务限制：体边界合法、超限 413；头边界合法、超限 431 |
 | HTTP-04 | P1 | 非法请求头、头部/请求体不完整时半关闭写端 | 返回 400，不继续等待无法补齐的内容 |
-| SEC-01 | P0 | 受保护业务 POST 缺少 X-Chat-Request 或使用错误 Content-Type；携带未允许 Origin | 403，分别为 csrf_rejected、origin_rejected；业务不执行；hello/echo 为独立诊断路由 |
+| SEC-01 | P0 | 受保护业务 POST 缺少 X-Chat-Request 或使用错误 Content-Type；携带未允许 Origin | 403，分别为 csrf_rejected、origin_rejected；业务不执行 |
 | SEC-02 | P1 | 允许来源发 OPTIONS 和带 Cookie 请求；拒绝来源预检 | 允许预检 204，含对应 Origin、凭据、方法及头部；拒绝来源 403 |
 | SEC-06 | P0 | Chromium 经 Nginx 访问 HTTP localhost 和 HTTPS 域名；代理将 Host 改写成上游地址；另用外站和同站子域发起跨源请求 | 同源注册、登录、Cookie、模型列表、建会话、SSE 聊天与刷新恢复成功；外站和同站子域的预检均为 403；页面脚本无法伪造 Sec-Fetch-Site |
 | SEC-03 | P1 | JSON 非对象、字段缺失、类型错误、未知字段；查询参数未知或重复 | 业务接口返回 400；API 响应带 Cache-Control: no-store |

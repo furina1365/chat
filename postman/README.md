@@ -14,7 +14,7 @@
 | 06 邮箱绑定与找回 | 发送验证码、绑定、邮箱登录、会话验证隔离、重置密码、解绑 |
 | 07 修改密码、清理与退出全部设备 | 删除测试对话、改密撤销会话、退出全部设备、账号隔离、当前设备退出 |
 
-使用独立测试数据库与 Redis。测试配置开放注册，使用默认密码长度 8–128 字符；本机 HTTP 设置 `auth.secure_cookie=false`，并将 `auth.operation_attempts`、`auth.login_attempts` 调高至 `1000`，避免整组回归触发业务限流。HTTPS 时 Cookie 和同源预检按 HTTPS 配置运行。
+使用独立测试数据库与 Redis。测试配置须设 `server.enable_test_routes=true` 并重启应用，供集合开头的问候、回显请求使用。测试配置开放注册，使用默认密码长度 8–128 字符；本机 HTTP 设置 `auth.secure_cookie=false`，并将 `auth.operation_attempts`、`auth.login_attempts` 调高至 `1000`，避免整组回归触发业务限流。HTTPS 时 Cookie 和同源预检按 HTTPS 配置运行。
 
 集合包含 145 个请求。邮箱文件夹需要 `test_mail_url`，未设置时跳过其中 13 个请求。聊天请求自动选择 `/api/models` 的第一个模型，成功路径共生成四次回复；其中幂等重试应重放已有回复。运行结束删除本轮两个测试对话并退出测试账号；保留注册的测试账号。中途失败时按响应记录清理已创建的测试数据。
 
@@ -33,7 +33,7 @@ postman collection run postman/collections/chat.postman_collection.json \
 
 ## 本地隔离验收
 
-本项目已有 `checks/auth_support.py` 和 `checks/integration.py` 时，可以复用其 MySQL/Redis、TLS SMTP、模型模拟服务。`checks/postman_integration.py` 会启动临时服务，运行集合，确认模型上游恰好调用四次，结束后清理临时数据库、容器和进程。
+本项目已有 `checks/auth_support.py` 和 `checks/integration.py` 时，可以复用其 MySQL/Redis、TLS SMTP、模型模拟服务。`checks/postman_integration.py` 会启动临时服务，运行集合，确认模型上游恰好调用四次，结束后清理临时数据库、容器和进程。使用本地脚本时，确认它为启动的临时服务设置了 `server.enable_test_routes=true`。
 
 ```bash
 CHAT_SERVER=build-binary/server python3 checks/postman_integration.py \
