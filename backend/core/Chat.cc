@@ -265,14 +265,17 @@ int RunChatServer(const ServerConfig &config)
   chat::RegisterAuthRoutes(router, auth, business_tasks, http);
   chat::RegisterAdminRoutes(router, auth, business_tasks, http);
   chat::RegisterChatRoutes(router, auth, history, models, quota, business_tasks, model_tasks, http);
-  router.Add("GET", "/api/hello", [](const HttpRequest &, const auto &response)
+  if (config.enable_test_routes)
   {
-    response->Reply("200 OK", "Hello from C++ HTTP server\n", "text/plain; charset=utf-8");
-  });
-  router.Add("POST", "/api/echo", [](const HttpRequest &request, const auto &response)
-  {
-    response->Reply("200 OK", request.body, "text/plain; charset=utf-8");
-  });
+    router.Add("GET", "/api/hello", [](const HttpRequest &, const auto &response)
+    {
+      response->Reply("200 OK", "Hello from C++ HTTP server\n", "text/plain; charset=utf-8");
+    });
+    router.Add("POST", "/api/echo", [](const HttpRequest &request, const auto &response)
+    {
+      response->Reply("200 OK", request.body, "text/plain; charset=utf-8");
+    });
+  }
   router.SetFallback([http](const HttpRequest &request, const auto &response)
   {
     if (request.method == "OPTIONS")

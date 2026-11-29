@@ -91,6 +91,42 @@ def start_databases(stack):
     return mysql_port, redis_port
 
 
+def server_config(mysql_port, redis_port, *, pool_size):
+    with socket.socket() as reservation:
+        reservation.bind((HOST, 0))
+        port = reservation.getsockname()[1]
+    config = json.loads((ROOT / "config.json.example").read_text())
+    config["server"]["port"] = port
+    config["mysql"].update(
+        port=mysql_port, database="sse_test", username="sse_test", password=DB_PASSWORD, pool_size=pool_size
+    )
+    config["redis"].update(port=redis_port, pool_size=pool_size)
+    return config
+
+
+@contextmanager
+def server_process(binary, config, *, env=None, serve_frontend=False):
+    with tempfile.TemporaryDirectory(prefix="chat-test-") as directory, tempfile.TemporaryFile(mode="w+t") as log:
+        root = Path(directory)
+        (root / "config.json").write_text(json.dumps(config))
+        if serve_frontend:
+            (root / "frontend").symlink_to(ROOT / "frontend", target_is_directory=True)
+        process = subprocess.Popen([binary], cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            yield config["server"]["port"], process, log
+        except Exception as error:
+            log.seek(0)
+            raise RuntimeError(f"{error}\n{log.read()}") from error
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
 class Pressure:
     def __init__(self):
         self.fill = threading.Event()
@@ -306,59 +342,37 @@ def timeout_models(port):
 @contextmanager
 def chat_server(binary, model, mysql_port, redis_port, *, server_options=None, model_options=None, models=None,
                 namespace=None):
-    with tempfile.TemporaryDirectory(prefix="chat-sse-") as directory:
-        with socket.socket() as reservation:
-            reservation.bind((HOST, 0))
-            port = reservation.getsockname()[1]
-        config = json.loads((ROOT / "config.json.example").read_text())
-        config["server"].update(host=HOST, port=port, io_threads=2, worker_threads=6, business_threads=2)
-        if server_options:
-            config["server"].update(server_options)
-        config["mysql"].update(
-            port=mysql_port, database="sse_test", username="sse_test", password=DB_PASSWORD, pool_size=4
-        )
-        config["redis"].update(port=redis_port, pool_size=4)
-        namespace = namespace or f"sse-test:{uuid.uuid4().hex}"
-        config["auth"].update(secure_cookie=False, key_namespace=f"{namespace}:auth",
-                              session_namespace=f"{namespace}:session")
-        config["models"] = models if models is not None else [
-            {**model_config(name, model.server_port, timeout), **(model_options or {})}
-            for name, timeout in [("long-timeout", IDLE_SECONDS + 25), ("short-timeout", MODEL_TIMEOUT_SECONDS)]
-        ]
-        (Path(directory) / "config.json").write_text(json.dumps(config))
-        env = os.environ.copy()
-        # libcurl prefers the lowercase variable when both are set.
-        excluded = env.get("no_proxy") or env.get("NO_PROXY")
-        if excluded != "*":
-            excluded = f"{HOST},{excluded}" if excluded else HOST
-        env["no_proxy"] = env["NO_PROXY"] = excluded
-        with tempfile.TemporaryFile(mode="w+t") as log:
-            process = subprocess.Popen([binary], cwd=directory, env=env, stdout=log, stderr=subprocess.STDOUT)
-            try:
-                def ready():
-                    require(process.poll() is None, f"server exited with code {process.returncode}")
-                    try:
-                        with socket.create_connection((HOST, port), timeout=0.5):
-                            return True
-                    except OSError:
-                        return False
+    config = server_config(mysql_port, redis_port, pool_size=4)
+    config["server"].update(host=HOST, io_threads=2, worker_threads=6, business_threads=2)
+    if server_options:
+        config["server"].update(server_options)
+    namespace = namespace or f"sse-test:{uuid.uuid4().hex}"
+    config["auth"].update(secure_cookie=False, key_namespace=f"{namespace}:auth",
+                          session_namespace=f"{namespace}:session")
+    config["models"] = models if models is not None else [
+        {**model_config(name, model.server_port, timeout), **(model_options or {})}
+        for name, timeout in [("long-timeout", IDLE_SECONDS + 25), ("short-timeout", MODEL_TIMEOUT_SECONDS)]
+    ]
+    env = os.environ.copy()
+    # libcurl prefers the lowercase variable when both are set.
+    excluded = env.get("no_proxy") or env.get("NO_PROXY")
+    if excluded != "*":
+        excluded = f"{HOST},{excluded}" if excluded else HOST
+    env["no_proxy"] = env["NO_PROXY"] = excluded
 
-                try:
-                    wait_for("chat HTTP listener", 15, ready)
-                    chat = Chat(port, process)
-                    chat.login()
-                    yield chat
-                except Exception as error:
-                    log.seek(0)
-                    raise RuntimeError(f"{error}\n{log.read()}") from error
-            finally:
-                if process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
+    with server_process(binary, config, env=env) as (port, process, _):
+        def ready():
+            require(process.poll() is None, f"server exited with code {process.returncode}")
+            try:
+                with socket.create_connection((HOST, port), timeout=0.5):
+                    return True
+            except OSError:
+                return False
+
+        wait_for("chat HTTP listener", 15, ready)
+        chat = Chat(port, process)
+        chat.login()
+        yield chat
 
 
 def chunk_payloads(wire):

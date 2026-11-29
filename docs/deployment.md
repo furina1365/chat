@@ -62,6 +62,8 @@ python3 scripts/set-admin-password.py
 
 [`Dockerfile`](../Dockerfile) 基于 Ubuntu 24.04 多阶段构建，内置前端静态资源与 Reactor（`epoll`）后端二进制，以非 root 用户（UID `10001`）运行。[`compose.yaml`](../compose.yaml) 默认使用 Linux `host` 网络模式，直接访问宿主机 `127.0.0.1:3306`（MySQL）和 `127.0.0.1:6379`（Redis）。
 
+应用在宿主机网络上默认监听 `127.0.0.1:53411`，同机 Nginx 可直接连接该地址。
+
 ### 2.1 在有源码的机器上直接构建启动
 
 ```bash
@@ -212,6 +214,8 @@ sudo systemctl status chat.service
 
 ## 4. Nginx 反向代理与 HTTPS
 
+同机 Nginx 部署可省略 `server.host`，或显式设置为 `127.0.0.1`。生产部署保持 `server.enable_test_routes` 关闭。
+
 仓库提供开箱即用的 [`nginx.conf.example`](../nginx.conf.example)，已为 SSE 流式输出关闭代理缓冲（`proxy_buffering off`、`proxy_cache off`）并放宽读取超时（`proxy_read_timeout 300s`）：
 
 ```bash
@@ -233,6 +237,7 @@ sudo nginx -t && sudo systemctl reload nginx
 ## 5. 升级与多实例部署
 
 - **版本升级**：备份配置与数据库，停止应用并解压新版包，应用所需的数据库迁移后再启动新版。
+- 已显式配置的 `server.host`（包括 `0.0.0.0`）在升级后继续生效。同机 Nginx 部署若要改为只监听本机，删除该字段或将其设为 `127.0.0.1`，然后重启应用。
 - **水平扩展多实例**：
   - 多个 `server` 实例可部署在不同端口或主机上，前置 Nginx 做负载均衡。
   - 所有实例必须指向同一套 MySQL 与 Redis 逻辑主节点，并使用完全一致的 `auth.key_namespace`、`auth.session_namespace`、`email.key_namespace` 和 `auth.session_idle_seconds`。
