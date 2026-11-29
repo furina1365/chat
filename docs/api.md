@@ -74,7 +74,7 @@
 
 发送和重新生成需要 `provider`、`model`，可以指定 `reasoning_effort`。继续生成发送 `continue_message_id`（当前助手回复 ID）和 `continue_from`（历史返回的回复版本标识），服务端沿用原模型和思考强度。
 
-`GET /api/conversation` 和 `POST /api/conversation/select` 为当前可续写的回复返回 `continue_from`。已有正文的 DeepSeek 回复在停止、中断、失败或长度截断后可续写，直到达到正文与思考的总上限。DeepSeek Flash 及其旧名称 `deepseek-v4-flash`、`deepseek-v4-flash-vision-exp` 也可从仅有思考的回复续写。续写保持用户消息和助手回复 ID，使用原问题、上下文及已保存的前缀。正在生成、版本变化或选中另一条回复时，新续写请求返回 409。
+`GET /api/conversation` 和 `POST /api/conversation/select` 为当前可续写的回复返回 `continue_from`。配置为 `deepseek` / `openai-completions` 的 `deepseek-flash`、`deepseek-v4-pro`、`deepseek-v4-flash` 和 `deepseek-v4-flash-vision-exp` 支持正文续写。已有正文的回复在停止、中断、失败或长度截断后可续写，直到达到正文与思考的总上限。其中三个 Flash 模型名也支持仅有思考的回复续写。续写保持用户消息和助手回复 ID，使用原问题、上下文及已保存的前缀。正在生成、版本变化或选中另一条回复时，新续写请求返回 409。
 
 DeepSeek 原生续写使用同源的 `/beta/chat/completions`。配置了代理挂载路径时保留该路径，如 `/deepseek/v1` 对应 `/deepseek/beta/chat/completions`。
 

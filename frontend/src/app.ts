@@ -1436,6 +1436,11 @@ function reconcileUnconfirmedReply(
     && error.message === '该请求已处理或正在生成，请刷新历史后重试。';
   const recorded = queueRejected || existingRequest;
   const rejected = !retry && error.status !== undefined && error.status >= 400 && error.status < 500;
+  if ('answerId' in request && ((refreshed && matchingPendingReplyAction(conversation) !== request)
+    || (error.status === 409 && error.message === '当前回复已变化，请刷新历史后继续生成。')
+    || (error.status === 400 && error.message === '此回复无法继续生成。'))) {
+    pendingReplyActions.delete(id); return;
+  }
   if (!recorded && !rejected) return;
   if (recorded && (!refreshed || isGenerating(conversation))) return;
 

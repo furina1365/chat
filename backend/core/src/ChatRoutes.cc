@@ -347,7 +347,7 @@ void Generate(history::History &history, const history::GenerationRef &generatio
     {
       const auto &error = std::get<ai::Error>(result);
       if (error.finish_reason) completion.finish_reason = FinishName(*error.finish_reason);
-      else if (request.prefix && !HasMeaningfulText(completion.content) && completion.reasoning == assistant.reasoning)
+      else if (request.prefix && completion.content == assistant.content && completion.reasoning == assistant.reasoning)
         completion.finish_reason = assistant.finish_reason;
       switch (error.code)
       {

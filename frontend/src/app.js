@@ -1500,6 +1500,10 @@
     const existingRequest = retry && error.status === 409 && error.code === "conflict" && error.message === "\u8BE5\u8BF7\u6C42\u5DF2\u5904\u7406\u6216\u6B63\u5728\u751F\u6210\uFF0C\u8BF7\u5237\u65B0\u5386\u53F2\u540E\u91CD\u8BD5\u3002";
     const recorded = queueRejected || existingRequest;
     const rejected = !retry && error.status !== void 0 && error.status >= 400 && error.status < 500;
+    if ("answerId" in request && (refreshed && matchingPendingReplyAction(conversation) !== request || error.status === 409 && error.message === "\u5F53\u524D\u56DE\u590D\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u5386\u53F2\u540E\u7EE7\u7EED\u751F\u6210\u3002" || error.status === 400 && error.message === "\u6B64\u56DE\u590D\u65E0\u6CD5\u7EE7\u7EED\u751F\u6210\u3002")) {
+      pendingReplyActions.delete(id);
+      return;
+    }
     if (!recorded && !rejected) return;
     if (recorded && (!refreshed || isGenerating(conversation))) return;
     const answer = conversation.messages.at(-1);

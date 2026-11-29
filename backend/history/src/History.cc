@@ -243,7 +243,7 @@ struct History::Impl
            answer.finish_reason, conversation, answer.generation_id}));
     auto now = db::NowMs();
     db::Take(connection.Execute(
-        "UPDATE messages SET generation_id=?,state='generating',sequence=0,finish_reason='',error='',updated_at=? WHERE id=?",
+        "UPDATE messages SET generation_id=?,state='generating',sequence=0,error='',updated_at=? WHERE id=?",
         {request_id, now, message}));
     db::Take(connection.Execute(
         "UPDATE conversations SET active_message_id=?,generation_deadline=?,updated_at=? WHERE id=?",
@@ -300,7 +300,9 @@ struct History::Impl
     }
     else
     {
-      db::Take(connection.Execute("UPDATE messages SET content=?,reasoning=?,sequence=?,updated_at=? WHERE id=? AND state='generating'", {progress.content, progress.reasoning, progress.sequence, now, message}));
+      db::Take(connection.Execute("UPDATE messages SET content=?,reasoning=?,sequence=?,finish_reason=?,updated_at=? WHERE id=? AND state='generating'",
+          {progress.content, progress.reasoning, progress.sequence,
+           value.content == progress.content && value.reasoning == progress.reasoning ? value.finish_reason : "", now, message}));
       db::Take(connection.Execute("UPDATE conversations SET generation_deadline=? WHERE id=?", {now + lease_ms, conversation}));
     }
     db::Take(connection.Commit());
