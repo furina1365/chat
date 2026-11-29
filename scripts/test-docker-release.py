@@ -2,8 +2,10 @@
 """Unit tests for release validation, tag parsing, and deploy bundle packaging."""
 
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -267,6 +269,121 @@ class ReleaseBundleTest(unittest.TestCase):
                 "image_tags<<EOF\nghcr.io/furina1365/chat:v1.2.3-rc.1\nghcr.io/furina1365/chat:1.2.3-rc.1\nEOF\n",
                 content,
             )
+
+
+def _extract_job_block(workflow_text: str, job_id: str) -> str:
+    pattern = re.compile(
+        rf"^  {re.escape(job_id)}:\s*\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*\n|\Z)",
+        re.MULTILINE | re.DOTALL,
+    )
+    match = pattern.search(workflow_text)
+    if not match:
+        raise AssertionError(f"Missing job {job_id!r} in workflow")
+    return match.group(0)
+
+
+class ReleaseWorkflowContractTest(unittest.TestCase):
+    WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+
+    def _read_workflow(self) -> str:
+        self.assertTrue(self.WORKFLOW.is_file(), f"Missing release workflow: {self.WORKFLOW}")
+        return self.WORKFLOW.read_text(encoding="utf-8")
+
+    def test_workflow_triggers_permissions_and_concurrency(self):
+        text = self._read_workflow()
+        self.assertRegex(text, r"(?m)^permissions:\s*\{\s*\}\s*$")
+        self.assertRegex(text, r"(?ms)^on:\s*\n\s+push:\s*\n\s+tags:\s*\n\s+-\s*['\"]?v\*['\"]?\s*$")
+        self.assertRegex(text, r"(?ms)^concurrency:\s*\n\s+group:\s*release-\$\{\{\s*github\.ref\s*\}\}\s*\n\s+cancel-in-progress:\s*false\s*$")
+
+        build_job = _extract_job_block(text, "build-and-smoke")
+        self.assertRegex(build_job, r"(?m)^\s+contents:\s*read\s*$")
+        self.assertRegex(build_job, r"(?m)^\s+packages:\s*write\s*$")
+
+        manifest_job = _extract_job_block(text, "publish-manifest")
+        self.assertRegex(manifest_job, r"(?m)^\s+needs:\s*build-and-smoke\s*$")
+        self.assertRegex(manifest_job, r"(?m)^\s+runs-on:\s*ubuntu-24\.04\s*$")
+        self.assertRegex(manifest_job, r"(?m)^\s+contents:\s*read\s*$")
+        self.assertRegex(manifest_job, r"(?m)^\s+packages:\s*write\s*$")
+
+        release_job = _extract_job_block(text, "create-release")
+        self.assertRegex(release_job, r"(?m)^\s+needs:\s*publish-manifest\s*$")
+        self.assertRegex(release_job, r"(?m)^\s+runs-on:\s*ubuntu-24\.04\s*$")
+        self.assertRegex(release_job, r"(?m)^\s+contents:\s*write\s*$")
+        self.assertNotRegex(release_job, r"(?m)^\s+packages:\s*write\s*$")
+
+    def test_workflow_matrix_and_oci_metadata(self):
+        text = self._read_workflow()
+        build_job = _extract_job_block(text, "build-and-smoke")
+        self.assertRegex(build_job, r"(?ms)platform:\s*linux/amd64\s+arch:\s*amd64\s+runner:\s*ubuntu-24\.04\b")
+        self.assertRegex(build_job, r"(?ms)platform:\s*linux/arm64\s+arch:\s*arm64\s+runner:\s*ubuntu-24\.04-arm\b")
+        self.assertIn("runs-on: ${{ matrix.runner }}", build_job)
+        self.assertIn("scope=chat-${{ matrix.arch }}", build_job)
+        self.assertIn("provenance: false", build_job)
+        self.assertIn("org.opencontainers.image.version=", build_job)
+        self.assertIn("org.opencontainers.image.revision=", build_job)
+        self.assertIn("org.opencontainers.image.created=", build_job)
+        self.assertNotIn("org.opencontainers.image.licenses", text)
+
+    def test_workflow_invokes_release_bundle_and_stays_node_free(self):
+        text = self._read_workflow()
+        for subcommand in ("tags", "check", "smoke", "package"):
+            self.assertRegex(text, rf"python3 scripts/release-bundle\.py {subcommand}\b")
+        self.assertNotRegex(text, r"(?i)\b(npm|npx|setup-node)\b")
+
+    def test_workflow_digest_push_manifest_merge_and_github_release(self):
+        text = self._read_workflow()
+        build_job = _extract_job_block(text, "build-and-smoke")
+        manifest_job = _extract_job_block(text, "publish-manifest")
+        release_job = _extract_job_block(text, "create-release")
+
+        self.assertIn(
+            "outputs: type=image,name=ghcr.io/furina1365/chat,push-by-digest=true,name-canonical=true,push=true",
+            build_job,
+        )
+        self.assertIn("steps.push.outputs.digest", build_job)
+        self.assertIn("/tmp/digests/${IMAGE_ARCH}.digest", build_job)
+        self.assertIn("actions/upload-artifact@v4", build_job)
+
+        self.assertIn("actions/download-artifact@v4", manifest_job)
+        self.assertIn("pattern: digest-*", manifest_job)
+        self.assertIn("merge-multiple: true", manifest_job)
+        self.assertIn("docker buildx imagetools create", manifest_job)
+        self.assertIn("ghcr.io/furina1365/chat@", manifest_job)
+        self.assertIn("docker buildx imagetools inspect", manifest_job)
+        self.assertIn("linux/amd64", manifest_job)
+        self.assertIn("linux/arm64", manifest_job)
+
+        self.assertIn("--output-dir dist", release_job)
+        self.assertIn("gh ", release_job)
+        self.assertIn("release create", release_job)
+        self.assertIn("--generate-notes", release_job)
+        self.assertIn("--notes-file", release_job)
+        self.assertIn("--prerelease", release_job)
+        self.assertIn("steps.tags.outputs.prerelease", release_job)
+        self.assertIn("GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}", release_job)
+        self.assertIn("dist/chat-deploy-${GITHUB_REF_NAME}.tar.gz", release_job)
+        self.assertIn("dist/SHA256SUMS.txt", release_job)
+
+    def test_workflow_yaml_syntax_and_no_run_expression_injection(self):
+        text = self._read_workflow()
+        if importlib.util.find_spec("yaml") is not None:
+            import yaml
+
+            parsed = yaml.safe_load(text)
+            self.assertIsInstance(parsed, dict)
+            self.assertEqual(parsed.get("permissions"), {})
+            triggers = parsed.get("on", parsed.get(True))
+            self.assertIsInstance(triggers, dict)
+            self.assertIn("v*", triggers["push"]["tags"])
+            jobs = parsed["jobs"]
+            self.assertEqual(list(jobs.keys()), ["build-and-smoke", "publish-manifest", "create-release"])
+            self.assertEqual(jobs["build-and-smoke"]["permissions"], {"contents": "read", "packages": "write"})
+            self.assertEqual(jobs["publish-manifest"]["permissions"], {"contents": "read", "packages": "write"})
+            self.assertEqual(jobs["create-release"]["permissions"], {"contents": "write"})
+            for job in jobs.values():
+                for step in job["steps"]:
+                    run_cmd = step.get("run", "")
+                    self.assertNotIn("${{", run_cmd, f"Direct GHA expression inside run step: {step.get('name')}")
 
 
 if __name__ == "__main__":
