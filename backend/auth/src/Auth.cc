@@ -79,7 +79,7 @@ namespace auth
     std::optional<std::string> email;
     if (input_email && !input_email->empty()) email = detail::EmailAddress(*input_email);
     impl_->Limit("register", "global");
-    if (impl_->config.turnstile.enabled) detail::Take(VerifyTurnstile(turnstile_token, "register"));
+    if (impl_->config.turnstile.enabled) impl_->turnstile.Verify(turnstile_token, "register");
     auto hash = detail::PasswordHash(password);
     auto now = db::NowMs();
     User user;
@@ -91,13 +91,6 @@ namespace auth
     auto delivery = EmailDelivery::NotRequested;
     if (email) delivery = std::holds_alternative<Error>(impl_->SendCode(user.id, *email, EmailPurpose::Bind)) ? EmailDelivery::Failed : EmailDelivery::Sent;
     return Registration{user, delivery}; });
-  }
-  Status Auth::VerifyTurnstile(const std::string &token, const std::string &action)
-  {
-    return detail::Guard<std::monostate>([&] {
-      impl_->turnstile.Verify(token, action);
-      return std::monostate{};
-    });
   }
   bool Auth::ChatCredentialEnabled() const { return impl_->config.turnstile.chat.enabled; }
   Result<ChatCredential> Auth::IssueChatCredential(const AuthContext &context, const std::string &turnstile_token)
@@ -120,11 +113,6 @@ namespace auth
       if (ChatCredentialEnabled()) impl_->turnstile.Authorize(context, token, admission, true);
       return std::monostate{};
     });
-  }
-  void Auth::RetainChatAdmission(UserId user, const ChatAdmission &admission, bool retryable) noexcept
-  {
-    try { impl_->turnstile.RetainAdmission(user, admission, retryable); }
-    catch (...) { std::cerr << "Could not update the continuation admission receipt\n"; }
   }
   Result<LoginResult> Auth::Login(const std::string &input, const std::string &password, const std::string &user_agent)
   {

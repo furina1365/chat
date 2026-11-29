@@ -25,14 +25,17 @@ class LeaseRenewer
 public:
   struct Entry
   {
-    Entry(history::GenerationRef generation, std::shared_ptr<const std::atomic<bool>> cancel)
-        : generation(std::move(generation)), client_cancel(std::move(cancel)) {}
+    Entry(history::GenerationRef generation, std::shared_ptr<const std::atomic<bool>> cancel, bool provisional)
+        : generation(std::move(generation)), client_cancel(std::move(cancel)), provisional(provisional) {}
+
+    bool Disconnected() const { return !provisional && client_cancel && client_cancel->load(); }
 
     const history::GenerationRef generation;
     std::shared_ptr<const std::atomic<bool>> client_cancel;
     std::shared_ptr<std::atomic<bool>> model_cancel = std::make_shared<std::atomic<bool>>(false);
     std::atomic<bool> manual_stop{false};
     std::chrono::steady_clock::time_point next_renew{};
+    bool provisional;
     bool stopped = false;
     bool renewing = false;
     std::optional<history::Error> lost_error;
@@ -49,6 +52,7 @@ public:
 
     const std::shared_ptr<std::atomic<bool>> &modelCancel() const { return entry_->model_cancel; }
     void Touch() { owner_->Touch(entry_); }
+    void CommitAdmission() { owner_->CommitAdmission(entry_); }
     void Stop() { owner_->StopEntry(entry_); }
     bool ManualStopRequested() const { return entry_->manual_stop.load(); }
     std::optional<history::Error> LostError() const { return owner_->LostError(entry_); }
@@ -80,9 +84,9 @@ public:
 
   static std::shared_ptr<Handle> Track(const std::shared_ptr<LeaseRenewer> &self,
                                        const history::GenerationRef &generation,
-                                       std::shared_ptr<const std::atomic<bool>> client_cancel)
+                                       std::shared_ptr<const std::atomic<bool>> client_cancel, bool provisional)
   {
-    auto entry = std::make_shared<Entry>(generation, std::move(client_cancel));
+    auto entry = std::make_shared<Entry>(generation, std::move(client_cancel), provisional);
     entry->next_renew = std::chrono::steady_clock::now() + self->renew_interval_;
     {
       std::lock_guard<std::mutex> lock(self->mutex_);
@@ -121,6 +125,13 @@ public:
       entry->next_renew = std::chrono::steady_clock::now() + renew_interval_;
   }
 
+  void CommitAdmission(const std::shared_ptr<Entry> &entry)
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    entry->provisional = false;
+    cv_.notify_one();
+  }
+
   void StopEntry(const std::shared_ptr<Entry> &entry)
   {
     std::unique_lock<std::mutex> lock(mutex_);
@@ -153,7 +164,7 @@ private:
       for (auto it = entries_.begin(); it != entries_.end();)
       {
         auto &entry = *it;
-        if (entry->stopped || (entry->client_cancel && entry->client_cancel->load()))
+        if (entry->stopped || entry->Disconnected())
         {
           entry->stopped = true;
           it = entries_.erase(it);
@@ -179,7 +190,7 @@ private:
       lock.lock();
       due->renewing = false;
       done_cv_.notify_all();
-      if (stopping_ || due->stopped || (due->client_cancel && due->client_cancel->load()))
+      if (stopping_ || due->stopped || due->Disconnected())
       {
         due->stopped = true;
         entries_.erase(std::remove(entries_.begin(), entries_.end(), due), entries_.end());
@@ -329,8 +340,7 @@ void SendHistoryError(const std::shared_ptr<HttpResponse> &response, bool stream
 void Generate(history::History &history, const quota::Ledger &quota, const history::GenerationRef &generation,
               history::Turn turn, const ai::ModelClient *client, ai::ChatRequest request,
               bool stream, const std::shared_ptr<HttpResponse> &response,
-              const std::shared_ptr<LeaseRenewer::Handle> &lease, auth::Auth &auth,
-              const std::optional<auth::ChatAdmission> &continuation_admission)
+              const std::shared_ptr<LeaseRenewer::Handle> &lease, bool credential_enabled)
 {
   const auto conversation = generation.conversation_id;
   if (response->cancelToken()->load())
@@ -385,18 +395,17 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
     };
     if (const auto rejection = CheckQuota(quota, generation.user_id); rejection && !model_cancel->load())
     {
-      lease->Stop();
       if (turn.continuation)
       {
-        // 回滚将移除原请求的 MySQL 回放记录，先保留已扣次的 Redis 准入记录。
-        if (continuation_admission) auth.RetainChatAdmission(generation.user_id, *continuation_admission, true);
-        auto restored = history.RestoreUnstartedContinuation(generation, turn, completion.sequence);
+        auto restored = history.RestoreUnstartedContinuation(generation, turn, completion.sequence, credential_enabled);
+        lease->Stop();
         if (auto *error = std::get_if<history::Error>(&restored))
           SendHistoryError(response, stream, *error);
         else
           ReplyQuotaError(response, stream, *rejection);
         return;
       }
+      lease->Stop();
       ++completion.sequence;
       completion.finish_reason = assistant.finish_reason;
       completion.error = rejection->message;
@@ -486,7 +495,6 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
     std::cerr << "Failed to save the final reply\n";
     return;
   }
-  if (continuation_admission) auth.RetainChatAdmission(generation.user_id, *continuation_admission, false);
   if (completion.state != history::MessageState::Completed)
   {
     auto message = completion.error.empty() ? "生成已中断。" : completion.error;
@@ -637,10 +645,11 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     const auto &token = credential != body.end() && credential->is_string() ? credential->get_ref<const std::string &>() : empty_token;
     auth::ChatAdmission admission{conversation, request_id, {}};
     auth::Status credential_check;
-    const auto allow_new = [&](const history::GenerationModel &model, const std::string &digest) {
+    const auto allow_new = [&](const history::GenerationModel &model, const std::string &digest, bool already_admitted) {
       if (credential_enabled)
       {
         admission.action_digest = crypto::Hash(Json::array({digest, model.provider, model.model, model.reasoning_effort}).dump());
+        admission.already_admitted = already_admitted;
         credential_check = auth.CheckChatCredential(context, token, admission);
       }
       return !rejection && !std::holds_alternative<auth::Error>(credential_check);
@@ -731,7 +740,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
         throw history::Error{history::ErrorCode::Unavailable, "请求在入队前已取消。"};
       if (!credential_enabled && FinishIfCancelled(history, generation, assistant, *response))
         return;
-      lease = LeaseRenewer::Track(leases, generation, response->cancelToken());
+      lease = LeaseRenewer::Track(leases, generation, response->cancelToken(), credential_enabled);
       if (continuing) request.prefix = ai::AssistantPrefix{assistant.content, assistant.reasoning};
       const auto &effort = assistant.generation_model.reasoning_effort;
       if (!effort.empty())
@@ -752,25 +761,33 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
       std::function<void()> authorize;
       if (credential_enabled)
         authorize = [&] {
+          // Fence the Redis debit with a fresh SQL ownership check. Renewal continues through authorization.
+          detail::HistoryTake(history.RenewLease(generation));
           if (response->cancelToken()->load() || lease->ManualStopRequested())
             throw history::Error{history::ErrorCode::Unavailable, "请求在入队前已取消。"};
           detail::Take(auth.AdmitChat(context, token, admission));
+          lease->CommitAdmission();
         };
-      const auto continuation_admission = credential_enabled && continuing ? std::optional{admission} : std::nullopt;
-      if (!model_tasks([&auth, &history, &quota, generation, turn, client, request, stream, response, lease, continuation_admission] {
+      if (!model_tasks([&history, &quota, generation, turn, client, request, stream, response, lease, credential_enabled] {
         detail::Safely(response, [&] {
-          Generate(history, quota, generation, turn, client, request, stream, response, lease, auth, continuation_admission);
+          Generate(history, quota, generation, turn, client, request, stream, response, lease, credential_enabled);
         });
       }, std::move(authorize), response, stream)) throw history::Error{history::ErrorCode::Unavailable, "模型任务队列已满，请稍后重试。"};
     }
     catch (...)
     {
-      if (lease) lease->Stop();
       if (credential_enabled)
+      {
         detail::HistoryTake(history.RestoreUnadmittedTurn(generation, turn));
-      else if (!FinishIfCancelled(history, generation, assistant, *response, lease && lease->ManualStopRequested()))
-        FinishUnstarted(history, generation, assistant,
-                        history::MessageState::Failed, "请求未开始生成，请重试。");
+        if (lease) lease->Stop();
+      }
+      else
+      {
+        if (lease) lease->Stop();
+        if (!FinishIfCancelled(history, generation, assistant, *response, lease && lease->ManualStopRequested()))
+          FinishUnstarted(history, generation, assistant,
+                          history::MessageState::Failed, "请求未开始生成，请重试。");
+      }
       throw;
     }
   });

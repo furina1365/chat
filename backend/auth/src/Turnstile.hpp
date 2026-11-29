@@ -15,7 +15,6 @@ namespace auth::detail
     void Verify(const std::string &token, const std::string &action) const;
     ChatCredential Issue(const AuthContext &context, const std::string &turnstile_token) const;
     void Authorize(const AuthContext &context, const std::string &token, const ChatAdmission &admission, bool debit) const;
-    void RetainAdmission(UserId user, const ChatAdmission &admission, bool retryable) const;
 
   private:
     std::string VerifyToken(const std::string &token, const std::string &action) const;

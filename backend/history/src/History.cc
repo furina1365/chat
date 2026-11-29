@@ -51,9 +51,10 @@ void ValidateRequestId(const std::string &request_id)
   if (!IsRequestId(request_id))
     throw Error{ErrorCode::InvalidRequest, "请求标识无效。"};
 }
-void CheckAdmission(const AllowNewTurn &allow_new, const GenerationModel &model, const std::string &digest)
+void CheckAdmission(const AllowNewTurn &allow_new, const GenerationModel &model, const std::string &digest,
+                    bool already_admitted)
 {
-  if (allow_new && !allow_new(model, digest))
+  if (allow_new && !allow_new(model, digest, already_admitted))
     throw Error{ErrorCode::AdmissionRejected, "生成请求未获准入。"};
 }
 void Title(const std::string &title)
@@ -69,6 +70,8 @@ bool Message::CanContinue() const
 }
 struct History::Impl
 {
+  // 保留原请求标识和内容摘要。此状态只用于额度拒绝并撤回的续写，回放结束原因另有固定取值。
+  static constexpr const char *quota_retry = "quota_retry";
   db::MySql &mysql;
   std::int64_t lease_ms;
   Row Owner(db::MySql::Connection &connection, UserId user, ConversationId conversation, bool lock = false)
@@ -139,7 +142,7 @@ struct History::Impl
     }
   }
   std::optional<Turn> Replay(db::MySql::Connection &connection, ConversationId conversation,
-                             const std::string &request_id, const std::string &hash)
+                             const std::string &request_id, const std::string &hash, bool &already_admitted)
   {
     auto previous = db::Take(connection.Query(
         "SELECT request_hash,user_message_id,assistant_message_id,replay_content_bytes,"
@@ -149,6 +152,11 @@ struct History::Impl
     const auto &request = previous.values.front();
     if (db::Text(request, 0) != hash)
       throw Error{ErrorCode::Conflict, "同一请求标识不能用于不同的消息。"};
+    if (request[5] && db::Text(request, 5) == quota_retry)
+    {
+      already_admitted = true;
+      return std::nullopt;
+    }
     auto answer = Read(connection, conversation, db::Number(request, 2));
     if (!answer.generation_id.empty() && answer.generation_id != request_id)
     {
@@ -185,7 +193,8 @@ struct History::Impl
     db::Take(connection.Begin());
     auto row = Owner(connection, user, conversation, true);
     Expire(connection, row);
-    if (auto previous = Replay(connection, conversation, request_id, hash))
+    bool already_admitted = false;
+    if (auto previous = Replay(connection, conversation, request_id, hash, already_admitted))
     {
       db::Take(connection.Commit());
       return std::move(*previous);
@@ -201,7 +210,7 @@ struct History::Impl
     }
     else if (previous_current && Read(connection, conversation, *previous_current).role != Role::Assistant)
       throw Error{ErrorCode::Conflict, "上一条消息还没有回复，请先重试。"};
-    CheckAdmission(allow_new, model, hash);
+    CheckAdmission(allow_new, model, hash, already_admitted);
     auto now = db::NowMs();
     if (!regenerate)
     {
@@ -233,7 +242,8 @@ struct History::Impl
     db::Take(connection.Begin());
     auto row = Owner(connection, user, conversation, true);
     Expire(connection, row);
-    if (auto previous = Replay(connection, conversation, request_id, hash))
+    bool already_admitted = false;
+    if (auto previous = Replay(connection, conversation, request_id, hash, already_admitted))
     {
       db::Take(connection.Commit());
       return std::move(*previous);
@@ -247,7 +257,7 @@ struct History::Impl
     if (question.role != Role::User)
       throw Error{ErrorCode::InvalidRequest, "此回复缺少原问题。"};
 
-    CheckAdmission(allow_new, answer.generation_model, hash);
+    CheckAdmission(allow_new, answer.generation_model, hash, already_admitted);
     if (answer.state == MessageState::Completed)
       db::Take(connection.Execute(
           "UPDATE turn_requests SET replay_content_bytes=?,replay_reasoning_bytes=?,replay_finish_reason=? "
@@ -261,12 +271,18 @@ struct History::Impl
     db::Take(connection.Execute(
         "UPDATE conversations SET active_message_id=?,generation_deadline=?,updated_at=? WHERE id=?",
         {message, now + lease_ms, now, conversation}));
-    Remember(connection, conversation, request_id, hash, question.id, message);
+    if (already_admitted)
+      db::Take(connection.Execute(
+          "UPDATE turn_requests SET replay_finish_reason=NULL WHERE conversation_id=? AND request_id=?",
+          {conversation, request_id}));
+    else
+      Remember(connection, conversation, request_id, hash, question.id, message);
     db::Take(connection.Commit());
     answer.generation_id = request_id;
-    return Turn{std::move(question), std::move(answer), true, ContinuationBase{revision, db::Number(row, 5), now}};
+    return Turn{std::move(question), std::move(answer), true, ContinuationBase{revision, db::Number(row, 5), now, already_admitted}};
   }
-  void RestoreUnstartedContinuation(const GenerationRef &generation, const Turn &turn, std::uint64_t sequence)
+  void RestoreUnstartedContinuation(const GenerationRef &generation, const Turn &turn,
+                                    std::uint64_t sequence, bool admitted)
   {
     const auto &[user, conversation, message, generation_id] = generation;
     const auto &original = turn.assistant_message;
@@ -284,8 +300,13 @@ struct History::Impl
         "UPDATE messages SET generation_id=?,state=?,sequence=?,error=?,updated_at=? WHERE id=?",
         {base.revision, std::string(FinishedState(original.state)), original.sequence, original.error,
          updated_at.count(), message}));
-    db::Take(connection.Execute(
-        "DELETE FROM turn_requests WHERE conversation_id=? AND request_id=?", {conversation, generation_id}));
+    if (admitted || base.already_admitted)
+      db::Take(connection.Execute(
+          "UPDATE turn_requests SET replay_finish_reason=? WHERE conversation_id=? AND request_id=?",
+          {std::string(quota_retry), conversation, generation_id}));
+    else
+      db::Take(connection.Execute(
+          "DELETE FROM turn_requests WHERE conversation_id=? AND request_id=?", {conversation, generation_id}));
     if (original.state == MessageState::Completed)
       db::Take(connection.Execute(
           "UPDATE turn_requests SET replay_content_bytes=NULL,replay_reasoning_bytes=NULL,replay_finish_reason=NULL "
@@ -300,7 +321,7 @@ struct History::Impl
   {
     if (turn.continuation)
     {
-      RestoreUnstartedContinuation(generation, turn, 0);
+      RestoreUnstartedContinuation(generation, turn, 0, false);
       return;
     }
     const auto &[user, conversation, message, generation_id] = generation;
@@ -560,10 +581,11 @@ Status History::RestoreUnadmittedTurn(const GenerationRef &generation, const Tur
     return std::monostate{};
   });
 }
-Status History::RestoreUnstartedContinuation(const GenerationRef &generation, const Turn &turn, std::uint64_t sequence)
+Status History::RestoreUnstartedContinuation(const GenerationRef &generation, const Turn &turn,
+                                            std::uint64_t sequence, bool admitted)
 {
   return Guard<std::monostate>([&] {
-    impl_->RestoreUnstartedContinuation(generation, turn, sequence);
+    impl_->RestoreUnstartedContinuation(generation, turn, sequence, admitted);
     return std::monostate{};
   });
 }

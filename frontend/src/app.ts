@@ -207,6 +207,10 @@ function clearChatCredential() {
   if (chatTurnstile.open) chatTurnstile.close();
 }
 
+function cachedChatCredential() {
+  return chatCredential && chatCredential.expiresAt > Date.now() ? chatCredential.token : undefined;
+}
+
 $('#chat-turnstile-cancel').addEventListener('click', cancelChatVerification);
 chatTurnstile.addEventListener('cancel', (event) => {
   event.preventDefault();
@@ -268,7 +272,8 @@ async function chatCredentialForRequest(epoch: number, signal: AbortSignal, rene
   if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed');
   signal.throwIfAborted();
   if (!config.turnstile.chat_enabled) return;
-  if (chatCredential && chatCredential.expiresAt > Date.now()) return chatCredential.token;
+  const cached = cachedChatCredential();
+  if (cached) return cached;
   if (chatCredentialRequest) return chatCredentialRequest.promise;
 
   const controller = new AbortController();
@@ -481,7 +486,8 @@ function applyConversation(conversation: Conversation, data: GetResponses[`/api/
   Object.assign(conversation, data.conversation, { loaded: true });
   updateConversationMessages(conversation, data.messages);
   const action = pendingReplyActions.get(conversation.id);
-  if (action && 'answerId' in action && !pending.has(conversation.id) && !matchingPendingReplyAction(conversation)) {
+  if (action && 'answerId' in action && !pending.has(conversation.id) && !isGenerating(conversation)
+    && !matchingPendingReplyAction(conversation)) {
     pendingReplyActions.delete(conversation.id);
   }
   failures.delete(conversation.id);
@@ -588,7 +594,7 @@ $('#auth-form').addEventListener('submit', async (event) => {
       feedback($('#account-status'), registration.email_delivery === 'sent' ? '账号已创建，验证码已发送。请先验证当前密码，再填写邮箱验证码。' : '账号已创建。请先验证当前密码，再发送邮箱验证码。', registration.email_delivery === 'sent');
     }
   });
-  if (mode === 'register' && authMode === 'register' && !currentUser) resetRegistrationChallenge('请重新完成人机验证。');
+  if (mode === 'register' && authMode === 'register' && !currentUser) resetRegistrationChallenge('');
   // 模式切换后重新应用隐藏字段的 disabled / required。
   for (const label of $('#auth-form').querySelectorAll('label')) {
     const input = label.querySelector('input');
@@ -1697,7 +1703,7 @@ function reconcileUnconfirmedReply(
     && error.message === '该请求已处理或正在生成，请刷新历史后重试。';
   const recorded = queueRejected || existingRequest;
   const rejected = !retry && error.status !== undefined && error.status >= 400 && error.status < 500;
-  if ('answerId' in request && ((refreshed && matchingPendingReplyAction(conversation) !== request)
+  if ('answerId' in request && ((refreshed && !isGenerating(conversation) && matchingPendingReplyAction(conversation) !== request)
     || (error.status === 409 && error.message === '当前回复已变化，请刷新历史后继续生成。')
     || (error.status === 400 && error.message === '此回复无法继续生成。'))) {
     pendingReplyActions.delete(id); return;
@@ -1798,8 +1804,8 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
   let responseError: ApiError | undefined;
   try {
     const { signal } = flight.controller;
-    // 重试时先让服务器查找原请求，再为可能的新生成验证。
-    const credential = retry && authConfig?.turnstile.chat_enabled ? undefined : await chatCredentialForRequest(epoch, signal);
+    // 重试先查找原请求，有缓存凭证时也允许服务器直接接收新生成。
+    const credential = retry ? cachedChatCredential() : await chatCredentialForRequest(epoch, signal);
     let response = await postChatRequest(requestBody, credential, epoch, signal);
     if (response instanceof ApiError && requiresChatCredential(response) && !flight.stopped) {
       const renewed = await chatCredentialForRequest(epoch, signal, true);
@@ -1817,7 +1823,7 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
           if (!retry && !conversation.messages.some((message) => message.id === data.user_message_id)) {
             conversation.messages.push({ id: data.user_message_id, role: 'user', state: 'completed', content: request.content });
           }
-        } else if (pendingReplyActions.get(id) === request) {
+        } else if (!continuing && pendingReplyActions.get(id) === request) {
           pendingReplyActions.delete(id);
         }
         if (continuing && data.snapshot === true) {
@@ -1889,6 +1895,13 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
     }
     if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
     if (pending.get(id) === flight) pending.delete(id);
+    if (continuing && pendingReplyActions.get(id) === request) {
+      if (flight.finished || (refreshed && !isGenerating(conversation) && !matchingPendingReplyAction(conversation))) {
+        pendingReplyActions.delete(id);
+      } else if (savedFlightError) {
+        request.error = savedFlightError;
+      }
+    }
     if (quotaError) {
       if ('content' in request && !flight.assistantId) request.rejected = true;
       if (continuing) {

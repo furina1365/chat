@@ -88,6 +88,7 @@ namespace auth
     std::uint64_t conversation_id;
     std::string request_id;
     std::string action_digest;
+    bool already_admitted = false;
   };
 
   struct DeviceSession

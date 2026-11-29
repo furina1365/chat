@@ -203,18 +203,19 @@ namespace auth::detail
       return 1
     )";
     const auto user = std::to_string(context.user_id);
-    // Keep the receipt through the rolling quota recovery window and any longer credential lifetime.
+    // The SQL rollback records a paid continuation. The receipt also identifies its original credential.
     const auto receipt_lifetime = std::max<std::int64_t>(config_.turnstile.chat.credential_ttl.count(), 2 * 24 * 60 * 60);
     const std::vector<std::string> args{"EVAL", script, "4", config_.session_namespace + ":" + context.session_id,
         config_.session_namespace + ":user:" + user, credential_prefix_ + digest,
         AdmissionKey(context.user_id, admission),
-        user, context.session_id, admission.action_digest, digest, debit ? "1" : "0", std::to_string(receipt_lifetime)};
+        user, context.session_id, admission.action_digest, digest,
+        debit && !admission.already_admitted ? "1" : "0", std::to_string(receipt_lifetime)};
     db::RedisReply authorized;
     try {
       try { authorized = db::Command(redis_, args); }
       catch (const db::Error &error)
       {
-        if (!debit || error.code != db::ErrorCode::OutcomeUnknown) throw;
+        if (!debit || admission.already_admitted || error.code != db::ErrorCode::OutcomeUnknown) throw;
         authorized = db::Command(redis_, args);
       }
     }
@@ -231,18 +232,4 @@ namespace auth::detail
     return admission_prefix_ + std::to_string(user) + ":" + std::to_string(admission.conversation_id) + ":" + admission.request_id;
   }
 
-  void Turnstile::RetainAdmission(UserId user, const ChatAdmission &admission, bool retryable) const
-  {
-    static const std::string script = R"(
-      local previous=redis.call('GET',KEYS[1])
-      if not previous or string.sub(previous,1,64)~=ARGV[1] then return 0 end
-      if ARGV[2]=='1' then redis.call('PERSIST',KEYS[1])
-      elseif redis.call('TTL',KEYS[1])==-1 then redis.call('DEL',KEYS[1]) end
-      return 1
-    )";
-    const auto reply = db::Command(redis_, {"EVAL", script, "1", AdmissionKey(user, admission),
-        admission.action_digest, retryable ? "1" : "0"});
-    if (retryable && (reply.type != db::RedisReply::Type::Integer || reply.integer != 1))
-      throw CredentialUnavailable();
-  }
 }

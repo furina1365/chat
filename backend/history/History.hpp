@@ -15,7 +15,8 @@ namespace db
 
 namespace history
 {
-  using AllowNewTurn = std::function<bool(const GenerationModel &, const std::string &request_digest)>;
+  using AllowNewTurn = std::function<bool(const GenerationModel &, const std::string &request_digest,
+                                          bool already_admitted)>;
   // 所有读写都校验用户归属；不存在和不属于该用户的记录统一返回 NotFound。
   // MySQL 须比本对象活得更久；同步接口可并发调用，在业务 worker 执行。
   // 不跨模型生成持有数据库事务。
@@ -64,7 +65,7 @@ namespace history
                           const AllowNewTurn &allow_new = {});
     Status RestoreUnadmittedTurn(const GenerationRef &generation, const Turn &turn);
     Status RestoreUnstartedContinuation(const GenerationRef &generation, const Turn &turn,
-                                         std::uint64_t sequence);
+                                         std::uint64_t sequence, bool admitted = false);
     // sequence 防止乱序快照覆盖新内容，终态消息不能被旧进度重新置为生成中。
     // 对终态写入进度返回 Conflict，调用方应停止旧生成任务。
     Status SaveProgress(const GenerationRef &generation, const Progress &progress);

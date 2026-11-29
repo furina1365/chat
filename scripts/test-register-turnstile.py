@@ -123,7 +123,8 @@ def default_config_allows_legacy_registration(binary, ports, env):
     with sse.server_process(binary, config, env=env) as (port, process, _):
         client = chat_ready(port, process)
         public, _ = client.api("/api/auth/config", 200)
-        assert public == {"registration_enabled": True, "turnstile": {"enabled": False, "site_key": ""}}, public
+        assert public == {"registration_enabled": True,
+                          "turnstile": {"enabled": False, "chat_enabled": False, "site_key": ""}}, public
         client.api("/api/auth/register", 201, registration())
 
 
@@ -180,7 +181,8 @@ def enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp
     with sse.server_process(binary, config, env=env) as (port, process, log):
         client = chat_ready(port, process)
         public, _ = client.api("/api/auth/config", 200)
-        assert public == {"registration_enabled": True, "turnstile": {"enabled": True, "site_key": SITE_KEY}}, public
+        assert public == {"registration_enabled": True,
+                          "turnstile": {"enabled": True, "chat_enabled": False, "site_key": SITE_KEY}}, public
         for fields in ({}, {"turnstile_token": 123}, {"turnstile_token": "x" * 2049}):
             rejected = {**registration(), "email": "rejected@example.test", **fields}
             assert_rejected(client, rejected, 403, "turnstile_failed")

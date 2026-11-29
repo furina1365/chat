@@ -141,6 +141,7 @@ namespace history
     std::string revision;
     std::uint64_t conversation_updated_at;
     std::int64_t queued_at;
+    bool already_admitted;
   };
 
   struct NewTurnBase

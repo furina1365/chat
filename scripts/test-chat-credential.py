@@ -11,6 +11,9 @@ import json
 import os
 from pathlib import Path
 import runpy
+import socket
+from socketserver import StreamRequestHandler, ThreadingTCPServer
+import struct
 import subprocess
 import threading
 import time
@@ -50,6 +53,41 @@ class Siteverify(BaseHTTPRequestHandler):
         self.send_response(503 if token == "unavailable" else 200)
         self.end_headers()
         self.wfile.write(json.dumps(data).encode())
+
+
+class RedisAdmissionGate(StreamRequestHandler):
+    def handle(self):
+        with socket.create_connection((HOST, self.server.redis_port)) as upstream:
+            def relay_replies():
+                try:
+                    while reply := upstream.recv(65536):
+                        self.request.sendall(reply)
+                except OSError:
+                    pass
+
+            relay = threading.Thread(target=relay_replies, daemon=True)
+            relay.start()
+            try:
+                while header := self.rfile.readline():
+                    arguments = []
+                    wire = [header]
+                    for _ in range(int(header[1:])):
+                        size = self.rfile.readline()
+                        argument = self.rfile.read(int(size[1:]) + 2)
+                        arguments.append(argument[:-2])
+                        wire.extend((size, argument))
+                    if (arguments[0] == b"EVAL" and len(arguments) > 7 and b":chat-admission:" in arguments[6]
+                            and arguments[-2] == b"1" and not self.server.blocked.is_set()):
+                        self.server.blocked.set()
+                        self.server.release.wait(5)
+                        self.request.sendall(b"-ERR injected admission failure\r\n")
+                    else:
+                        upstream.sendall(b"".join(wire))
+            except OSError:
+                pass
+            finally:
+                upstream.shutdown(socket.SHUT_RDWR)
+                relay.join()
 
 
 def configuration(ports, model, *, chat=True, register=False, ttl=30, uses=2):
@@ -353,19 +391,57 @@ def quota_retry(binary, ports, env, model, _):
                 assert event == "error" and error["code"] == "site_token_quota_exceeded", error
         after, _ = client.api(history_path, 200)
         assert before == after and not model.calls["continued-capped"], (before, after, model.calls)
+        assert_chat_rejected(client, continuation, 429, "site_token_quota_exceeded")
         fresh = issue(client)["chat_credential"]
         held = {**question(client, "held-by-quota"), "chat_credential": fresh}
         assert_chat_rejected(client, held, 429, "site_token_quota_exceeded")
         assert not model.calls["held-by-quota"], model.calls
         scope = f'{config["auth"]["key_namespace"]}:token-quota:site'
-        SITE_QUOTA["redis_command"](ports[1], "DEL", f"{scope}:times", f"{scope}:records")
+        redis = SITE_QUOTA["redis_command"]
+        redis(ports[1], "DEL", f"{scope}:times", f"{scope}:records")
+        user, _ = client.api("/api/auth/me", 200)
+        receipt = (f'{config["auth"]["key_namespace"]}:chat-admission:{user["user"]["id"]}:'
+                   f'{continuation["conversation_id"]}:{continuation["request_id"]}')
+        assert redis(ports[1], "DEL", receipt) == b":1"
         changed = {**original, "request_id": continuation["request_id"], "chat_credential": fresh}
         assert_chat_rejected(client, changed, 409, "conflict")
         assert_chat_rejected(client, {k: v for k, v in continuation.items() if k != "chat_credential"})
-        continued, _ = client.api("/api/chat", 200, {**continuation, "stream": False})
+        continued, _ = client.api("/api/chat", 200, {**continuation, "stream": False, "chat_credential": fresh})
         assert continued["assistant_message_id"] == reply["assistant_message_id"] and continued["reply"] == "answeranswer", continued
         client.api("/api/chat", 200, held)
         assert model.calls["continued-capped"] == 1 and model.calls["held-by-quota"] == 1, model.calls
+
+
+def disconnected_during_admission(binary, ports, env, model, _):
+    with REGISTRATION["fixture"](ThreadingTCPServer((HOST, 0), RedisAdmissionGate)) as redis:
+        redis.redis_port = ports[1]
+        redis.blocked = threading.Event()
+        redis.release = threading.Event()
+        config = configuration((ports[0], redis.server_address[1]), model, uses=1)
+        config["server"]["generation_lease_ms"] = 1000
+        with SSE.server_process(binary, config, env=env) as (port, process, _):
+            client = REGISTRATION["chat_ready"](port, process)
+            sign_in(client)
+            request = {**question(client, "interrupted-admission"), "chat_credential": issue(client)["chat_credential"]}
+            history_path = "/api/conversation?id=" + request["conversation_id"]
+            connection = HTTPConnection(HOST, port, timeout=5)
+            try:
+                connection.request("POST", "/api/chat", json.dumps(request), {
+                    "Content-Type": "application/json", "X-Chat-Request": "1", "Cookie": client.cookie,
+                })
+                assert redis.blocked.wait(3), "Redis did not receive admission"
+                connection.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                connection.close()
+                time.sleep(1.5)
+                history, _ = client.api(history_path, 200)
+                assert history["conversation"]["active_message_id"] is not None, history
+            finally:
+                connection.close()
+                redis.release.set()
+            SSE.wait_for("provisional history rollback", 3, lambda: not client.api(history_path, 200)[0]["messages"])
+            assert not model.calls["interrupted-admission"], model.calls
+            client.api("/api/chat", 200, request)
+            assert model.calls["interrupted-admission"] == 1, model.calls
 
 
 def main():
@@ -373,7 +449,7 @@ def main():
     parser.add_argument("--reactor", type=Path)
     parser.add_argument("--proactor", type=Path)
     scenarios = (first_admission, public_config, signing_and_sessions, fixed_expiry, simultaneous_admissions,
-                 queue_and_history, quota_retry)
+                 queue_and_history, quota_retry, disconnected_during_admission)
     parser.add_argument("--case", action="append", choices=[scenario.__name__ for scenario in scenarios])
     args = parser.parse_args()
     binaries = [(name, binary.resolve()) for name, binary in

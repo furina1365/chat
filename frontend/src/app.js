@@ -249,6 +249,9 @@
     chatCredential = void 0;
     if (chatTurnstile.open) chatTurnstile.close();
   }
+  function cachedChatCredential() {
+    return chatCredential && chatCredential.expiresAt > Date.now() ? chatCredential.token : void 0;
+  }
   $("#chat-turnstile-cancel").addEventListener("click", cancelChatVerification);
   chatTurnstile.addEventListener("cancel", (event) => {
     event.preventDefault();
@@ -316,7 +319,8 @@
     if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed");
     signal.throwIfAborted();
     if (!config.turnstile.chat_enabled) return;
-    if (chatCredential && chatCredential.expiresAt > Date.now()) return chatCredential.token;
+    const cached = cachedChatCredential();
+    if (cached) return cached;
     if (chatCredentialRequest) return chatCredentialRequest.promise;
     const controller = new AbortController();
     const challengeStatus = $("#chat-turnstile-status");
@@ -556,7 +560,7 @@
     Object.assign(conversation, data.conversation, { loaded: true });
     updateConversationMessages(conversation, data.messages);
     const action = pendingReplyActions.get(conversation.id);
-    if (action && "answerId" in action && !pending.has(conversation.id) && !matchingPendingReplyAction(conversation)) {
+    if (action && "answerId" in action && !pending.has(conversation.id) && !isGenerating(conversation) && !matchingPendingReplyAction(conversation)) {
       pendingReplyActions.delete(conversation.id);
     }
     failures.delete(conversation.id);
@@ -677,7 +681,7 @@
         feedback($("#account-status"), registration.email_delivery === "sent" ? "\u8D26\u53F7\u5DF2\u521B\u5EFA\uFF0C\u9A8C\u8BC1\u7801\u5DF2\u53D1\u9001\u3002\u8BF7\u5148\u9A8C\u8BC1\u5F53\u524D\u5BC6\u7801\uFF0C\u518D\u586B\u5199\u90AE\u7BB1\u9A8C\u8BC1\u7801\u3002" : "\u8D26\u53F7\u5DF2\u521B\u5EFA\u3002\u8BF7\u5148\u9A8C\u8BC1\u5F53\u524D\u5BC6\u7801\uFF0C\u518D\u53D1\u9001\u90AE\u7BB1\u9A8C\u8BC1\u7801\u3002", registration.email_delivery === "sent");
       }
     });
-    if (mode === "register" && authMode === "register" && !currentUser) resetRegistrationChallenge("\u8BF7\u91CD\u65B0\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002");
+    if (mode === "register" && authMode === "register" && !currentUser) resetRegistrationChallenge("");
     for (const label of $("#auth-form").querySelectorAll("label")) {
       const input = label.querySelector("input");
       if (label.hidden && input) input.disabled = true;
@@ -1808,7 +1812,7 @@
     const existingRequest = retry && error.status === 409 && error.code === "conflict" && error.message === "\u8BE5\u8BF7\u6C42\u5DF2\u5904\u7406\u6216\u6B63\u5728\u751F\u6210\uFF0C\u8BF7\u5237\u65B0\u5386\u53F2\u540E\u91CD\u8BD5\u3002";
     const recorded = queueRejected || existingRequest;
     const rejected = !retry && error.status !== void 0 && error.status >= 400 && error.status < 500;
-    if ("answerId" in request && (refreshed && matchingPendingReplyAction(conversation) !== request || error.status === 409 && error.message === "\u5F53\u524D\u56DE\u590D\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u5386\u53F2\u540E\u7EE7\u7EED\u751F\u6210\u3002" || error.status === 400 && error.message === "\u6B64\u56DE\u590D\u65E0\u6CD5\u7EE7\u7EED\u751F\u6210\u3002")) {
+    if ("answerId" in request && (refreshed && !isGenerating(conversation) && matchingPendingReplyAction(conversation) !== request || error.status === 409 && error.message === "\u5F53\u524D\u56DE\u590D\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u5386\u53F2\u540E\u7EE7\u7EED\u751F\u6210\u3002" || error.status === 400 && error.message === "\u6B64\u56DE\u590D\u65E0\u6CD5\u7EE7\u7EED\u751F\u6210\u3002")) {
       pendingReplyActions.delete(id);
       return;
     }
@@ -1908,7 +1912,7 @@
     let responseError;
     try {
       const { signal } = flight.controller;
-      const credential = retry && authConfig?.turnstile.chat_enabled ? void 0 : await chatCredentialForRequest(epoch, signal);
+      const credential = retry ? cachedChatCredential() : await chatCredentialForRequest(epoch, signal);
       let response = await postChatRequest(requestBody, credential, epoch, signal);
       if (response instanceof ApiError && requiresChatCredential(response) && !flight.stopped) {
         const renewed = await chatCredentialForRequest(epoch, signal, true);
@@ -1929,7 +1933,7 @@
             if (!retry && !conversation.messages.some((message) => message.id === data.user_message_id)) {
               conversation.messages.push({ id: data.user_message_id, role: "user", state: "completed", content: request.content });
             }
-          } else if (pendingReplyActions.get(id) === request) {
+          } else if (!continuing && pendingReplyActions.get(id) === request) {
             pendingReplyActions.delete(id);
           }
           if (continuing && data.snapshot === true) {
@@ -2015,6 +2019,13 @@
       }
       if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
       if (pending.get(id) === flight) pending.delete(id);
+      if (continuing && pendingReplyActions.get(id) === request) {
+        if (flight.finished || refreshed && !isGenerating(conversation) && !matchingPendingReplyAction(conversation)) {
+          pendingReplyActions.delete(id);
+        } else if (savedFlightError) {
+          request.error = savedFlightError;
+        }
+      }
       if (quotaError) {
         if ("content" in request && !flight.assistantId) request.rejected = true;
         if (continuing) {
