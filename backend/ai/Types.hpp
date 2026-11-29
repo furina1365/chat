@@ -75,11 +75,31 @@ struct ChatRequest
 
 enum class FinishReason { Stop, Length, Refusal, Other };
 
+struct TokenUsage
+{
+  std::optional<std::uint64_t> input_tokens;
+  std::optional<std::uint64_t> output_tokens;
+  std::optional<std::uint64_t> total_tokens;
+
+  // Each event reports cumulative counts for the dimensions it supplies.
+  void Merge(const TokenUsage &snapshot)
+  {
+    if (snapshot.input_tokens) input_tokens = snapshot.input_tokens;
+    if (snapshot.output_tokens) output_tokens = snapshot.output_tokens;
+    if (snapshot.total_tokens) total_tokens = snapshot.total_tokens;
+  }
+
+  std::uint64_t ConfirmedTokens() const
+  { return total_tokens.value_or(input_tokens.value_or(0) + output_tokens.value_or(0)); }
+  bool Missing() const { return !total_tokens && (!input_tokens || !output_tokens); }
+};
+
 struct ChatResponse
 {
   std::string reply;
   FinishReason finish_reason = FinishReason::Other;
   std::string reasoning; // 上游明确提供的思考文字或摘要，与正文分开。
+  TokenUsage usage{};
 };
 
 // 在调用线程内依次交付新增文字；返回 false 请求取消。
@@ -100,6 +120,8 @@ struct Error
   std::optional<int> http_status;
   std::string request_id;
   std::optional<FinishReason> finish_reason = std::nullopt;
+  TokenUsage usage{};
+  bool upstream_called = false;
 };
 
 template <typename T>

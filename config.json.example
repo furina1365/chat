@@ -7,7 +7,8 @@
     "business_threads": 4,
     "business_queue_size": 64,
     "model_queue_size": 8,
-    "generation_lease_ms": 300000
+    "generation_lease_ms": 300000,
+    "personal_token_quota": 1000000
   },
   "mysql": {
     "host": "127.0.0.1",

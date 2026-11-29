@@ -1271,6 +1271,22 @@ textarea::placeholder {
   border-top: 1px solid var(--line);
 }
 
+.token-usage {
+  margin: 5px 10px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.token-usage-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.token-usage p { margin: 3px 0 0; }
+
 .account-entry {
   display: flex;
   align-items: center;

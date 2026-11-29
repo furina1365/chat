@@ -48,6 +48,11 @@ void ValidateRequestId(const std::string &request_id)
   if (!IsRequestId(request_id))
     throw Error{ErrorCode::InvalidRequest, "请求标识无效。"};
 }
+void CheckAdmission(const std::function<bool()> &allow_new)
+{
+  if (allow_new && !allow_new())
+    throw Error{ErrorCode::AdmissionRejected, "生成请求未获准入。"};
+}
 void Title(const std::string &title)
 { if (title.empty() || title.size() > 256) throw Error{ErrorCode::InvalidRequest, "对话标题须为 1–256 字节。"}; }
 }
@@ -166,7 +171,8 @@ struct History::Impl
         {conversation, request_id, hash, question, answer}));
   }
   Turn Start(UserId user, ConversationId conversation, const std::string &request_id,
-             const std::string &content, std::optional<MessageId> regenerate, const GenerationModel &model)
+             const std::string &content, std::optional<MessageId> regenerate, const GenerationModel &model,
+             const std::function<bool()> &allow_new)
   {
     ValidateRequestId(request_id);
     if (!regenerate && (content.empty() || content.size() > 80000 || content.find_first_not_of(" \r\n\t") == content.npos))
@@ -183,6 +189,7 @@ struct History::Impl
     }
     if (row[6] && db::Number(row, 7) > static_cast<std::uint64_t>(db::NowMs()))
       throw Error{ErrorCode::Conflict, "当前对话正在生成回复，请稍后重试。"};
+    CheckAdmission(allow_new);
     auto now = db::NowMs();
     Message question;
     if (regenerate)
@@ -212,7 +219,8 @@ struct History::Impl
     return Turn{question, answer, true};
   }
   Turn Continue(UserId user, ConversationId conversation, MessageId message, const std::string &revision,
-                const std::string &request_id, const std::function<bool(const Message &)> &supports_prefix)
+                const std::string &request_id, const std::function<bool(const Message &)> &supports_prefix,
+                const std::function<bool()> &allow_new)
   {
     ValidateRequestId(request_id);
     ValidateRequestId(revision);
@@ -235,6 +243,7 @@ struct History::Impl
     if (question.role != Role::User)
       throw Error{ErrorCode::InvalidRequest, "此回复缺少原问题。"};
 
+    CheckAdmission(allow_new);
     if (answer.state == MessageState::Completed)
       db::Take(connection.Execute(
           "UPDATE turn_requests SET replay_content_bytes=?,replay_reasoning_bytes=?,replay_finish_reason=? "
@@ -473,15 +482,18 @@ Result<std::vector<Message>> History::Context(UserId user, ConversationId conver
   });
 }
 Result<Turn> History::BeginTurn(UserId user, ConversationId conversation, const std::string &request,
-                                const std::string &content, const GenerationModel &model)
-{ return Guard<Turn>([&] { return impl_->Start(user, conversation, request, content, std::nullopt, model); }); }
+                                const std::string &content, const GenerationModel &model,
+                                const std::function<bool()> &allow_new)
+{ return Guard<Turn>([&] { return impl_->Start(user, conversation, request, content, std::nullopt, model, allow_new); }); }
 Result<Turn> History::Regenerate(UserId user, ConversationId conversation, MessageId question,
-                                 const std::string &request, const GenerationModel &model)
-{ return Guard<Turn>([&] { return impl_->Start(user, conversation, request, "", question, model); }); }
+                                 const std::string &request, const GenerationModel &model,
+                                 const std::function<bool()> &allow_new)
+{ return Guard<Turn>([&] { return impl_->Start(user, conversation, request, "", question, model, allow_new); }); }
 Result<Turn> History::Continue(UserId user, ConversationId conversation, MessageId message,
                                const std::string &revision, const std::string &request,
-                               const std::function<bool(const Message &)> &supports_prefix)
-{ return Guard<Turn>([&] { return impl_->Continue(user, conversation, message, revision, request, supports_prefix); }); }
+                               const std::function<bool(const Message &)> &supports_prefix,
+                               const std::function<bool()> &allow_new)
+{ return Guard<Turn>([&] { return impl_->Continue(user, conversation, message, revision, request, supports_prefix, allow_new); }); }
 Status History::SaveProgress(const GenerationRef &generation, const Progress &progress)
 { return Guard<std::monostate>([&] { impl_->Update(generation, progress, nullptr); return std::monostate{}; }); }
 Status History::RenewLease(const GenerationRef &generation)

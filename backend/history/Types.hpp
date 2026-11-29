@@ -34,6 +34,7 @@ namespace history
     InvalidRequest,
     NotFound,
     Conflict,
+    AdmissionRejected,
     Unavailable,
     Timeout,
     OutcomeUnknown,

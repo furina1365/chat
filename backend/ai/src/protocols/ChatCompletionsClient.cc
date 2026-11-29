@@ -1,6 +1,7 @@
 #include "ChatCompletionsClient.hpp"
 #include "../ModelResponseState.hpp"
 #include "../SseParser.hpp"
+#include "../TokenUsage.hpp"
 #include "common/AssistantText.hpp"
 
 #include <stdexcept>
@@ -18,6 +19,7 @@ namespace ai
   Json ChatCompletionsClient::RequestBody(const ChatRequest &request, bool stream) const
   {
     Json body{{"model", config_.model}, {"stream", stream}};
+    if (stream) body["stream_options"] = {{"include_usage", true}};
     Json messages = Json::array();
     for (const auto &message : request.messages)
       messages.push_back({{"role", RoleName(message.role)}, {"content", message.content}});
@@ -39,6 +41,16 @@ namespace ai
     return body;
   }
 
+  void ChatCompletionsClient::ReadUsage(const Json &value, ModelResponseState &state) const
+  {
+    if (!value.is_object()) return;
+    const auto usage = value.find("usage");
+    if (usage == value.end()) return;
+    state.response.usage.Merge({ReadTokenCount(*usage, "prompt_tokens"),
+                                ReadTokenCount(*usage, "completion_tokens"),
+                                ReadTokenCount(*usage, "total_tokens")});
+  }
+
   bool ChatCompletionsClient::ParseEvent(const SseEvent &event, ModelResponseState &state) const
   {
     if (event.data == "[DONE]")
@@ -50,6 +62,7 @@ namespace ai
     }
     auto value = Json::parse(event.data);
     if (!value.is_object()) throw std::invalid_argument("无效的流事件");
+    ReadUsage(value, state);
     const auto type = value.value("type", event.event);
     if (value.contains("error") || type == "error" || type == "response.failed")
     {

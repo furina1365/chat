@@ -58,6 +58,7 @@
   var historyError = "";
   var currentUser = null;
   var authEpoch = 0;
+  var tokenUsageRequest = 0;
   var authMode = "login";
   var nextHistory = null;
   var polling = /* @__PURE__ */ new Map();
@@ -102,9 +103,52 @@
     if (typeof data !== "object" || data === null) return {};
     return {
       code: "code" in data && typeof data.code === "string" ? data.code : void 0,
-      error: "error" in data && typeof data.error === "string" ? data.error : void 0
+      error: "error" in data && typeof data.error === "string" ? data.error : void 0,
+      recoverAt: "recover_at" in data && typeof data.recover_at === "number" ? data.recover_at : void 0
     };
   }
+  var numberFormat = new Intl.NumberFormat("zh-CN");
+  var quotaTimeFormat = new Intl.DateTimeFormat("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: "Asia/Singapore"
+  });
+  function quotaRecovery(recoverAt) {
+    return `\u9884\u8BA1 ${quotaTimeFormat.format(recoverAt)} \u6062\u590D\uFF08\u65B0\u52A0\u5761\u65F6\u95F4\uFF09`;
+  }
+  function isQuotaRejection(code) {
+    return code === "personal_token_quota_exceeded";
+  }
+  function generationError(data, status2) {
+    const { code, error, recoverAt } = errorPayload(data);
+    let message = error || "\u751F\u6210\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002";
+    if (isQuotaRejection(code) && recoverAt !== void 0) message += quotaRecovery(recoverAt) + "\u3002";
+    return new ApiError(message, code || "generation_failed", status2);
+  }
+  function renderTokenUsage(usage, placeholder) {
+    $("#personal-token-usage").textContent = usage ? `${numberFormat.format(usage.confirmed_tokens)} / ${numberFormat.format(usage.limit)}` : placeholder;
+    const details = $("#personal-token-usage-details");
+    const messages = [];
+    if (usage?.missing_usage) messages.push("\u90E8\u5206\u8C03\u7528\u7528\u91CF\u7F3A\u62A5");
+    if (usage?.recover_at) messages.push(quotaRecovery(usage.recover_at));
+    details.textContent = messages.join("\u3002");
+    details.hidden = messages.length === 0;
+  }
+  async function refreshTokenUsage() {
+    if (!currentUser) return;
+    const epoch = authEpoch;
+    const request = ++tokenUsageRequest;
+    try {
+      const { personal } = await api("/api/token-usage");
+      if (epoch === authEpoch && request === tokenUsageRequest) renderTokenUsage(personal, "");
+    } catch {
+      if (epoch === authEpoch && request === tokenUsageRequest) renderTokenUsage(void 0, "\u6682\u4E0D\u53EF\u7528");
+    }
+  }
+  window.addEventListener("focus", () => void refreshTokenUsage());
   function matchingPendingSend(id, text = prompt.value.trim()) {
     if (!id) return void 0;
     const send = pendingSends.get(id);
@@ -184,6 +228,7 @@
   function signedOut(message = "") {
     currentUser = null;
     ++authEpoch;
+    renderTokenUsage(void 0, "\u6B63\u5728\u8BFB\u53D6\u2026");
     for (const flight of pending.values()) flight.controller.abort();
     for (const timer of polling.values()) clearTimeout(timer);
     polling.clear();
@@ -228,7 +273,7 @@
     shell.hidden = false;
     updateAccountUser(user);
     render();
-    await Promise.all([loadModels(), loadHistory().then(() => {
+    await Promise.all([refreshTokenUsage(), loadModels(), loadHistory().then(() => {
       if (epoch === authEpoch && initialId && activeId === initialId && !currentConversation()?.loaded && !conversationLoad) {
         return switchConversation(initialId, true);
       }
@@ -305,6 +350,7 @@
       if (conversationLoad?.id === id) return;
       try {
         await refreshConversation(conversation);
+        if (!isGenerating(conversation)) void refreshTokenUsage();
       } catch (error) {
         if (!currentUser || !conversations.includes(conversation) || errorCode(error) === "session_changed") return;
         recordConversationError(id, error);
@@ -1578,6 +1624,7 @@
       scrollToEnd();
     } else renderList();
     let savedFlightError = "";
+    let quotaError = "";
     let responseError;
     try {
       const response = await fetch(`${apiBase}/api/chat`, {
@@ -1589,10 +1636,10 @@
       });
       if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
       if (!response.ok) {
-        const data = errorPayload(await response.json().catch(() => null));
+        const data = await response.json().catch(() => null);
         if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
-        if (data.code === "unauthenticated") signedOut("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
-        responseError = new ApiError(data.error || "\u8BF7\u6C42\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002", data.code || "request_failed", response.status);
+        responseError = generationError(data, response.status);
+        if (responseError.code === "unauthenticated") signedOut("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
         throw responseError;
       }
       await readEvents(response, (event, data) => {
@@ -1616,10 +1663,7 @@
           if (activeId === id) renderReplyProgress();
         }
         if (event === "error") {
-          throw new ApiError(
-            typeof data.error === "string" ? data.error : "\u751F\u6210\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002",
-            typeof data.code === "string" ? data.code : "generation_failed"
-          );
+          throw generationError(data);
         }
         if (event === "delta") {
           if (typeof data.text !== "string") throw new Error("\u56DE\u590D\u683C\u5F0F\u5F02\u5E38\u3002");
@@ -1664,6 +1708,7 @@
     } catch (error) {
       if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
       if (!flight.stopped) {
+        if (isQuotaRejection(errorCode(error))) quotaError = errorMessage(error);
         if (flight.assistantId) savedFlightError = error instanceof TypeError ? "\u8FDE\u63A5\u5DF2\u65AD\u5F00\uFF0C\u8BF7\u5237\u65B0\u5BF9\u8BDD\u786E\u8BA4\u56DE\u590D\u72B6\u6001\u3002" : errorMessage(error);
         else request.error = unsavedFailureMessage(error);
       }
@@ -1693,7 +1738,14 @@
       }
       if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
       if (pending.get(id) === flight) pending.delete(id);
-      if (responseError && !flight.stopped) reconcileUnconfirmedReply(conversation, request, responseError, refreshed, retry);
+      if (quotaError) {
+        if ("content" in request && !flight.assistantId) request.rejected = true;
+        if (!("content" in request) && pendingReplyActions.get(id) === request) pendingReplyActions.delete(id);
+        failures.set(id, quotaError);
+      } else if (responseError && !flight.stopped) {
+        reconcileUnconfirmedReply(conversation, request, responseError, refreshed, retry);
+      }
+      if (!isGenerating(conversation)) void refreshTokenUsage();
       scheduleConversationPoll(conversation);
       const reply = flight.assistantId ? conversation.messages.find((message) => message.id === flight.assistantId) : void 0;
       if (flight.stopped && reply?.state !== "completed") {

@@ -39,6 +39,7 @@ namespace ai
     virtual const char *Endpoint() const = 0;
     virtual std::vector<std::string> AuthHeaders(const std::string &key) const;
     virtual nlohmann::json RequestBody(const ChatRequest &request, bool stream) const = 0;
+    virtual void ReadUsage(const nlohmann::json &, ModelResponseState &) const {}
     virtual void ParseBody(const nlohmann::json &body, ModelResponseState &state) const = 0;
     virtual bool ParseEvent(const SseEvent &event, ModelResponseState &state) const = 0;
 

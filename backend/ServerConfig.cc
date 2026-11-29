@@ -56,7 +56,8 @@ bool ReadBool(const Json &object, const char *key, bool fallback, const std::str
 
 void LoadServer(const Json &object, ServerConfig &config)
 {
-  CheckFields(object, "server", {"host", "port", "io_threads", "worker_threads", "business_threads", "business_queue_size", "model_queue_size", "generation_lease_ms"});
+  CheckFields(object, "server", {"host", "port", "io_threads", "worker_threads", "business_threads", "business_queue_size", "model_queue_size", "generation_lease_ms", "personal_token_quota"});
+  config.personal_token_quota = ReadNumber(object, "personal_token_quota", config.personal_token_quota, 1, "server.");
   config.host = ReadString(object, "host", config.host, "server.");
   config.port = static_cast<std::uint16_t>(ReadNumber(object, "port", config.port, 1, "server.", 65535));
   config.io_threads = ReadNumber(object, "io_threads", config.io_threads, 0, "server.");

@@ -8,6 +8,7 @@
 #include "auth/Auth.hpp"
 #include "db/src/Support.hpp"
 #include "history/History.hpp"
+#include "quota/Ledger.hpp"
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -252,6 +253,7 @@ int RunChatServer(const ServerConfig &config)
   }
   auth::Auth auth(mysql, redis, config.auth);
   history::History history(mysql, config.generation_lease);
+  quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota", config.personal_token_quota);
   ChatWorkers business(config.business_threads, config.business_queue_size);
   ChatWorkers workers(config.worker_threads, config.model_queue_size, true);
   chat::SubmitTask business_tasks = [&business](auto task) { return business.Submit(std::move(task)); };
@@ -261,7 +263,7 @@ int RunChatServer(const ServerConfig &config)
   HttpRouter router;
   chat::RegisterAuthRoutes(router, auth, business_tasks, http);
   chat::RegisterAdminRoutes(router, auth, business_tasks, http);
-  chat::RegisterChatRoutes(router, auth, history, models, business_tasks, model_tasks, http);
+  chat::RegisterChatRoutes(router, auth, history, models, quota, business_tasks, model_tasks, http);
   router.Add("GET", "/api/hello", [](const HttpRequest &, const auto &response)
   {
     response->Reply("200 OK", "Hello from C++ HTTP server\n", "text/plain; charset=utf-8");

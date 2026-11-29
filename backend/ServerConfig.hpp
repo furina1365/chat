@@ -18,6 +18,7 @@ struct ServerConfig
   int business_threads = 4;
   int business_queue_size = 64;
   int model_queue_size = 8;
+  int personal_token_quota = 1000000;
   std::chrono::milliseconds generation_lease{300000};
   db::MySqlConfig mysql;
   db::RedisConfig redis;

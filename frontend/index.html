@@ -108,6 +108,12 @@
         <button class="text-button" id="more-history" type="button" hidden>加载更多</button>
       </div>
       <div class="sidebar-account">
+        <div class="token-usage" role="status" aria-live="polite">
+          <div class="token-usage-row">
+            <span>个人 Token 额度</span><span id="personal-token-usage">正在读取…</span>
+          </div>
+          <p id="personal-token-usage-details" hidden></p>
+        </div>
         <button class="account-entry" id="open-account" type="button" popovertarget="account-menu" aria-expanded="false" aria-controls="account-menu" title="账号菜单">
           <span class="avatar" id="account-avatar" aria-hidden="true">C</span>
           <span class="account-entry-copy"><span id="account-name">我的账号</span></span>
