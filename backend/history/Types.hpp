@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -13,6 +14,20 @@ namespace history
   using ConversationId = std::uint64_t;
   using MessageId = std::uint64_t;
   using TimePoint = std::chrono::system_clock::time_point;
+
+  inline bool IsRequestId(std::string_view id)
+  {
+    return !id.empty() && id.size() <= 80 && id.find_first_not_of(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == id.npos;
+  }
+
+  struct GenerationRef
+  {
+    UserId user_id;
+    ConversationId conversation_id;
+    MessageId message_id;
+    std::string generation_id;
+  };
 
   enum class ErrorCode
   {
@@ -67,6 +82,13 @@ namespace history
     std::optional<MessageId> next_id;
   };
 
+  struct GenerationModel
+  {
+    std::string provider;
+    std::string model;
+    std::string reasoning_effort;
+  };
+
   struct Message
   {
     MessageId id = 0;
@@ -81,6 +103,11 @@ namespace history
     TimePoint created_at{};
     TimePoint updated_at{};
     std::optional<ReplyVersions> versions = std::nullopt;
+    std::string generation_id;
+    GenerationModel generation_model;
+    bool reasoning_prefix_unsupported = false;
+
+    bool CanContinue() const;
   };
 
   struct ConversationView
@@ -129,5 +156,6 @@ namespace history
     std::string reasoning;
     std::string finish_reason;
     std::string error;
+    bool reasoning_prefix_unsupported = false;
   };
 } // namespace history

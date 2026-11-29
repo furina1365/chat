@@ -120,6 +120,12 @@ curl -fsS --max-time 10 -b "$TEST_DIR/cookies" \
 jq -e --arg u "$TEST_USERNAME" '.user.username == $u' "$TEST_DIR/me.json" >/dev/null
 curl -fsS --max-time 10 -b "$TEST_DIR/cookies" \
   "$TEST_BASE_URL/api/models" > "$TEST_DIR/models.json"
+jq -e 'keys == ["models"] and (.models | length > 0 and all(.[];
+  (.provider | type == "string" and length > 0) and
+  (.model | type == "string" and length > 0) and
+  (if has("reasoning_efforts")
+   then keys == ["model", "provider", "reasoning_efforts"] and .reasoning_efforts == ["high", "max"]
+   else keys == ["model", "provider"] end)))' "$TEST_DIR/models.json" >/dev/null
 TEST_PROVIDER=$(jq -er '.models[0].provider' "$TEST_DIR/models.json")
 TEST_MODEL=$(jq -er '.models[0].model' "$TEST_DIR/models.json")
 
@@ -200,7 +206,7 @@ printf '接口冒烟测试通过，测试账号：%s\n' "$TEST_USERNAME"
 
 | 编号 | 优先级 | 操作与输入 | 预期结果 |
 | --- | --- | --- | --- |
-| CHAT-01 | P0 | 匿名读取模型/历史或发送聊天；登录后读取模型 | 匿名 401；模型列表只返回 provider、model，无 Key 或上游连接配置 |
+| CHAT-01 | P0 | 匿名读取模型/历史或发送聊天；登录后读取模型 | 匿名 401；每项含 provider、model，支持思考强度的模型另有 reasoning_efforts=["high","max"]，无额外字段 |
 | CHAT-02 | P0 | 创建、改名、读取、删除会话 | 创建 201；改名后可读；删除后 404，相关 messages、turn_requests 一并删除 |
 | CHAT-03 | P0 | A 对 B 会话执行读取、分页、上下文、改名、删除、聊天 | 均为 404；B 数据和上游调用次数不变 |
 | CHAT-04 | P0 | 非流式单轮、多轮聊天；上轮包含思考文本 | JSON 含 reply、reasoning、finish_reason 和字符串消息 ID；下一轮仅发送当前分支正文上下文，不包含 reasoning |
@@ -210,14 +216,14 @@ printf '接口冒烟测试通过，测试账号：%s\n' "$TEST_USERNAME"
 | CHAT-08 | P0 | 同一会话以不同 request_id 并发生成，再对另一会话生成 | 同一会话最多一条生成，其余 409；另一会话在容量允许时可执行 |
 | CHAT-09 | P0 | 对用户问题 ID 重新生成，观察 current_message_id、active_message_id | 生成期间 current 指向原回答，active 指向新回答；成功后 current 切换、active 清空；旧分支可由消息接口读取 |
 | CHAT-10 | P0 | 重新生成中停止或注入上游失败；把助手 ID 传入 regenerate_message_id | 停止/失败保留原当前分支，新增分支保留终态；助手 ID 为 400；跨会话消息 ID 为 404 |
-| CHAT-11 | P0 | 流式收到部分正文/思考后停止、关闭标签页或断开连接 | 上游观察到取消；已收到内容在最终保存成功后可读取，state 为 interrupted；可以使用新 request_id 重新生成 |
+| CHAT-11 | P0 | 流式收到部分正文或思考后，分别点击停止、关闭标签页或断开连接 | 上游观察到取消；历史保留已收到内容，state 为 interrupted；主动停止与客户端断开记录不同原因，可使用新 request_id 恢复生成 |
 | CHAT-12 | P0 | 成功回复后重启应用；另一实例读取同一账号 | 已提交账号、会话和历史仍可读取，消息 ID、正文与分支一致 |
 | CHAT-13 | P0 | 生成中强制终止测试进程，重启后等待最后续租时间起超过 5 分钟，再读取该会话 | 已提交进度保留；过期占位转 interrupted、active 清空；可开始新生成 |
 | CHAT-14 | P1 | limit=1/2 遍历会话与消息；遍历中更新某会话 | 静态数据按游标完整遍历；会话按 updated_at、id 降序；变动时前端按 ID 去重 |
 | CHAT-15 | P1 | 标题为空、256/257 字节；正文为空、纯空白、80000/80001 字节 | 标题允许 1–256 字节；非空白正文最多 80000 字节；非法输入 400；按 UTF-8 字节构造中文边界样本 |
-| CHAT-16 | P1 | request_id 为空、80/81 位、含空格；content 与 regenerate_message_id 同传或都不传 | 仅 1–80 位字母/数字/下划线/连字符合法；两字段必须二选一；非法输入 400 |
+| CHAT-16 | P1 | request_id 为空、80/81 位、含空格；同传或遗漏聊天动作；续写缺少 continue_from，或同时传模型/思考强度 | request_id 仅允许 1–80 位字母/数字/下划线/连字符；content、regenerate_message_id 和 continue_message_id 三选一；续写必须携带与当前回复匹配的 continue_from，并沿用已保存的模型和思考强度；非法输入 400，过期续写版本 409 |
 | CHAT-17 | P1 | 无效 provider/model、stream 字符串、数字类型 ID、ID 为 0；分页数量越界 | 400 `invalid_request`；会话 limit 为 1–100，消息 limit 为 1–500 |
-| CHAT-18 | P1 | 构造累计正文超过 240 KiB 或分支深度超过 500 条消息的上下文 | 400；不调用上游；生成占位结束，后续可新建会话 |
+| CHAT-18 | P1 | 构造用户正文累计超过 240 KiB、助手正文累计超过 4 MiB 或分支深度超过 200 条消息的模型上下文 | 400；不调用上游；生成占位结束，后续可新建会话 |
 | CHAT-19 | P0 | 在 History 接口层依次提交 sequence=2、1、3，再补交旧进度；尝试旧任务覆盖新任务 | 旧快照不覆盖新内容；终态不能回到 generating；租约失效或任务归属已变更时拒绝旧任务提交 |
 
 CHAT-19 需要直接调用 `History::SaveProgress` / `History::Finish` 的测试程序，HTTP 不暴露 sequence。测试程序使用独立数据库，通过消息查询和数据库中的 sequence 核对结果。
@@ -335,7 +341,7 @@ python3 scripts/test-sse-idle-timeout.py \
   --reactor build-reactor/server --proactor build-proactor/server
 ```
 
-两种后端各验证七种情况：正文流、心跳流、静默连接、半截请求、停止读取、极慢读取、模型先超时。脚本输出每个用例的结果，任一失败时返回非零。可用 `--case` 选跑，用 `--help` 查看用例名。[回归脚本](../scripts/test-sse-idle-timeout.py)
+两种后端都验证正文流和浏览器收到的心跳跨过 60 秒、静默连接、半截请求、停止读取和极慢读取。使用模拟上游和较短的配置验证连接、首字节和相邻响应字节的空闲时限，验证心跳流最终达到总时限，以及超时后通过历史恢复正文和思考。租约用例缩短生成租约至 3 秒，验证上游仅发送心跳并跨过租约后仍能保存回复并发送 `done`。可用 `--case` 选跑，用 `--help` 查看用例名。[回归脚本](../scripts/test-sse-idle-timeout.py)
 
 脚本先用 `server --network-backend` 核对两个二进制的编译后端，再启动临时依赖。可用 `python3 scripts/test-sse-http-framing.py -v` 单独验证回归客户端能识别 HTTP 分块截断，仅需 Python 3 和本机回环连接。[分块测试](../scripts/test-sse-http-framing.py)
 
@@ -360,6 +366,30 @@ python3 scripts/test-generation-lease.py \
 ```
 
 支持用 `--case` 选跑。[生成租约测试](../scripts/test-generation-lease.py)
+
+### 9.4 上游响应大小回归
+
+```bash
+python3 scripts/test-stream-size-limits.py \
+  --reactor build-reactor/server --proactor build-proactor/server
+```
+
+用例覆盖大量小事件、三种独立的 SSE 上限、文本恰好达上限时拒答和普通 JSON 的响应上限。通过聊天事件和历史查询核对成功终态、超限原因及保留的正文和思考。支持用 `--case` 选跑。[大小上限测试](../scripts/test-stream-size-limits.py)
+
+### 9.5 同一回复续写回归
+
+```bash
+python3 scripts/test-continue-reply.py \
+  --reactor build-reactor/server --proactor build-proactor/server
+```
+
+用例通过聊天接口、历史接口和模拟上游验证同一回复追加、请求重放、再次截断、失败重试、停止、切换版本、累计文本上限及租约过期后的同 ID 接管。[续写回归脚本](../scripts/test-continue-reply.py)
+
+代理挂载、长正文参与后续对话、纯空白正文和主动停止可分别用 `--case mounted-prefix`、`--case large-history`、`--case reasoning-whitespace` 和 `--case manual-stop` 验证。
+
+仅思考续写可用 `--case reasoning-only --case reasoning-interrupted --case reasoning-rejected --case reasoning-retry --case reasoning-model-unsupported` 单独验证。用例检查原问题和思考前缀、同一回复追加、上游明确拒绝或模型不支持时的重新生成，以及临时错误后的继续生成。浏览器验收时刷新对话，展开思考并检查对应操作。
+
+真实 DeepSeek Flash 验证使用 Beta Chat Completions、`thinking.type: "enabled"` 和 SSE，在末尾助手消息设 `prefix: true`，正文留空，只在 `reasoning_content` 放随机短码。用户消息要求输出该短码。实测返回 HTTP 200，正文包含该短码，结束事件为 `stop` 和 `[DONE]`。[DeepSeek 前缀接口](https://api-docs.deepseek.com/guides/chat_prefix_completion/)
 
 ## 10. 执行记录模板
 
