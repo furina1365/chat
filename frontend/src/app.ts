@@ -1,5 +1,5 @@
 import { $, formInput } from './dom';
-import type { AccountView, AuthMode, ChatRequest, Conversation, DeviceSession, GetResponses, HistoryCursor, Message, Model, PendingContinue, PendingRegenerate, PendingReply, PendingSend, PostContracts, ReasoningEffort, ReasoningView, Registration, User } from './types';
+import type { AccountView, AuthMode, ChatRequest, Conversation, DeviceSession, GetResponses, HistoryCursor, Message, Model, PendingContinue, PendingRegenerate, PendingReply, PendingSend, PostContracts, ReasoningEffort, ReasoningView, Registration, TokenUsage, User } from './types';
 import type * as MarkdownRenderer from './markdown';
 
 declare global {
@@ -47,6 +47,7 @@ let activeId: string | null = null;
 let historyError = '';
 let currentUser: User | null = null;
 let authEpoch = 0;
+let tokenUsageRequest = 0;
 let authMode: AuthMode = 'login';
 let nextHistory: HistoryCursor | null = null;
 const polling = new Map<string, number>();
@@ -85,13 +86,56 @@ function errorCode(error: unknown): string | undefined {
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : '请求失败，请稍后重试。';
 }
-function errorPayload(data: unknown): { code?: string; error?: string } {
+function errorPayload(data: unknown): { code?: string; error?: string; recoverAt?: number } {
   if (typeof data !== 'object' || data === null) return {};
   return {
     code: 'code' in data && typeof data.code === 'string' ? data.code : undefined,
     error: 'error' in data && typeof data.error === 'string' ? data.error : undefined,
+    recoverAt: 'recover_at' in data && typeof data.recover_at === 'number' ? data.recover_at : undefined,
   };
 }
+const numberFormat = new Intl.NumberFormat('zh-CN');
+const quotaTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+  month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Singapore',
+});
+function quotaRecovery(recoverAt: number) {
+  return `预计 ${quotaTimeFormat.format(recoverAt)} 恢复（新加坡时间）`;
+}
+function isQuotaRejection(code: string | undefined) {
+  return code === 'personal_token_quota_exceeded' || code === 'site_token_quota_exceeded';
+}
+function generationError(data: unknown, status?: number) {
+  const { code, error, recoverAt } = errorPayload(data);
+  let message = error || '生成失败，请重试。';
+  if (isQuotaRejection(code) && recoverAt !== undefined) message += quotaRecovery(recoverAt) + '。';
+  return new ApiError(message, code || 'generation_failed', status);
+}
+function renderTokenUsage(snapshot: GetResponses['/api/token-usage'] | undefined, placeholder: string) {
+  for (const scope of ['personal', 'site'] as const) {
+    const usage: TokenUsage | undefined = snapshot?.[scope];
+    $(`#${scope}-token-usage`).textContent = usage
+      ? `${numberFormat.format(usage.confirmed_tokens)} / ${numberFormat.format(usage.limit)}` : placeholder;
+    const details = $(`#${scope}-token-usage-details`);
+    const messages = [];
+    if (usage?.missing_usage) messages.push('部分调用用量缺报');
+    if (usage?.recover_at) messages.push(quotaRecovery(usage.recover_at));
+    details.textContent = messages.join('。');
+    details.hidden = messages.length === 0;
+  }
+}
+async function refreshTokenUsage() {
+  if (!currentUser) return;
+  const epoch = authEpoch;
+  const request = ++tokenUsageRequest;
+  try {
+    const snapshot = await api('/api/token-usage');
+    if (epoch === authEpoch && request === tokenUsageRequest) renderTokenUsage(snapshot, '');
+  } catch {
+    if (epoch === authEpoch && request === tokenUsageRequest) renderTokenUsage(undefined, '暂不可用');
+  }
+}
+window.addEventListener('focus', () => void refreshTokenUsage());
+
 function matchingPendingSend(id: string | null, text = prompt.value.trim()): PendingSend | undefined {
   if (!id) return undefined;
   const send = pendingSends.get(id);
@@ -167,6 +211,7 @@ function setAuthMode(mode: AuthMode, message = '') {
 function signedOut(message = '') {
   currentUser = null;
   ++authEpoch;
+  renderTokenUsage(undefined, '正在读取…');
   for (const flight of pending.values()) flight.controller.abort();
   for (const timer of polling.values()) clearTimeout(timer);
   polling.clear(); pending.clear(); pendingSends.clear(); pendingReplyActions.clear(); drafts.clear(); failures.clear(); notices.clear();
@@ -190,7 +235,7 @@ async function startSession(user: User) {
   $('#auth-screen').hidden = true; shell.hidden = false;
   updateAccountUser(user);
   render();
-  await Promise.all([loadModels(), loadHistory().then(() => {
+  await Promise.all([refreshTokenUsage(), loadModels(), loadHistory().then(() => {
     if (epoch === authEpoch && initialId && activeId === initialId && !currentConversation()?.loaded && !conversationLoad) {
       return switchConversation(initialId, true);
     }
@@ -273,6 +318,7 @@ function scheduleConversationPoll(conversation: Conversation, delay = 1000) {
     if (conversationLoad?.id === id) return;
     try {
       await refreshConversation(conversation);
+      if (!isGenerating(conversation)) void refreshTokenUsage();
     } catch (error) {
       if (!currentUser || !conversations.includes(conversation) || errorCode(error) === 'session_changed') return;
       recordConversationError(id, error);
@@ -1515,6 +1561,7 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
     scrollToEnd();
   } else renderList();
   let savedFlightError = '';
+  let quotaError = '';
   let responseError: ApiError | undefined;
   try {
     const response = await fetch(`${apiBase}/api/chat`, {
@@ -1526,10 +1573,10 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
     });
     if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
     if (!response.ok) {
-      const data = errorPayload(await response.json().catch(() => null));
+      const data: unknown = await response.json().catch(() => null);
       if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
-      if (data.code === 'unauthenticated') signedOut('登录已过期，请重新登录。');
-      responseError = new ApiError(data.error || '请求失败，请重试。', data.code || 'request_failed', response.status);
+      responseError = generationError(data, response.status);
+      if (responseError.code === 'unauthenticated') signedOut('登录已过期，请重新登录。');
       throw responseError;
     }
     await readEvents(response, (event, data) => {
@@ -1553,10 +1600,7 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
         if (activeId === id) renderReplyProgress();
       }
       if (event === 'error') {
-        throw new ApiError(
-          typeof data.error === 'string' ? data.error : '生成失败，请重试。',
-          typeof data.code === 'string' ? data.code : 'generation_failed',
-        );
+        throw generationError(data);
       }
       if (event === 'delta') {
         if (typeof data.text !== 'string') throw new Error('回复格式异常。');
@@ -1593,6 +1637,8 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
   } catch (error) {
     if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
     if (!flight.stopped) {
+      const code = errorCode(error);
+      if (isQuotaRejection(code) || code === 'token_usage_unavailable') quotaError = errorMessage(error);
       if (flight.assistantId) savedFlightError = error instanceof TypeError ? '连接已断开，请刷新对话确认回复状态。' : errorMessage(error);
       else request.error = unsavedFailureMessage(error);
     }
@@ -1604,7 +1650,7 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
       if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
       recordConversationError(id, error);
       const last = conversation.messages.at(-1);
-      if (continuing && !flight.finished && flight.assistantId && last?.id === flight.continueId) {
+      if (continuing && !quotaError && !flight.finished && flight.assistantId && last?.id === flight.continueId) {
         conversation.messages[conversation.messages.length - 1] = {
           ...last, role: 'assistant', content: flight.text, reasoning: flight.reasoning, state: 'interrupted',
           interrupted: true, error: savedFlightError, continue_from: undefined,
@@ -1616,7 +1662,18 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
     }
     if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
     if (pending.get(id) === flight) pending.delete(id);
-    if (responseError && !flight.stopped) reconcileUnconfirmedReply(conversation, request, responseError, refreshed, retry);
+    if (quotaError) {
+      if ('content' in request && !flight.assistantId) request.rejected = true;
+      if (continuing) {
+        const last = conversation.messages.at(-1);
+        if (last?.id === request.answerId && last.continue_from === request.revision) pendingReplyActions.set(id, request);
+        else pendingReplyActions.delete(id);
+      } else if (!('content' in request) && pendingReplyActions.get(id) === request) pendingReplyActions.delete(id);
+      failures.set(id, quotaError);
+    } else if (responseError && !flight.stopped) {
+      reconcileUnconfirmedReply(conversation, request, responseError, refreshed, retry);
+    }
+    if (!isGenerating(conversation)) void refreshTokenUsage();
     scheduleConversationPoll(conversation);
     const reply = flight.assistantId ? conversation.messages.find((message) => message.id === flight.assistantId) : undefined;
     if (flight.stopped && reply?.state !== 'completed') {

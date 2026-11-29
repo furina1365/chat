@@ -1,6 +1,7 @@
 #include "ResponsesClient.hpp"
 #include "../ModelResponseState.hpp"
 #include "../SseParser.hpp"
+#include "../TokenUsage.hpp"
 
 #include <stdexcept>
 #include <utility>
@@ -54,12 +55,49 @@ namespace ai
     return body;
   }
 
+  void ResponsesClient::ReadUsage(const Json &value, ModelResponseState &state) const
+  {
+    if (!value.is_object()) return;
+    const auto usage = value.find("usage");
+    if (usage == value.end() || !usage->is_object()) return;
+
+    TokenUsage snapshot{ReadTokenCount(*usage, "input_tokens"),
+                        ReadTokenCount(*usage, "output_tokens"),
+                        ReadTokenCount(*usage, "total_tokens")};
+    // 父级计数缺失时，细分项只能确认该维度的用量下限。
+    if (const auto details = usage->find("input_tokens_details");
+        !snapshot.input_tokens && details != usage->end())
+    {
+      snapshot.input_tokens = ReadTokenCount(*details, "cached_tokens");
+      snapshot.input_complete = false;
+    }
+    if (const auto details = usage->find("output_tokens_details");
+        !snapshot.output_tokens && details != usage->end())
+    {
+      const auto reasoning = ReadTokenCount(*details, "reasoning_tokens");
+      const auto safety = ReadTokenCount(*details, "safety_tokens");
+      if (reasoning || safety)
+      {
+        snapshot.output_tokens = reasoning.value_or(0) + safety.value_or(0);
+        snapshot.output_complete = false;
+      }
+    }
+    state.response.usage.Merge(snapshot);
+  }
+
   bool ResponsesClient::ParseEvent(const SseEvent &event, ModelResponseState &state) const
   {
     auto value = Json::parse(event.data);
     if (!value.is_object()) throw std::invalid_argument("无效的流事件");
     const auto type = value.value("type", event.event);
-    if (value.contains("error") || type == "error" || type == "response.failed")
+    const bool finished = type == "response.completed" || type == "response.incomplete";
+    const bool failed = type == "response.failed";
+    if (finished || failed)
+    {
+      const auto response = value.find("response");
+      if (response != value.end()) ReadUsage(*response, state);
+    }
+    if (value.contains("error") || type == "error" || failed)
     {
       state.failure = Failure(ErrorCode::Upstream, "模型服务返回错误，请稍后重试。");
       return false;
@@ -78,7 +116,7 @@ namespace ai
       if (kind != "message" && kind != "reasoning")
         throw std::domain_error("当前只支持文字回复");
     }
-    if (type == "response.completed" || type == "response.incomplete")
+    if (finished)
     {
       ResponsesFinish(value.at("response"), state);
       state.terminal = true;

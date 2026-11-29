@@ -2473,6 +2473,46 @@
           }
         },
         {
+          "id": "a92d4c39-7d28-4fc7-aba0-5b6cf401089c",
+          "name": "个人与全站 Token 用量",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Cookie",
+                "value": "{{cookie_a}}"
+              }
+            ],
+            "url": "{{base_url}}/api/token-usage"
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"返回个人与全站最近 24 小时的用量\", () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.all.keys(\"personal\", \"site\");",
+                  "  [body.personal, body.site].forEach(usage => {",
+                  "    pm.expect(usage).to.have.all.keys(\"confirmed_tokens\", \"limit\", \"missing_usage\", \"recover_at\");",
+                  "    pm.expect(Number.isInteger(usage.confirmed_tokens) && usage.confirmed_tokens >= 0).to.equal(true);",
+                  "    pm.expect(Number.isInteger(usage.limit) && usage.limit > 0).to.equal(true);",
+                  "    pm.expect(usage.missing_usage).to.be.a(\"boolean\");",
+                  "    pm.expect(usage.recover_at === null || Number.isInteger(usage.recover_at)).to.equal(true);",
+                  "  });",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "disableCookies": true
+          }
+        },
+        {
           "id": "aa8ab4e7-c194-4349-9d5d-8348f8a4bc27",
           "name": "02 空标题被拒绝",
           "request": {

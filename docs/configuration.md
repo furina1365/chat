@@ -32,7 +32,11 @@
 | `business_threads` | `4` | `4` | `1`–`128`；账号、scrypt 密码哈希、邮件与历史查询业务线程数 |
 | `business_queue_size` | `64` | `64` | `1`–`4096`；业务有界队列容量，队列满时返回 `503` |
 | `model_queue_size` | `8` | `8` | `1`–`4096`；模型有界队列容量，队列满时返回 `503` |
+| `personal_token_quota` | `1000000` | `1000000` | `>= 1`；每个账号的滚动 24 小时 Token 上限 |
+| `site_token_quota` | `2000000` | `2000000` | `>= 1`；所有账号合计的滚动 24 小时 Token 上限 |
 | `generation_lease_ms` | `300000` | `300000` | `>= 1000`（毫秒）；单次生成任务的租约时长（默认 5 分钟），排队、生成及进度落盘期间自动续期 |
+
+同一个站点的服务实例使用相同的 Redis 实例、`auth.key_namespace` 和两项 Token 上限。
 
 > [!NOTE]
 > 服务总线程数为 `1（主接入线程） + 实际 io_threads + worker_threads + business_threads`；首次发起聊天后还会按需启动 `1` 条共享后台租约续期线程。上述配置对 Reactor 与 Proactor 两套后端均生效。

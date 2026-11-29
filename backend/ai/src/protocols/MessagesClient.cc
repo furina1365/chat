@@ -1,6 +1,7 @@
 #include "MessagesClient.hpp"
 #include "../ModelResponseState.hpp"
 #include "../SseParser.hpp"
+#include "../TokenUsage.hpp"
 
 #include <stdexcept>
 #include <utility>
@@ -58,6 +59,48 @@ namespace ai
     return body;
   }
 
+  static void ReadMessageUsage(const Json &value, ModelResponseState &state, bool output_complete)
+  {
+    const auto usage = value.find("usage");
+    if (usage == value.end() || !usage->is_object()) return;
+
+    auto &input = state.messages_input_usage;
+    auto update = [&](const char *key, std::optional<std::uint64_t> &known)
+    {
+      if (auto count = ReadTokenCount(*usage, key)) known = count;
+      return usage->contains(key);
+    };
+    update("input_tokens", input.uncached);
+    input.cache_read_reported |= update("cache_read_input_tokens", input.cache_read);
+    input.cache_creation_reported |= update("cache_creation_input_tokens", input.cache_creation);
+    if (const auto details = usage->find("cache_creation"); details != usage->end())
+    {
+      input.cache_creation_reported = true;
+      if (auto count = ReadTokenCount(*details, "ephemeral_5m_input_tokens")) input.cache_creation_5m = count;
+      if (auto count = ReadTokenCount(*details, "ephemeral_1h_input_tokens")) input.cache_creation_1h = count;
+    }
+    auto cache_creation = input.cache_creation;
+    if (!cache_creation && (input.cache_creation_5m || input.cache_creation_1h))
+      cache_creation = input.cache_creation_5m.value_or(0) + input.cache_creation_1h.value_or(0);
+
+    TokenUsage snapshot{};
+    if (input.uncached || input.cache_read || cache_creation)
+      snapshot.input_tokens = input.uncached.value_or(0) + input.cache_read.value_or(0) +
+                              cache_creation.value_or(0);
+    // A no-cache response may omit both cache fields.
+    snapshot.input_complete = input.uncached.has_value() &&
+                              (!input.cache_read_reported || input.cache_read.has_value()) &&
+                              (!input.cache_creation_reported || input.cache_creation.has_value());
+    snapshot.output_tokens = ReadTokenCount(*usage, "output_tokens");
+    snapshot.output_complete = output_complete;
+    state.response.usage.Merge(snapshot);
+  }
+
+  void MessagesClient::ReadUsage(const Json &value, ModelResponseState &state) const
+  {
+    ReadMessageUsage(value, state, true);
+  }
+
   bool MessagesClient::ParseEvent(const SseEvent &event, ModelResponseState &state) const
   {
     auto value = Json::parse(event.data);
@@ -65,8 +108,14 @@ namespace ai
     const auto type = value.value("type", event.event);
     if (value.contains("error") || type == "error" || type == "response.failed")
     {
+      ReadMessageUsage(value, state, true);
       state.failure = Failure(ErrorCode::Upstream, "模型服务返回错误，请稍后重试。");
       return false;
+    }
+    if (type == "message_start")
+    {
+      const auto message = value.find("message");
+      if (message != value.end()) ReadMessageUsage(*message, state, false);
     }
     if (type == "content_block_start")
     {
@@ -83,9 +132,14 @@ namespace ai
       return state.Append(value["delta"].at("text").get<std::string>());
     if (type == "content_block_delta" && value.at("delta").value("type", "") == "thinking_delta")
       return state.Append(value["delta"].at("thinking").get<std::string>(), true);
-    if (type == "message_delta" && value.at("delta").contains("stop_reason") && !value["delta"]["stop_reason"].is_null())
+    if (type == "message_delta")
     {
-      auto reason = value["delta"]["stop_reason"].get<std::string>();
+      const auto delta = value.find("delta");
+      const bool has_reason = delta != value.end() && delta->contains("stop_reason") &&
+                              !delta->at("stop_reason").is_null();
+      ReadMessageUsage(value, state, has_reason && delta->at("stop_reason").is_string());
+      if (!has_reason) return true;
+      const auto reason = delta->at("stop_reason").get<std::string>();
       if (reason == "tool_use")
         throw std::domain_error("当前只支持文字回复");
       state.response.finish_reason = Reason(reason);
@@ -103,6 +157,11 @@ namespace ai
 
   void MessagesClient::ParseBody(const Json &value, ModelResponseState &state) const
   {
+    if (value.contains("error"))
+    {
+      state.failure = Failure(ErrorCode::Upstream, "模型服务返回错误，请稍后重试。");
+      return;
+    }
     const auto &items = value.at("content");
     if (!items.is_array()) throw std::invalid_argument("回复格式无效");
     auto append = [&state](const Json &part)

@@ -125,10 +125,18 @@ export interface ReasoningView {
   text: string;
 }
 
+export interface TokenUsage {
+  confirmed_tokens: number;
+  limit: number;
+  missing_usage: boolean;
+  recover_at: number | null;
+}
+
 export interface GetResponses {
   '/api/auth/me': { user: User };
   [path: `/api/auth/sessions?${string}`]: { items: DeviceSession[]; next_cursor: string };
   '/api/models': { models: Model[] };
+  '/api/token-usage': { personal: TokenUsage; site: TokenUsage };
   '/api/conversations': { items: ConversationSummary[]; next: HistoryCursor | null };
   [path: `/api/conversations?${string}`]: GetResponses['/api/conversations'];
   [path: `/api/conversation?${string}`]: { conversation: ConversationSummary; messages: Message[] };

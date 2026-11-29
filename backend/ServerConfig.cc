@@ -57,7 +57,8 @@ bool ReadBool(const Json &object, const char *key, bool fallback, const std::str
 void LoadServer(const Json &object, ServerConfig &config)
 {
   CheckFields(object, "server", {"host", "port", "enable_test_routes", "io_threads", "worker_threads",
-      "business_threads", "business_queue_size", "model_queue_size", "generation_lease_ms"});
+      "business_threads", "business_queue_size", "model_queue_size", "generation_lease_ms",
+      "personal_token_quota", "site_token_quota"});
   config.host = ReadString(object, "host", config.host, "server.");
   config.port = static_cast<std::uint16_t>(ReadNumber(object, "port", config.port, 1, "server.", 65535));
   config.enable_test_routes = ReadBool(object, "enable_test_routes", config.enable_test_routes, "server.");
@@ -68,6 +69,8 @@ void LoadServer(const Json &object, ServerConfig &config)
   config.model_queue_size = ReadNumber(object, "model_queue_size", config.model_queue_size, 1, "server.", 4096);
   config.generation_lease = std::chrono::milliseconds(
       ReadNumber(object, "generation_lease_ms", static_cast<int>(config.generation_lease.count()), 1000, "server."));
+  config.personal_token_quota = ReadNumber(object, "personal_token_quota", config.personal_token_quota, 1, "server.");
+  config.site_token_quota = ReadNumber(object, "site_token_quota", config.site_token_quota, 1, "server.");
 }
 
 void LoadAuth(const Json &object, ServerConfig &config)

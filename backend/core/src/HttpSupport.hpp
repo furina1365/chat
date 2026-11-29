@@ -50,6 +50,7 @@ inline void HistoryError(const std::shared_ptr<HttpResponse> &response, const hi
     case C::InvalidRequest: status = "400 Bad Request"; code = "invalid_request"; break;
     case C::NotFound: status = "404 Not Found"; code = "not_found"; break;
     case C::Conflict: status = "409 Conflict"; code = "conflict"; break;
+    case C::AdmissionRejected: status = "503 Service Unavailable"; code = "unavailable"; break;
     case C::Timeout: status = "504 Gateway Timeout"; code = "timeout"; break;
     case C::OutcomeUnknown: code = "outcome_unknown"; break;
     case C::Internal: status = "500 Internal Server Error"; code = "internal"; break;

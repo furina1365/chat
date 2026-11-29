@@ -11,7 +11,7 @@ namespace
 {
 using Row = std::vector<std::optional<std::string>>;
 const std::string conversation_columns = "id,user_id,title,current_message_id,created_at,updated_at,active_message_id";
-const std::string message_columns = "id,conversation_id,parent_id,role,state,content,reasoning,finish_reason,error,created_at,updated_at,generation_id,model_provider,model_name,reasoning_effort,reasoning_prefix_unsupported";
+const std::string message_columns = "id,conversation_id,parent_id,role,state,content,reasoning,finish_reason,error,created_at,updated_at,generation_id,model_provider,model_name,reasoning_effort,reasoning_prefix_unsupported,sequence";
 TimePoint Time(std::uint64_t value) { return TimePoint(std::chrono::milliseconds(value)); }
 std::optional<std::uint64_t> OptionalId(const Row &row, std::size_t i)
 { return row.at(i) ? std::optional<std::uint64_t>(db::Number(row, i)) : std::nullopt; }
@@ -26,8 +26,11 @@ Message ReadMessage(const Row &row)
           db::Text(row, 3) == "user" ? Role::User : Role::Assistant,
           state == "completed" ? MessageState::Completed : state == "interrupted" ? MessageState::Interrupted : state == "failed" ? MessageState::Failed : MessageState::Generating,
           db::Text(row, 5), db::Text(row, 6), db::Text(row, 7), db::Text(row, 8), Time(db::Number(row, 9)), Time(db::Number(row, 10)), {},
-          row[11].value_or(""), {row[12].value_or(""), row[13].value_or(""), row[14].value_or("")}, db::Number(row, 15) != 0};
+          row[11].value_or(""), {row[12].value_or(""), row[13].value_or(""), row[14].value_or("")},
+          db::Number(row, 15) != 0, db::Number(row, 16)};
 }
+const char *FinishedState(MessageState state)
+{ return state == MessageState::Completed ? "completed" : state == MessageState::Interrupted ? "interrupted" : "failed"; }
 template<class T, class F> Result<T> Guard(F action)
 {
   try { return action(); }
@@ -47,6 +50,11 @@ void ValidateRequestId(const std::string &request_id)
 {
   if (!IsRequestId(request_id))
     throw Error{ErrorCode::InvalidRequest, "请求标识无效。"};
+}
+void CheckAdmission(const std::function<bool()> &allow_new)
+{
+  if (allow_new && !allow_new())
+    throw Error{ErrorCode::AdmissionRejected, "生成请求未获准入。"};
 }
 void Title(const std::string &title)
 { if (title.empty() || title.size() > 256) throw Error{ErrorCode::InvalidRequest, "对话标题须为 1–256 字节。"}; }
@@ -166,7 +174,8 @@ struct History::Impl
         {conversation, request_id, hash, question, answer}));
   }
   Turn Start(UserId user, ConversationId conversation, const std::string &request_id,
-             const std::string &content, std::optional<MessageId> regenerate, const GenerationModel &model)
+             const std::string &content, std::optional<MessageId> regenerate, const GenerationModel &model,
+             const std::function<bool()> &allow_new)
   {
     ValidateRequestId(request_id);
     if (!regenerate && (content.empty() || content.size() > 80000 || content.find_first_not_of(" \r\n\t") == content.npos))
@@ -183,6 +192,7 @@ struct History::Impl
     }
     if (row[6] && db::Number(row, 7) > static_cast<std::uint64_t>(db::NowMs()))
       throw Error{ErrorCode::Conflict, "当前对话正在生成回复，请稍后重试。"};
+    CheckAdmission(allow_new);
     auto now = db::NowMs();
     Message question;
     if (regenerate)
@@ -212,7 +222,8 @@ struct History::Impl
     return Turn{question, answer, true};
   }
   Turn Continue(UserId user, ConversationId conversation, MessageId message, const std::string &revision,
-                const std::string &request_id, const std::function<bool(const Message &)> &supports_prefix)
+                const std::string &request_id, const std::function<bool(const Message &)> &supports_prefix,
+                const std::function<bool()> &allow_new)
   {
     ValidateRequestId(request_id);
     ValidateRequestId(revision);
@@ -235,6 +246,7 @@ struct History::Impl
     if (question.role != Role::User)
       throw Error{ErrorCode::InvalidRequest, "此回复缺少原问题。"};
 
+    CheckAdmission(allow_new);
     if (answer.state == MessageState::Completed)
       db::Take(connection.Execute(
           "UPDATE turn_requests SET replay_content_bytes=?,replay_reasoning_bytes=?,replay_finish_reason=? "
@@ -251,7 +263,37 @@ struct History::Impl
     Remember(connection, conversation, request_id, hash, question.id, message);
     db::Take(connection.Commit());
     answer.generation_id = request_id;
-    return Turn{std::move(question), std::move(answer), true};
+    return Turn{std::move(question), std::move(answer), true, ContinuationBase{revision, db::Number(row, 5), now}};
+  }
+  void RestoreUnstartedContinuation(const GenerationRef &generation, const Turn &turn, std::uint64_t sequence)
+  {
+    const auto &[user, conversation, message, generation_id] = generation;
+    const auto &original = turn.assistant_message;
+    const auto &base = turn.continuation.value();
+    auto connection = db::Take(mysql.Acquire());
+    db::Take(connection.Begin());
+    auto row = Owner(connection, user, conversation, true);
+    auto current = Read(connection, conversation, message);
+    if (OptionalId(row, 6) != message || current.generation_id != generation_id ||
+        current.state != MessageState::Generating || current.sequence != sequence)
+      throw Error{ErrorCode::Conflict, "当前回复已变化，请刷新历史后继续生成。"};
+
+    const auto updated_at = std::chrono::duration_cast<std::chrono::milliseconds>(original.updated_at.time_since_epoch());
+    db::Take(connection.Execute(
+        "UPDATE messages SET generation_id=?,state=?,sequence=?,error=?,updated_at=? WHERE id=?",
+        {base.revision, std::string(FinishedState(original.state)), original.sequence, original.error,
+         updated_at.count(), message}));
+    db::Take(connection.Execute(
+        "DELETE FROM turn_requests WHERE conversation_id=? AND request_id=?", {conversation, generation_id}));
+    if (original.state == MessageState::Completed)
+      db::Take(connection.Execute(
+          "UPDATE turn_requests SET replay_content_bytes=NULL,replay_reasoning_bytes=NULL,replay_finish_reason=NULL "
+          "WHERE conversation_id=? AND request_id=?", {conversation, base.revision}));
+    db::Take(connection.Execute(
+        "UPDATE conversations SET active_message_id=NULL,generation_deadline=NULL,"
+        "updated_at=CASE WHEN updated_at=? THEN ? ELSE updated_at END WHERE id=?",
+        {base.queued_at, base.conversation_updated_at, conversation}));
+    db::Take(connection.Commit());
   }
   void Update(const GenerationRef &generation, const Progress &progress, const Completion *completion)
   {
@@ -264,14 +306,12 @@ struct History::Impl
     auto value = Read(connection, conversation, message);
     if (value.generation_id != generation_id)
       throw Error{ErrorCode::Conflict, "回复已继续生成，请停止旧的生成任务。"};
-    auto sequences = db::Take(connection.Query("SELECT sequence FROM messages WHERE id=?", {message}));
-    auto sequence = db::Number(sequences.values.front(), 0);
     if (value.role != Role::Assistant) throw Error{ErrorCode::InvalidRequest, "只能保存助手回复。"};
     auto now = db::NowMs();
     if (value.state == MessageState::Generating &&
         (!row[6] || db::Number(row, 6) != message || !row[7] || db::Number(row, 7) <= static_cast<std::uint64_t>(now)))
       throw Error{ErrorCode::Conflict, "生成已过期，请刷新后重试。"};
-    if (value.state != MessageState::Generating || sequence >= progress.sequence)
+    if (value.state != MessageState::Generating || value.sequence >= progress.sequence)
     {
       if (!completion && value.state != MessageState::Generating)
         throw Error{ErrorCode::Conflict, "回复已结束，请停止旧的生成任务。"};
@@ -288,10 +328,9 @@ struct History::Impl
       throw Error{ErrorCode::Conflict, "已保存的回复不能覆盖。"};
     if (completion)
     {
-      auto state = completion->state == MessageState::Completed ? "completed" : completion->state == MessageState::Interrupted ? "interrupted" : "failed";
       db::Take(connection.Execute(
           "UPDATE messages SET content=?,reasoning=?,sequence=?,state=?,finish_reason=?,error=?,reasoning_prefix_unsupported=?,updated_at=? WHERE id=?",
-          {progress.content, progress.reasoning, progress.sequence, std::string(state), completion->finish_reason,
+          {progress.content, progress.reasoning, progress.sequence, std::string(FinishedState(completion->state)), completion->finish_reason,
            completion->error, std::uint64_t(completion->reasoning_prefix_unsupported), now, message}));
       if (completion->state == MessageState::Completed)
         db::Take(connection.Execute("UPDATE conversations SET current_message_id=?,active_message_id=NULL,generation_deadline=NULL,updated_at=? WHERE id=?", {message, now, conversation}));
@@ -473,15 +512,25 @@ Result<std::vector<Message>> History::Context(UserId user, ConversationId conver
   });
 }
 Result<Turn> History::BeginTurn(UserId user, ConversationId conversation, const std::string &request,
-                                const std::string &content, const GenerationModel &model)
-{ return Guard<Turn>([&] { return impl_->Start(user, conversation, request, content, std::nullopt, model); }); }
+                                const std::string &content, const GenerationModel &model,
+                                const std::function<bool()> &allow_new)
+{ return Guard<Turn>([&] { return impl_->Start(user, conversation, request, content, std::nullopt, model, allow_new); }); }
 Result<Turn> History::Regenerate(UserId user, ConversationId conversation, MessageId question,
-                                 const std::string &request, const GenerationModel &model)
-{ return Guard<Turn>([&] { return impl_->Start(user, conversation, request, "", question, model); }); }
+                                 const std::string &request, const GenerationModel &model,
+                                 const std::function<bool()> &allow_new)
+{ return Guard<Turn>([&] { return impl_->Start(user, conversation, request, "", question, model, allow_new); }); }
 Result<Turn> History::Continue(UserId user, ConversationId conversation, MessageId message,
                                const std::string &revision, const std::string &request,
-                               const std::function<bool(const Message &)> &supports_prefix)
-{ return Guard<Turn>([&] { return impl_->Continue(user, conversation, message, revision, request, supports_prefix); }); }
+                               const std::function<bool(const Message &)> &supports_prefix,
+                               const std::function<bool()> &allow_new)
+{ return Guard<Turn>([&] { return impl_->Continue(user, conversation, message, revision, request, supports_prefix, allow_new); }); }
+Status History::RestoreUnstartedContinuation(const GenerationRef &generation, const Turn &turn, std::uint64_t sequence)
+{
+  return Guard<std::monostate>([&] {
+    impl_->RestoreUnstartedContinuation(generation, turn, sequence);
+    return std::monostate{};
+  });
+}
 Status History::SaveProgress(const GenerationRef &generation, const Progress &progress)
 { return Guard<std::monostate>([&] { impl_->Update(generation, progress, nullptr); return std::monostate{}; }); }
 Status History::RenewLease(const GenerationRef &generation)

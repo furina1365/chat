@@ -4,6 +4,7 @@
 #include "common/AssistantText.hpp"
 #include "history/History.hpp"
 #include "http/HttpRouter.hpp"
+#include "quota/Ledger.hpp"
 #include <algorithm>
 #include <condition_variable>
 #include <iostream>
@@ -227,6 +228,65 @@ const char *FinishName(ai::FinishReason reason)
   return "other";
 }
 using detail::Json;
+Json TokenUsage(const quota::Usage &usage)
+{
+  return {{"confirmed_tokens", usage.confirmed_tokens}, {"limit", usage.limit},
+          {"missing_usage", usage.missing_usage},
+          {"recover_at", usage.recover_at ? Json(*usage.recover_at) : Json(nullptr)}};
+}
+
+struct QuotaRejection
+{
+  const char *status;
+  const char *code;
+  const char *message;
+  std::optional<std::int64_t> recover_at = std::nullopt;
+};
+
+constexpr QuotaRejection quota_unavailable{"503 Service Unavailable", "token_usage_unavailable",
+                                          "暂时无法查询 Token 额度，请稍后重试。"};
+
+std::optional<QuotaRejection> CheckQuota(const quota::Ledger &quota, std::uint64_t user)
+{
+  try
+  {
+    const auto usage = quota.Read(user, false);
+    const bool site_exhausted = usage.site.confirmed_tokens >= usage.site.limit;
+    if (!site_exhausted && usage.personal.confirmed_tokens < usage.personal.limit)
+      return std::nullopt;
+
+    QuotaRejection rejection = site_exhausted
+        ? QuotaRejection{"429 Too Many Requests", "site_token_quota_exceeded", "全站 Token 额度已用完。"}
+        : QuotaRejection{"429 Too Many Requests", "personal_token_quota_exceeded", "个人 Token 额度已用完。"};
+    try
+    {
+      const auto detail = quota.Read(user);
+      rejection.recover_at = site_exhausted ? detail.site.recover_at : detail.personal.recover_at;
+    }
+    catch (const db::Error &) {} // The admission decision already succeeded.
+    return rejection;
+  }
+  catch (const db::Error &) { return quota_unavailable; }
+}
+
+void ReplyQuotaError(const std::shared_ptr<HttpResponse> &response, bool stream, const QuotaRejection &rejection)
+{
+  Json body{{"code", rejection.code}, {"error", rejection.message}};
+  if (rejection.recover_at) body["recover_at"] = *rejection.recover_at;
+  if (stream) response->SendEvent("error", body.dump(), true);
+  else response->Reply(rejection.status, body.dump());
+}
+
+void SettleUsage(const quota::Ledger &quota, const history::GenerationRef &generation,
+                 const ai::Result<ai::ChatResponse> &result)
+{
+  const auto *reply = std::get_if<ai::ChatResponse>(&result);
+  const auto *error = std::get_if<ai::Error>(&result);
+  if (reply || error->upstream_called)
+    quota.Settle(generation.user_id, generation.message_id, generation.generation_id,
+                 reply ? reply->usage : error->usage);
+}
+
 Json Meta(history::ConversationId conversation, const history::Turn &turn)
 { return {{"conversation_id", std::to_string(conversation)}, {"user_message_id", std::to_string(turn.user_message.id)}, {"assistant_message_id", std::to_string(turn.assistant_message.id)}}; }
 history::Status FinishUnstarted(history::History &history, const history::GenerationRef &generation,
@@ -264,7 +324,7 @@ void SendHistoryError(const std::shared_ptr<HttpResponse> &response, bool stream
     detail::HistoryError(response, error);
 }
 
-void Generate(history::History &history, const history::GenerationRef &generation,
+void Generate(history::History &history, const quota::Ledger &quota, const history::GenerationRef &generation,
               history::Turn turn, const ai::ModelClient *client, ai::ChatRequest request,
               bool stream, const std::shared_ptr<HttpResponse> &response,
               const std::shared_ptr<LeaseRenewer::Handle> &lease)
@@ -320,10 +380,33 @@ void Generate(history::History &history, const history::GenerationRef &generatio
       }
       return !response->cancelToken()->load() && !model_cancel->load() && (!stream || response->SendEvent(reasoning ? "reasoning_delta" : "delta", Json{{"text", text}}.dump()));
     };
+    if (const auto rejection = CheckQuota(quota, generation.user_id); rejection && !model_cancel->load())
+    {
+      lease->Stop();
+      if (turn.continuation)
+      {
+        auto restored = history.RestoreUnstartedContinuation(generation, turn, completion.sequence);
+        if (auto *error = std::get_if<history::Error>(&restored))
+          SendHistoryError(response, stream, *error);
+        else
+          ReplyQuotaError(response, stream, *rejection);
+        return;
+      }
+      ++completion.sequence;
+      completion.finish_reason = assistant.finish_reason;
+      completion.error = rejection->message;
+      auto saved = history.Finish(generation, completion);
+      if (auto *error = std::get_if<history::Error>(&saved))
+        SendHistoryError(response, stream, *error);
+      else
+        ReplyQuotaError(response, stream, *rejection);
+      return;
+    }
     ai::Result<ai::ChatResponse> result;
     if (stream)
       result = client->Stream(request, [&](const std::string &text) { return sink(text, false); }, model_cancel, [&](const std::string &text) { return sink(text, true); });
     else result = client->Generate(request, model_cancel);
+    SettleUsage(quota, generation, result);
     if (auto *reply = std::get_if<ai::ChatResponse>(&result))
     {
       if (!stream)
@@ -438,12 +521,21 @@ Json ConversationView(const history::ConversationView &view, const ai::ModelMana
 }
 }
 void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &history,
-                        const ai::ModelManager &models, SubmitTask business_tasks, SubmitModelTask model_tasks,
+                        const ai::ModelManager &models, const quota::Ledger &quota,
+                        SubmitTask business_tasks, SubmitModelTask model_tasks,
                         const AuthHttpConfig &config)
 {
   auto route = [&](const char *method, const char *path, AuthenticatedHandler handler) {
     router.Add(method, path, ApiHandler(auth, business_tasks, config, Access::Authenticated, std::move(handler)));
   };
+  route("GET", "/api/token-usage", [&quota](const auto &context, const auto &, const auto &response) {
+    try
+    {
+      const auto usage = quota.Read(context.user_id);
+      response->Reply("200 OK", Json{{"personal", TokenUsage(usage.personal)}, {"site", TokenUsage(usage.site)}}.dump());
+    }
+    catch (const db::Error &) { ReplyQuotaError(response, false, quota_unavailable); }
+  });
   route("GET", "/api/models", [&models](const auto &, const auto &, const auto &response) {
     Json items = Json::array();
     for (const auto &model : models.List())
@@ -519,7 +611,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     }
     response->Reply("200 OK", "{\"ok\":true}");
   });
-  route("POST", "/api/chat", [&history, &models, model_tasks, leases](const auto &context, const auto &http_request, const auto &response) {
+  route("POST", "/api/chat", [&history, &models, &quota, model_tasks, leases](const auto &context, const auto &http_request, const auto &response) {
     auto body = detail::Body(http_request, {"conversation_id", "request_id", "provider", "model", "stream",
                                            "content", "regenerate_message_id", "reasoning_effort",
                                            "continue_message_id", "continue_from"});
@@ -532,18 +624,20 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     auto request_id = detail::String(body, "request_id");
     const ai::ModelClient *client = nullptr;
     ai::ChatRequest request;
-    auto turn = [&] {
+    const auto rejection = CheckQuota(quota, context.user_id);
+    const auto allow_new = [&] { return !rejection; };
+    auto result = [&] {
       if (continuing)
       {
         if (body.contains("provider") || body.contains("model") || body.contains("reasoning_effort"))
           throw std::invalid_argument("continuation model");
-        return detail::HistoryTake(history.Continue(
+        return history.Continue(
             context.user_id, conversation, detail::Id(body, "continue_message_id"),
             detail::String(body, "continue_from"), request_id,
             [&](const history::Message &message) {
               client = PrefixClient(models, message);
               return client != nullptr;
-            }));
+            }, allow_new);
       }
       history::GenerationModel model{detail::String(body, "provider"), detail::String(body, "model"), ""};
       client = models.Find(model.provider, model.model);
@@ -556,10 +650,17 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
       }
       else if (client->SupportsReasoningEffort())
         model.reasoning_effort = "high";
-      return detail::HistoryTake(body.contains("content")
-          ? history.BeginTurn(context.user_id, conversation, request_id, detail::String(body, "content"), model)
-          : history.Regenerate(context.user_id, conversation, detail::Id(body, "regenerate_message_id"), request_id, model));
+      return body.contains("content")
+          ? history.BeginTurn(context.user_id, conversation, request_id, detail::String(body, "content"), model, allow_new)
+          : history.Regenerate(context.user_id, conversation, detail::Id(body, "regenerate_message_id"), request_id, model, allow_new);
     }();
+    if (const auto *error = std::get_if<history::Error>(&result);
+        rejection && error && error->code == history::ErrorCode::AdmissionRejected)
+    {
+      ReplyQuotaError(response, false, *rejection);
+      return;
+    }
+    auto turn = detail::HistoryTake(std::move(result));
     if (!turn.created)
     {
       if (turn.assistant_message.state != history::MessageState::Completed)
@@ -626,9 +727,9 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
       std::function<void()> start_stream;
       if (stream)
         start_stream = [response] { response->StartStream(); };
-      if (!model_tasks([&history, generation, turn, client, request, stream, response, lease] {
+      if (!model_tasks([&history, &quota, generation, turn, client, request, stream, response, lease] {
         detail::Safely(response, [&] {
-          Generate(history, generation, turn, client, request, stream, response, lease);
+          Generate(history, quota, generation, turn, client, request, stream, response, lease);
         });
       }, std::move(start_stream), response)) throw history::Error{history::ErrorCode::Unavailable, "模型任务队列已满，请稍后重试。"};
     }

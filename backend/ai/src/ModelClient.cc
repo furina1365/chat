@@ -91,12 +91,12 @@ namespace ai
       std::unique_ptr<SseParser> parser;
       std::optional<Clock::time_point> idle_deadline;
       bool idle_timed_out = false;
-      bool inspect_prefix_error;
+      bool upstream_called = false;
 
       Transfer(const ModelConfig &settings, const CancelToken &token, const TextSink *callback,
-               const TextSink *reasoning_callback, std::size_t text_budget, bool reasoning_prefix)
+               const TextSink *reasoning_callback, std::size_t text_budget)
           : ModelResponseState(text_budget, callback, reasoning_callback),
-            config(settings), cancel(token), inspect_prefix_error(reasoning_prefix) {}
+            config(settings), cancel(token) {}
     };
 
     size_t Header(char *data, size_t size, size_t count, void *context) noexcept
@@ -152,7 +152,7 @@ namespace ai
             return 0;
           }
           if (success) t.body.append(data, length);
-          else if (t.inspect_prefix_error && IsPrefixValidationError(t.http_status))
+          else
           {
             constexpr std::size_t max_error_bytes = 16 * 1024;
             t.body.append(data, std::min(length, max_error_bytes - t.body.size()));
@@ -266,6 +266,17 @@ namespace ai
   {
     const auto &config = config_;
     const auto &key = api_key_;
+    std::optional<Transfer> transfer_state;
+    auto with_accounting = [&transfer_state](Error error)
+    {
+      if (transfer_state)
+      {
+        error.usage = transfer_state->response.usage;
+        error.upstream_called = transfer_state->upstream_called;
+        if (transfer_state->finish_seen) error.finish_reason = transfer_state->response.finish_reason;
+      }
+      return error;
+    };
     try
     {
       if (cancel && cancel->load())
@@ -309,7 +320,7 @@ namespace ai
       add_header(sink ? "Accept: text/event-stream" : "Accept: application/json");
       for (const auto &header : AuthHeaders(key)) add_header(header);
       auto url = request.prefix ? PrefixUrl(config.base_url, Endpoint()) : config.base_url + Endpoint();
-      Transfer transfer(config, cancel, sink, reasoning_sink, text_budget, reasoning_prefix);
+      auto &transfer = transfer_state.emplace(config, cancel, sink, reasoning_sink, text_budget);
       if (sink)
       {
         auto parse_event = [this, &transfer](const SseEvent &event)
@@ -340,21 +351,26 @@ namespace ai
       curl_easy_setopt(curl.get(), CURLOPT_PROTOCOLS_STR, "http,https");
       auto code = Perform(curl.get(), transfer);
       long status = 0;
+      curl_off_t uploaded = 0;
       curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
-      auto with_finish_reason = [&transfer](Error error)
+      curl_easy_getinfo(curl.get(), CURLINFO_SIZE_UPLOAD_T, &uploaded);
+      // A connection attempt alone does not establish that the generation was sent.
+      transfer.upstream_called = status >= 200 || uploaded > 0;
+      Json body;
+      if (!transfer.body.empty())
       {
-        if (transfer.finish_seen) error.finish_reason = transfer.response.finish_reason;
-        return error;
-      };
+        body = Json::parse(transfer.body, nullptr, false);
+        ReadUsage(body, transfer);
+      }
       if (cancel && cancel->load())
-        return with_finish_reason(Failure(ErrorCode::Cancelled, "生成已停止。"));
+        return with_accounting(Failure(ErrorCode::Cancelled, "生成已停止。"));
       if (sink && code == CURLE_OPERATION_TIMEDOUT)
       {
         if (transfer.idle_timed_out)
-          return with_finish_reason(Failure(ErrorCode::StreamIdleTimeout, "模型流式响应空闲超时，请重试。"));
+          return with_accounting(Failure(ErrorCode::StreamIdleTimeout, "模型流式响应空闲超时，请重试。"));
         if (config.connect_timeout < config.timeout && !TransferStarted(curl.get()))
-          return Failure(ErrorCode::ConnectTimeout, "连接模型服务超时，请重试。");
-        return with_finish_reason(Failure(ErrorCode::Timeout, "模型请求超时：已达到单次调用总时限，请重试。"));
+          return with_accounting(Failure(ErrorCode::ConnectTimeout, "连接模型服务超时，请重试。"));
+        return with_accounting(Failure(ErrorCode::Timeout, "模型请求超时：已达到单次调用总时限，请重试。"));
       }
       if (status >= 300)
       {
@@ -367,49 +383,53 @@ namespace ai
                  ReasoningPrefixRejected(transfer.body))
           error = Failure(ErrorCode::UnsupportedReasoningPrefix, "当前模型不支持从思考继续生成，请重新生成。");
         error.http_status = static_cast<int>(status);
-        return error;
+        return with_accounting(std::move(error));
       }
       if (transfer.failure)
-        return with_finish_reason(std::move(*transfer.failure));
+        return with_accounting(std::move(*transfer.failure));
       if (code != CURLE_OK && !(sink && transfer.terminal && code == CURLE_WRITE_ERROR))
       {
         if (code == CURLE_OPERATION_TIMEDOUT)
-          return with_finish_reason(Failure(ErrorCode::Timeout, "模型请求超时，请重试。"));
+          return with_accounting(Failure(ErrorCode::Timeout, "模型请求超时，请重试。"));
         if (sink && status >= 200 && status < 300 && transfer.content_type.find("text/event-stream") != std::string::npos)
-          return with_finish_reason(Failure(ErrorCode::Transport, "模型流意外中断，请重试。"));
-        return with_finish_reason(Failure(ErrorCode::Transport, "无法连接模型服务或传输中断，请重试。"));
+          return with_accounting(Failure(ErrorCode::Transport, "模型流意外中断，请重试。"));
+        return with_accounting(Failure(ErrorCode::Transport, "无法连接模型服务或传输中断，请重试。"));
       }
       if (sink)
       {
         transfer.parser->Finish();
         if (!transfer.terminal)
-          return with_finish_reason(Failure(ErrorCode::InvalidResponse, "模型流意外中断，请重试。"));
+          return with_accounting(Failure(ErrorCode::InvalidResponse, "模型流意外中断，请重试。"));
       }
       else
-        ParseBody(Json::parse(transfer.body), transfer);
+      {
+        if (body.is_discarded())
+          return with_accounting(Failure(ErrorCode::InvalidResponse, "模型回复格式异常。"));
+        ParseBody(body, transfer);
+      }
       if (transfer.failure)
-        return with_finish_reason(std::move(*transfer.failure));
+        return with_accounting(std::move(*transfer.failure));
       if (!chat::HasMeaningfulText(transfer.response.reply) && (!request.prefix || reasoning_prefix) &&
           transfer.response.finish_reason != FinishReason::Refusal
           && transfer.response.finish_reason != FinishReason::Length)
-        return with_finish_reason(Failure(ErrorCode::InvalidResponse, "模型没有返回文字回复。"));
+        return with_accounting(Failure(ErrorCode::InvalidResponse, "模型没有返回文字回复。"));
       return std::move(transfer.response);
     }
     catch (const std::domain_error &)
     {
-      return Failure(ErrorCode::UnsupportedFeature, "当前模型不支持此消息格式。");
+      return with_accounting(Failure(ErrorCode::UnsupportedFeature, "当前模型不支持此消息格式。"));
     }
     catch (const Json::exception &)
     {
-      return Failure(ErrorCode::InvalidResponse, "模型回复格式异常。");
+      return with_accounting(Failure(ErrorCode::InvalidResponse, "模型回复格式异常。"));
     }
     catch (const std::invalid_argument &)
     {
-      return Failure(ErrorCode::InvalidRequest, "消息格式无效。");
+      return with_accounting(Failure(ErrorCode::InvalidRequest, "消息格式无效。"));
     }
     catch (...)
     {
-      return Failure(ErrorCode::Internal, "模型调用失败，请重试。");
+      return with_accounting(Failure(ErrorCode::Internal, "模型调用失败，请重试。"));
     }
   }
 

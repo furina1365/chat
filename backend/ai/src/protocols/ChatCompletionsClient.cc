@@ -1,8 +1,10 @@
 #include "ChatCompletionsClient.hpp"
 #include "../ModelResponseState.hpp"
 #include "../SseParser.hpp"
+#include "../TokenUsage.hpp"
 #include "common/AssistantText.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -18,6 +20,7 @@ namespace ai
   Json ChatCompletionsClient::RequestBody(const ChatRequest &request, bool stream) const
   {
     Json body{{"model", config_.model}, {"stream", stream}};
+    if (stream) body["stream_options"] = {{"include_usage", true}};
     Json messages = Json::array();
     for (const auto &message : request.messages)
       messages.push_back({{"role", RoleName(message.role)}, {"content", message.content}});
@@ -39,6 +42,42 @@ namespace ai
     return body;
   }
 
+  void ChatCompletionsClient::ReadUsage(const Json &value, ModelResponseState &state) const
+  {
+    if (!value.is_object()) return;
+    const auto usage = value.find("usage");
+    if (usage == value.end() || !usage->is_object()) return;
+
+    TokenUsage snapshot{ReadTokenCount(*usage, "prompt_tokens"),
+                        ReadTokenCount(*usage, "completion_tokens"),
+                        ReadTokenCount(*usage, "total_tokens")};
+    auto &reported = state.response.usage;
+    if (!snapshot.input_tokens && !(reported.input_tokens && reported.input_complete))
+    {
+      std::optional<std::uint64_t> cached;
+      if (const auto details = usage->find("prompt_tokens_details"); details != usage->end())
+        cached = ReadTokenCount(*details, "cached_tokens");
+      const auto hit = ReadTokenCount(*usage, "prompt_cache_hit_tokens");
+      const auto miss = ReadTokenCount(*usage, "prompt_cache_miss_tokens");
+      if (cached || hit || miss)
+      {
+        const auto known = std::max(cached.value_or(0), hit.value_or(0)) + miss.value_or(0);
+        snapshot.input_tokens = std::max(reported.input_tokens.value_or(0), known);
+        snapshot.input_complete = false;
+      }
+    }
+    if (!snapshot.output_tokens && !(reported.output_tokens && reported.output_complete))
+    {
+      if (const auto details = usage->find("completion_tokens_details"); details != usage->end())
+        if (const auto reasoning = ReadTokenCount(*details, "reasoning_tokens"))
+        {
+          snapshot.output_tokens = std::max(reported.output_tokens.value_or(0), *reasoning);
+          snapshot.output_complete = false;
+        }
+    }
+    reported.Merge(snapshot);
+  }
+
   bool ChatCompletionsClient::ParseEvent(const SseEvent &event, ModelResponseState &state) const
   {
     if (event.data == "[DONE]")
@@ -50,6 +89,7 @@ namespace ai
     }
     auto value = Json::parse(event.data);
     if (!value.is_object()) throw std::invalid_argument("无效的流事件");
+    ReadUsage(value, state);
     const auto type = value.value("type", event.event);
     if (value.contains("error") || type == "error" || type == "response.failed")
     {

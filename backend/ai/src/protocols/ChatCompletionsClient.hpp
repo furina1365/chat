@@ -12,6 +12,7 @@ namespace ai
   private:
     const char *Endpoint() const override;
     nlohmann::json RequestBody(const ChatRequest &request, bool stream) const override;
+    void ReadUsage(const nlohmann::json &body, ModelResponseState &state) const override;
     void ParseBody(const nlohmann::json &body, ModelResponseState &state) const override;
     bool ParseEvent(const SseEvent &event, ModelResponseState &state) const override;
   };

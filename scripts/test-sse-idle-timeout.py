@@ -340,12 +340,13 @@ def timeout_models(port):
 
 
 @contextmanager
-def chat_server(binary, model, mysql_port, redis_port, *, server_options=None, model_options=None, models=None):
+def chat_server(binary, model, mysql_port, redis_port, *, server_options=None, model_options=None, models=None,
+                namespace=None):
     config = server_config(mysql_port, redis_port, pool_size=4)
     config["server"].update(host=HOST, io_threads=2, worker_threads=6, business_threads=2)
     if server_options:
         config["server"].update(server_options)
-    namespace = f"sse-test:{uuid.uuid4().hex}"
+    namespace = namespace or f"sse-test:{uuid.uuid4().hex}"
     config["auth"].update(secure_cookie=False, key_namespace=f"{namespace}:auth",
                           session_namespace=f"{namespace}:session")
     config["models"] = models if models is not None else [
