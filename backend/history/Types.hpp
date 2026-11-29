@@ -143,12 +143,21 @@ namespace history
     std::int64_t queued_at;
   };
 
+  struct NewTurnBase
+  {
+    std::optional<MessageId> current_message_id;
+    std::uint64_t conversation_updated_at;
+    std::int64_t queued_at;
+    bool created_question;
+  };
+
   struct Turn
   {
     Message user_message;
     Message assistant_message;
     bool created = false; // 相同 request_id 重试时为 false，不能重复启动模型调用。
     std::optional<ContinuationBase> continuation = std::nullopt;
+    std::optional<NewTurnBase> new_turn = std::nullopt;
   };
 
   struct Progress

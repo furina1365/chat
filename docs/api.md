@@ -13,8 +13,9 @@
 
 | 接口 | JSON 输入 | 成功结果 |
 | --- | --- | --- |
-| GET /api/auth/config | 无 | registration_enabled、turnstile（enabled、site_key） |
+| GET /api/auth/config | 无 | registration_enabled、turnstile（enabled、chat_enabled、site_key） |
 | POST /api/auth/register | username、password，email 可选，启用 Turnstile 时需传 turnstile_token | 201，user、email_delivery（sent / failed / not_requested），注册不自动登录 |
+| POST /api/auth/chat-credential | turnstile_token | 200，chat_credential、expires_in（秒）、max_generations |
 | POST /api/auth/login | identifier, password | user，并设置 Cookie |
 | GET /api/auth/me | 无 | user |
 | POST /api/auth/username | username | user，保留已有登录状态 |
@@ -33,6 +34,8 @@
 注册配置、注册、登录、找回和重置允许匿名，其余要求登录。user 包含 id、username、email（未绑定为 null）。用户名规范化为小写，3–32 位 ASCII 字母、数字、下划线，以字母开头。邮箱去除首尾空白并转为小写，仅支持常见 ASCII 邮箱。密码不去空白，默认 8–128 个 Unicode 字符；验证码为 6 位数字。
 
 关闭注册时返回 403 `registration_closed`。启用 Turnstile 后，缺少有效令牌、动作或域名不匹配及重复令牌返回 403 `turnstile_failed`。验证服务不可用时返回 503 `turnstile_unavailable`，带 `Retry-After: 1`。提交完成后重新获取 `register` 动作的令牌再重试。
+
+`POST /api/auth/chat-credential` 要求有效登录会话，并验证新取得的 `chat_credential` 动作令牌。返回的短期访问凭证绑定当前登录会话，有效期从签发起固定计算。生成校验关闭时返回 `403 chat_credential_disabled`，挑战失败返回 `403 turnstile_failed`，签发服务不可用返回 `503 turnstile_unavailable`。
 
 邮箱管理分两步：先调用 `/api/auth/password/verify` 验证当前密码，再发送验证码、绑定或解绑邮箱。验证记录仅用于当前账号、当前登录会话的邮箱操作，默认有效 300 秒，由 `auth.password_verification_seconds` 配置（1–3600 秒）。后续邮箱接口不再传密码；缺少验证或验证过期时返回 403 `reauthentication_required`，客户端返回密码验证页，登录会话仍然有效。更改密码后旧验证记录失效。前端离开邮箱设置时清空密码及本地验证状态，再次进入从密码验证开始。
 
@@ -75,7 +78,7 @@
 | POST /api/conversation/delete | conversation_id | ok，删除消息和请求幂等记录 |
 | GET /api/conversation/messages | conversation_id，可选 limit（1–500）、before | items、next_before；包含保留的旧分支 |
 | GET /api/conversation/context | conversation_id、last_message_id | items，沿 parent_id 读取上下文 |
-| POST /api/chat | conversation_id、request_id；stream 可选；content、regenerate_message_id、continue_message_id 三选一，详见下文 | 流式 SSE 或普通 JSON |
+| POST /api/chat | conversation_id、request_id；stream 可选；content、regenerate_message_id、continue_message_id 三选一；开启生成校验时，新生成须传 chat_credential | 流式 SSE 或普通 JSON |
 | POST /api/chat/stop | conversation_id、正在生成的请求的 request_id | ok，标记主动停止并取消当前任务 |
 
 `GET /api/models` 为支持思考强度的 DeepSeek Chat Completions 模型返回 `reasoning_efforts: ["high", "max"]`。对应聊天请求可传 `reasoning_effort: "high"` 或 `"max"`，缺省为 `"high"`，两档均启用思考模式。给其他模型传该字段，或使用该模型未声明的档位，返回 `400 invalid_request`。
@@ -83,6 +86,8 @@
 登录后可通过 `GET /api/token-usage` 读取当前账号的 `personal` 和全站汇总 `site`。两项各有 `confirmed_tokens`（上游已确认的 Token 数）、`limit`（额度上限）、`missing_usage`（窗口内有调用未报告全部用量）和 `recover_at`（当前用量降回上限以下的预计 Unix 毫秒时间，额度可用或暂时无法估算时为 `null`）。每次调用的用量在结算满 24 小时后逐笔释放。用量服务暂不可用时返回 `503 token_usage_unavailable`。
 
 新发送、重新生成和继续生成在入队前以及调用上游前检查两项额度。全站额度耗尽时返回 `429 site_token_quota_exceeded`，仅个人额度耗尽时返回 `429 personal_token_quota_exceeded`，用量服务暂不可用时返回 `503 token_usage_unavailable`。若已返回 `200` 并建立 SSE，额度错误通过终止 `error` 事件返回。429 响应附上可估算的 `recover_at`。队列中的继续生成遇到额度错误时保留原回复版本，可以重试同一请求标识。已调用上游的生成可继续，历史回放不产生新用量。
+
+开启生成校验时，须同时提交登录 Cookie 和 `chat_credential`。每次新生成成功入队计 1 次，同一已受理请求的幂等重试只计一次。凭证过期、用尽或与当前登录会话不符时返回 `403 chat_credential_required`，Redis 无法确认时返回 `503 chat_credential_unavailable`。历史回放、历史读取、停止生成和已开始的输出沿用原有行为。
 
 发送和重新生成需要 `provider`、`model`，可以指定 `reasoning_effort`。继续生成发送 `continue_message_id`（当前助手回复 ID）和 `continue_from`（历史返回的回复版本标识），服务端沿用原模型和思考强度。
 

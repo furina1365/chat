@@ -42,7 +42,12 @@
       "site_key": "",
       "secret_key": "",
       "expected_hostnames": [],
-      "timeout_ms": 10000
+      "timeout_ms": 10000,
+      "chat": {
+        "enabled": false,
+        "credential_ttl_seconds": 1800,
+        "credential_max_generations": 10
+      }
     },
     "min_password_length": 8,
     "max_password_length": 128,

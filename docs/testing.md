@@ -409,6 +409,15 @@ python3 scripts/test-register-turnstile.py \
   --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server
 ```
 
+### 9.7 模型生成短期访问凭证回归
+
+沿用带本地 Siteverify 入口的双后端二进制。用例覆盖开关组合、会话绑定、固定有效期、并发扣次、队列已满、排队后额度拒绝和同一请求重试。
+
+```bash
+python3 scripts/test-chat-credential.py \
+  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server
+```
+
 ## 10. 执行记录模板
 
 | 项目 | 填写内容 |

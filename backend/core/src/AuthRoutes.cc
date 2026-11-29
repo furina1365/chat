@@ -12,7 +12,8 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
     router.Add(method, path, ApiHandler(auth, submit, config, access, std::move(handler)));
   };
   const auto public_config = detail::Json{{"registration_enabled", auth_config.registration_enabled},
-      {"turnstile", {{"enabled", auth_config.turnstile.enabled}, {"site_key", auth_config.turnstile.site_key}}}}.dump();
+      {"turnstile", {{"enabled", auth_config.turnstile.enabled}, {"chat_enabled", auth_config.turnstile.chat.enabled},
+                     {"site_key", auth_config.turnstile.site_key}}}}.dump();
   route("GET", "/api/auth/config", Access::Public, [public_config](const auto &, const auto &, const auto &response) {
     response->Reply("200 OK", public_config);
   });
@@ -25,6 +26,16 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
     const auto token = submitted_token != body.end() && submitted_token->is_string() ? submitted_token->get<std::string>() : "";
     auto result = detail::Take(auth.Register(detail::String(body, "username"), detail::String(body, "password"), email, token));
     response->Reply("201 Created", detail::Json{{"user", detail::User(result.user)}, {"email_delivery", result.email_delivery == auth::EmailDelivery::Sent ? "sent" : result.email_delivery == auth::EmailDelivery::Failed ? "failed" : "not_requested"}}.dump());
+  }));
+  const auto &submit_credential = auth_config.turnstile.chat.enabled ? submit_turnstile : submit;
+  router.Add("POST", "/api/auth/chat-credential", ApiHandler(auth, submit_credential, config, Access::Authenticated,
+      [&auth](const auto &context, const HttpRequest &request, const auto &response) {
+    auto body = detail::Body(request, {"turnstile_token"});
+    const auto submitted_token = body.find("turnstile_token");
+    const auto token = submitted_token != body.end() && submitted_token->is_string() ? submitted_token->get<std::string>() : "";
+    auto credential = detail::Take(auth.IssueChatCredential(context, token));
+    response->Reply("200 OK", detail::Json{{"chat_credential", credential.token}, {"expires_in", credential.lifetime.count()},
+        {"max_generations", credential.max_generations}}.dump());
   }));
   route("POST", "/api/auth/login", Access::Public, [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"identifier", "password"});

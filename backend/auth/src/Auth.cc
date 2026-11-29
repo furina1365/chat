@@ -21,7 +21,7 @@ namespace auth
     }
   }
   Auth::Impl::Impl(db::MySql &mysql, db::Redis &redis, const Config &config)
-      : mysql(mysql), redis(redis), config(config), turnstile(redis, this->config.turnstile, config.key_namespace),
+      : mysql(mysql), redis(redis), config(config), turnstile(redis, this->config),
         mailer(config.smtp), dummy_hash(detail::PasswordHash(detail::Random()))
   {
     if (!config.min_password_length || config.max_password_length < config.min_password_length || config.max_password_length > 128)
@@ -98,6 +98,33 @@ namespace auth
       impl_->turnstile.Verify(token, action);
       return std::monostate{};
     });
+  }
+  bool Auth::ChatCredentialEnabled() const { return impl_->config.turnstile.chat.enabled; }
+  Result<ChatCredential> Auth::IssueChatCredential(const AuthContext &context, const std::string &turnstile_token)
+  {
+    return detail::Guard<ChatCredential>([&] {
+      if (!ChatCredentialEnabled()) throw Error{ErrorCode::ChatCredentialDisabled, "聊天人机验证未启用。"};
+      return impl_->turnstile.Issue(context, turnstile_token);
+    });
+  }
+  Status Auth::CheckChatCredential(const AuthContext &context, const std::string &token, const ChatAdmission &admission)
+  {
+    return detail::Guard<std::monostate>([&] {
+      if (ChatCredentialEnabled()) impl_->turnstile.Authorize(context, token, admission, false);
+      return std::monostate{};
+    });
+  }
+  Status Auth::AdmitChat(const AuthContext &context, const std::string &token, const ChatAdmission &admission)
+  {
+    return detail::Guard<std::monostate>([&] {
+      if (ChatCredentialEnabled()) impl_->turnstile.Authorize(context, token, admission, true);
+      return std::monostate{};
+    });
+  }
+  void Auth::RetainChatAdmission(UserId user, const ChatAdmission &admission, bool retryable) noexcept
+  {
+    try { impl_->turnstile.RetainAdmission(user, admission, retryable); }
+    catch (...) { std::cerr << "Could not update the continuation admission receipt\n"; }
   }
   Result<LoginResult> Auth::Login(const std::string &input, const std::string &password, const std::string &user_agent)
   {

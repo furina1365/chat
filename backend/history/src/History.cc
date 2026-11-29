@@ -51,9 +51,9 @@ void ValidateRequestId(const std::string &request_id)
   if (!IsRequestId(request_id))
     throw Error{ErrorCode::InvalidRequest, "请求标识无效。"};
 }
-void CheckAdmission(const std::function<bool()> &allow_new)
+void CheckAdmission(const AllowNewTurn &allow_new, const GenerationModel &model, const std::string &digest)
 {
-  if (allow_new && !allow_new())
+  if (allow_new && !allow_new(model, digest))
     throw Error{ErrorCode::AdmissionRejected, "生成请求未获准入。"};
 }
 void Title(const std::string &title)
@@ -175,7 +175,7 @@ struct History::Impl
   }
   Turn Start(UserId user, ConversationId conversation, const std::string &request_id,
              const std::string &content, std::optional<MessageId> regenerate, const GenerationModel &model,
-             const std::function<bool()> &allow_new)
+             const AllowNewTurn &allow_new)
   {
     ValidateRequestId(request_id);
     if (!regenerate && (content.empty() || content.size() > 80000 || content.find_first_not_of(" \r\n\t") == content.npos))
@@ -192,20 +192,20 @@ struct History::Impl
     }
     if (row[6] && db::Number(row, 7) > static_cast<std::uint64_t>(db::NowMs()))
       throw Error{ErrorCode::Conflict, "当前对话正在生成回复，请稍后重试。"};
-    CheckAdmission(allow_new);
-    auto now = db::NowMs();
+    const auto previous_current = OptionalId(row, 3);
     Message question;
     if (regenerate)
     {
       question = Read(connection, conversation, *regenerate);
       if (question.role != Role::User) throw Error{ErrorCode::InvalidRequest, "只能为用户问题重新生成回复。"};
     }
-    else
+    else if (previous_current && Read(connection, conversation, *previous_current).role != Role::Assistant)
+      throw Error{ErrorCode::Conflict, "上一条消息还没有回复，请先重试。"};
+    CheckAdmission(allow_new, model, hash);
+    auto now = db::NowMs();
+    if (!regenerate)
     {
-      auto parent = OptionalId(row, 3);
-      if (parent && Read(connection, conversation, *parent).role != Role::Assistant)
-        throw Error{ErrorCode::Conflict, "上一条消息还没有回复，请先重试。"};
-      auto inserted = db::Take(connection.Execute("INSERT INTO messages(conversation_id,parent_id,role,state,content,reasoning,created_at,updated_at) VALUES(?,?,'user','completed',?,'',?,?)", {conversation, Id(parent), content, now, now}));
+      auto inserted = db::Take(connection.Execute("INSERT INTO messages(conversation_id,parent_id,role,state,content,reasoning,created_at,updated_at) VALUES(?,?,'user','completed',?,'',?,?)", {conversation, Id(previous_current), content, now, now}));
       question = Read(connection, conversation, inserted.insert_id);
     }
     auto inserted = db::Take(connection.Execute(
@@ -219,11 +219,12 @@ struct History::Impl
     else
       db::Take(connection.Execute("UPDATE conversations SET current_message_id=?,active_message_id=?,generation_deadline=?,updated_at=? WHERE id=?", {answer.id, answer.id, now + lease_ms, now, conversation}));
     db::Take(connection.Commit());
-    return Turn{question, answer, true};
+    return Turn{std::move(question), std::move(answer), true, std::nullopt,
+                NewTurnBase{previous_current, db::Number(row, 5), now, !regenerate}};
   }
   Turn Continue(UserId user, ConversationId conversation, MessageId message, const std::string &revision,
                 const std::string &request_id, const std::function<bool(const Message &)> &supports_prefix,
-                const std::function<bool()> &allow_new)
+                const AllowNewTurn &allow_new)
   {
     ValidateRequestId(request_id);
     ValidateRequestId(revision);
@@ -246,7 +247,7 @@ struct History::Impl
     if (question.role != Role::User)
       throw Error{ErrorCode::InvalidRequest, "此回复缺少原问题。"};
 
-    CheckAdmission(allow_new);
+    CheckAdmission(allow_new, answer.generation_model, hash);
     if (answer.state == MessageState::Completed)
       db::Take(connection.Execute(
           "UPDATE turn_requests SET replay_content_bytes=?,replay_reasoning_bytes=?,replay_finish_reason=? "
@@ -293,6 +294,34 @@ struct History::Impl
         "UPDATE conversations SET active_message_id=NULL,generation_deadline=NULL,"
         "updated_at=CASE WHEN updated_at=? THEN ? ELSE updated_at END WHERE id=?",
         {base.queued_at, base.conversation_updated_at, conversation}));
+    db::Take(connection.Commit());
+  }
+  void RestoreUnadmittedTurn(const GenerationRef &generation, const Turn &turn)
+  {
+    if (turn.continuation)
+    {
+      RestoreUnstartedContinuation(generation, turn, 0);
+      return;
+    }
+    const auto &[user, conversation, message, generation_id] = generation;
+    const auto &base = turn.new_turn.value();
+    auto connection = db::Take(mysql.Acquire());
+    db::Take(connection.Begin());
+    auto row = Owner(connection, user, conversation, true);
+    auto current = Read(connection, conversation, message);
+    if (OptionalId(row, 6) != message || current.generation_id != generation_id ||
+        current.state != MessageState::Generating || current.sequence != 0)
+      throw Error{ErrorCode::Conflict, "当前回复已变化，请刷新对话。"};
+
+    db::Take(connection.Execute(
+        "DELETE FROM turn_requests WHERE conversation_id=? AND request_id=?", {conversation, generation_id}));
+    db::Take(connection.Execute("DELETE FROM messages WHERE conversation_id=? AND id=?", {conversation, message}));
+    if (base.created_question)
+      db::Take(connection.Execute("DELETE FROM messages WHERE conversation_id=? AND id=?", {conversation, turn.user_message.id}));
+    db::Take(connection.Execute(
+        "UPDATE conversations SET current_message_id=?,active_message_id=NULL,generation_deadline=NULL,"
+        "updated_at=CASE WHEN updated_at=? THEN ? ELSE updated_at END WHERE id=?",
+        {Id(base.current_message_id), base.queued_at, base.conversation_updated_at, conversation}));
     db::Take(connection.Commit());
   }
   void Update(const GenerationRef &generation, const Progress &progress, const Completion *completion)
@@ -513,17 +542,24 @@ Result<std::vector<Message>> History::Context(UserId user, ConversationId conver
 }
 Result<Turn> History::BeginTurn(UserId user, ConversationId conversation, const std::string &request,
                                 const std::string &content, const GenerationModel &model,
-                                const std::function<bool()> &allow_new)
+                                const AllowNewTurn &allow_new)
 { return Guard<Turn>([&] { return impl_->Start(user, conversation, request, content, std::nullopt, model, allow_new); }); }
 Result<Turn> History::Regenerate(UserId user, ConversationId conversation, MessageId question,
                                  const std::string &request, const GenerationModel &model,
-                                 const std::function<bool()> &allow_new)
+                                 const AllowNewTurn &allow_new)
 { return Guard<Turn>([&] { return impl_->Start(user, conversation, request, "", question, model, allow_new); }); }
 Result<Turn> History::Continue(UserId user, ConversationId conversation, MessageId message,
                                const std::string &revision, const std::string &request,
                                const std::function<bool(const Message &)> &supports_prefix,
-                               const std::function<bool()> &allow_new)
+                               const AllowNewTurn &allow_new)
 { return Guard<Turn>([&] { return impl_->Continue(user, conversation, message, revision, request, supports_prefix, allow_new); }); }
+Status History::RestoreUnadmittedTurn(const GenerationRef &generation, const Turn &turn)
+{
+  return Guard<std::monostate>([&] {
+    impl_->RestoreUnadmittedTurn(generation, turn);
+    return std::monostate{};
+  });
+}
 Status History::RestoreUnstartedContinuation(const GenerationRef &generation, const Turn &turn, std::uint64_t sequence)
 {
   return Guard<std::monostate>([&] {

@@ -189,6 +189,26 @@ interface RegistrationChallenge {
   token: string;
 }
 let registrationChallenge: RegistrationChallenge | undefined;
+const chatTurnstile = $<HTMLDialogElement>('#chat-turnstile');
+let chatCredential: { token: string; expiresAt: number } | undefined;
+let chatCredentialRequest: { controller: AbortController; promise: Promise<string> } | undefined;
+
+function cancelChatVerification() {
+  chatCredentialRequest?.controller.abort(new Error('已取消人机验证。'));
+}
+
+function clearChatCredential() {
+  cancelChatVerification();
+  chatCredentialRequest = undefined;
+  chatCredential = undefined;
+  if (chatTurnstile.open) chatTurnstile.close();
+}
+
+$('#chat-turnstile-cancel').addEventListener('click', cancelChatVerification);
+chatTurnstile.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  cancelChatVerification();
+});
 
 function updateRegistrationAvailability() {
   const closed = authConfig?.registration_enabled === false;
@@ -205,6 +225,67 @@ function loadAuthConfig(): Promise<AuthConfig> {
     return config;
   }).finally(() => { authConfigRequest = undefined; });
   return authConfigRequest;
+}
+
+async function chatTurnstileToken(siteKey: string, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted();
+  let turnstile: TurnstileApi | undefined;
+  let widgetId: string | undefined;
+  let timeout: number | undefined;
+  let cancel: (() => void) | undefined;
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      cancel = () => reject(signal.reason);
+      signal.addEventListener('abort', cancel, { once: true });
+      const timedOut = () => reject(new Error('人机验证超时，请重试。'));
+      timeout = window.setTimeout(timedOut, 120000);
+      void loadTurnstile().then((widget) => {
+        signal.throwIfAborted();
+        turnstile = widget;
+        widgetId = widget.render($('#chat-turnstile-widget'), {
+          sitekey: siteKey, action: 'chat_credential', size: 'flexible', retry: 'never',
+          'refresh-expired': 'manual', 'refresh-timeout': 'manual', 'response-field': false,
+          callback: resolve,
+          'error-callback': () => { reject(new Error('人机验证失败，请重试。')); return true; },
+          'expired-callback': () => reject(new Error('人机验证已过期，请重试。')),
+          'timeout-callback': timedOut,
+        });
+        $('#chat-turnstile-status').textContent = '';
+      }).catch(reject);
+    });
+  } finally {
+    clearTimeout(timeout);
+    if (cancel) signal.removeEventListener('abort', cancel);
+    if (widgetId !== undefined) turnstile?.remove(widgetId);
+  }
+}
+
+async function chatCredentialForRequest(epoch: number): Promise<string | undefined> {
+  const config = await loadAuthConfig();
+  if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed');
+  if (!config.turnstile.chat_enabled) return;
+  if (chatCredential && chatCredential.expiresAt > Date.now()) return chatCredential.token;
+  if (chatCredentialRequest) return chatCredentialRequest.promise;
+
+  const controller = new AbortController();
+  const challengeStatus = $('#chat-turnstile-status');
+  challengeStatus.textContent = '正在加载人机验证…';
+  chatTurnstile.showModal();
+  const promise = (async () => {
+    const token = await chatTurnstileToken(config.turnstile.site_key, controller.signal);
+    controller.signal.throwIfAborted();
+    challengeStatus.textContent = '正在校验…';
+    const credential = await api('/api/auth/chat-credential', { turnstile_token: token }, controller.signal);
+    controller.signal.throwIfAborted();
+    chatCredential = { token: credential.chat_credential, expiresAt: Date.now() + credential.expires_in * 1000 };
+    return chatCredential.token;
+  })().finally(() => {
+    if (chatCredentialRequest?.controller !== controller) return;
+    chatCredentialRequest = undefined;
+    chatTurnstile.close();
+  });
+  chatCredentialRequest = { controller, promise };
+  return promise;
 }
 
 function registrationChallengeStatus(message: string, retry = false) {
@@ -314,6 +395,7 @@ function setAuthMode(mode: AuthMode, message = '') {
 function signedOut(message = '') {
   currentUser = null;
   ++authEpoch;
+  clearChatCredential();
   renderTokenUsage(undefined, '正在读取…');
   for (const flight of pending.values()) flight.controller.abort();
   for (const timer of polling.values()) clearTimeout(timer);
@@ -331,6 +413,7 @@ function signedOut(message = '') {
 }
 async function startSession(user: User) {
   clearRegistrationChallenge();
+  clearChatCredential();
   currentUser = user;
   const epoch = ++authEpoch;
   const initialId = conversationIdFromUrl();
@@ -1688,11 +1771,13 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
   let quotaError = '';
   let responseError: ApiError | undefined;
   try {
+    const credential = await chatCredentialForRequest(epoch);
+    flight.controller.signal.throwIfAborted();
     const response = await fetch(`${apiBase}/api/chat`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json', 'X-Chat-Request': '1' },
-      body: JSON.stringify(requestBody),
+      body: JSON.stringify(credential ? { ...requestBody, chat_credential: credential } : requestBody),
       signal: flight.controller.signal,
     });
     if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
@@ -1700,6 +1785,7 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
       const data: unknown = await response.json().catch(() => null);
       if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
       responseError = generationError(data, response.status);
+      if (responseError.code === 'chat_credential_required' && chatCredential?.token === credential) chatCredential = undefined;
       if (responseError.code === 'unauthenticated') signedOut('登录已过期，请重新登录。');
       throw responseError;
     }

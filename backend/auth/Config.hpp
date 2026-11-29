@@ -30,6 +30,12 @@ namespace auth
   struct TurnstileConfig
   {
     bool enabled = false;
+    struct Chat
+    {
+      bool enabled = false;
+      std::chrono::seconds credential_ttl{1800};
+      int credential_max_generations = 10;
+    } chat;
     std::string site_key;
     std::string secret_key;
     std::vector<std::string> expected_hostnames;

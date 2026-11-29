@@ -35,6 +35,9 @@ inline void AuthError(const std::shared_ptr<HttpResponse> &response, const auth:
     case C::RegistrationClosed: status = "403 Forbidden"; code = "registration_closed"; break;
     case C::TurnstileFailed: status = "403 Forbidden"; code = "turnstile_failed"; break;
     case C::TurnstileUnavailable: code = "turnstile_unavailable"; response->SetHeader("Retry-After", "1"); break;
+    case C::ChatCredentialDisabled: status = "403 Forbidden"; code = "chat_credential_disabled"; break;
+    case C::ChatCredentialRequired: status = "403 Forbidden"; code = "chat_credential_required"; break;
+    case C::ChatCredentialUnavailable: code = "chat_credential_unavailable"; response->SetHeader("Retry-After", "1"); break;
     case C::RateLimited: status = "429 Too Many Requests"; code = "rate_limited"; response->SetHeader("Retry-After", "60"); break;
     case C::Timeout: status = "504 Gateway Timeout"; code = "timeout"; break;
     case C::OutcomeUnknown: code = "outcome_unknown"; break;
