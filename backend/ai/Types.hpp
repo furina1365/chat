@@ -80,18 +80,29 @@ struct TokenUsage
   std::optional<std::uint64_t> input_tokens;
   std::optional<std::uint64_t> output_tokens;
   std::optional<std::uint64_t> total_tokens;
+  bool input_complete = true;
+  bool output_complete = true;
 
   // Each event reports cumulative counts for the dimensions it supplies.
   void Merge(const TokenUsage &snapshot)
   {
-    if (snapshot.input_tokens) input_tokens = snapshot.input_tokens;
-    if (snapshot.output_tokens) output_tokens = snapshot.output_tokens;
+    if (snapshot.input_tokens)
+    {
+      input_tokens = snapshot.input_tokens;
+      input_complete = snapshot.input_complete;
+    }
+    if (snapshot.output_tokens)
+    {
+      output_tokens = snapshot.output_tokens;
+      output_complete = snapshot.output_complete;
+    }
     if (snapshot.total_tokens) total_tokens = snapshot.total_tokens;
   }
 
   std::uint64_t ConfirmedTokens() const
   { return total_tokens.value_or(input_tokens.value_or(0) + output_tokens.value_or(0)); }
-  bool Missing() const { return !total_tokens && (!input_tokens || !output_tokens); }
+  bool Missing() const
+  { return !total_tokens && (!input_tokens || !output_tokens || !input_complete || !output_complete); }
 };
 
 struct ChatResponse
