@@ -28,6 +28,8 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         question = request['messages'][0]['content']
+        if request['messages'][-1].get('prefix'):
+            question = 'continued-' + question
         self.server.calls[question] += 1
         if request['stream']:
             try:
@@ -44,6 +46,10 @@ class Model(BaseHTTPRequestHandler):
         usage = {'prompt_tokens': 12, 'completion_tokens': 6, 'total_tokens': 18,
                  'prompt_tokens_details': {'cached_tokens': 5},
                  'completion_tokens_details': {'reasoning_tokens': 4}}
+        if question == 'detail-only':
+            usage = {'prompt_tokens_details': {'cached_tokens': 5},
+                     'prompt_cache_hit_tokens': 5, 'prompt_cache_miss_tokens': 7,
+                     'completion_tokens_details': {'reasoning_tokens': 4}}
         reason = "length" if question == "capped" else "stop"
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
@@ -69,6 +75,10 @@ class Model(BaseHTTPRequestHandler):
         if question == 'with-choices':
             self.event({'choices': [], 'usage': {'prompt_tokens': 12, 'completion_tokens': 1}})
             ended['usage'] = {'completion_tokens': 6, 'total_tokens': 18,
+                              'completion_tokens_details': {'reasoning_tokens': 4}}
+        if question == 'details-after-totals':
+            self.event({'choices': [], 'usage': {'prompt_tokens': 12, 'completion_tokens': 6}})
+            ended['usage'] = {'prompt_tokens_details': {'cached_tokens': 5},
                               'completion_tokens_details': {'reasoning_tokens': 4}}
         if question in self.server.gates:
             self.server.started[question].set()
@@ -212,6 +222,14 @@ def error_usage(chat, _model):
     snapshot(chat, 17, missing=True)
 
 
+def detail_usage(chat, _model):
+    with stream(chat, question(chat, 'details-after-totals', stream=True)) as events:
+        require(list(events)[-1][0] == 'done', 'later usage details prevented completion')
+    snapshot(chat, 18)
+    chat.api('/api/chat', 200, question(chat, 'detail-only'))
+    snapshot(chat, 34, missing=True)
+
+
 def queued_limit(chat, model):
     first = question(chat, 'worker-first', stream=True)
     second = question(chat, 'worker-second', stream=True)
@@ -239,19 +257,19 @@ def queued_limit(chat, model):
 
 
 CASES = {'nonstream': nonstream, 'personal-limit': personal_limit, 'stream-usage': stream_usage,
-         'error-usage': error_usage, 'queued-limit': queued_limit}
+         'error-usage': error_usage, 'detail-usage': detail_usage, 'queued-limit': queued_limit}
 
 
-def run_backend(name, binary, ports, cases):
+def run_backend(name, binary, ports, cases, model_factory, api, options_by_case):
     failures = 0
-    for case in cases:
-        with model_server() as model:
-            models = [{'provider': 'deepseek', 'model': 'deepseek-flash', 'api': 'openai-completions',
+    for case, test in cases.items():
+        with model_factory() as model:
+            models = [{'provider': 'deepseek', 'model': 'deepseek-flash', 'api': api,
                        'base_url': f'http://{HOST}:{model.server_port}/v1', 'api_key': 'local-test'}]
             try:
-                options = {'personal_token_quota': 18, 'worker_threads': 2} if case.endswith('-limit') else None
+                options = options_by_case.get(case)
                 with SUITE['chat_server'](binary, model, *ports, models=models, server_options=options) as chat:
-                    CASES[case](chat, model)
+                    test(chat, model)
             except Exception as error:
                 print(f'FAIL {name}/{case}: {error}', flush=True)
                 failures += 1
@@ -260,24 +278,27 @@ def run_backend(name, binary, ports, cases):
     return failures
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def run_suite(description, cases, model_factory, api, options_by_case):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument('--reactor', type=Path, required=True)
     parser.add_argument('--proactor', type=Path, required=True)
-    parser.add_argument('--case', action='append', choices=CASES)
+    parser.add_argument('--case', action='append', choices=cases)
     args = parser.parse_args()
     backends = {name: getattr(args, name).resolve() for name in ('reactor', 'proactor')}
     for name, binary in backends.items():
         actual = subprocess.check_output([binary, '--network-backend'], text=True, timeout=5).strip()
         require(actual == name, f'--{name} received a {actual} binary')
-    cases = args.case or CASES
+    selected = {case: cases[case] for case in args.case or cases}
     with ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
         ports = SUITE['start_databases'](stack)
-        futures = [pool.submit(run_backend, name, binary, ports, cases) for name, binary in backends.items()]
+        futures = [pool.submit(run_backend, name, binary, ports, selected, model_factory, api, options_by_case)
+                   for name, binary in backends.items()]
         failures = sum(future.result() for future in futures)
-    print(f'{2 * len(cases) - failures} passed, {failures} failed')
+    print(f'{2 * len(selected) - failures} passed, {failures} failed')
     return int(failures > 0)
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    limit = {'personal_token_quota': 18, 'worker_threads': 2}
+    raise SystemExit(run_suite(__doc__, CASES, model_server, 'openai-completions',
+                               {'personal-limit': limit, 'queued-limit': limit}))

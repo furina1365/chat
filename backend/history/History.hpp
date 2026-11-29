@@ -61,6 +61,8 @@ namespace history
                           const std::string &request_id,
                           const std::function<bool(const Message &)> &supports_prefix,
                           const std::function<bool()> &allow_new = {});
+    Status RestoreUnstartedContinuation(const GenerationRef &generation, const Turn &turn,
+                                         std::uint64_t sequence);
     // sequence 防止乱序快照覆盖新内容，终态消息不能被旧进度重新置为生成中。
     // 对终态写入进度返回 Conflict，调用方应停止旧生成任务。
     Status SaveProgress(const GenerationRef &generation, const Progress &progress);

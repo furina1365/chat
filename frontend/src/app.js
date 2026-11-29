@@ -1711,7 +1711,8 @@
     } catch (error) {
       if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
       if (!flight.stopped) {
-        if (isQuotaRejection(errorCode(error))) quotaError = errorMessage(error);
+        const code = errorCode(error);
+        if (isQuotaRejection(code) || code === "token_usage_unavailable") quotaError = errorMessage(error);
         if (flight.assistantId) savedFlightError = error instanceof TypeError ? "\u8FDE\u63A5\u5DF2\u65AD\u5F00\uFF0C\u8BF7\u5237\u65B0\u5BF9\u8BDD\u786E\u8BA4\u56DE\u590D\u72B6\u6001\u3002" : errorMessage(error);
         else request.error = unsavedFailureMessage(error);
       }
@@ -1724,7 +1725,7 @@
         if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
         recordConversationError(id, error);
         const last = conversation.messages.at(-1);
-        if (continuing && !flight.finished && flight.assistantId && last?.id === flight.continueId) {
+        if (continuing && !quotaError && !flight.finished && flight.assistantId && last?.id === flight.continueId) {
           conversation.messages[conversation.messages.length - 1] = {
             ...last,
             role: "assistant",
@@ -1743,7 +1744,11 @@
       if (pending.get(id) === flight) pending.delete(id);
       if (quotaError) {
         if ("content" in request && !flight.assistantId) request.rejected = true;
-        if (!("content" in request) && pendingReplyActions.get(id) === request) pendingReplyActions.delete(id);
+        if (continuing) {
+          const last = conversation.messages.at(-1);
+          if (last?.id === request.answerId && last.continue_from === request.revision) pendingReplyActions.set(id, request);
+          else pendingReplyActions.delete(id);
+        } else if (!("content" in request) && pendingReplyActions.get(id) === request) pendingReplyActions.delete(id);
         failures.set(id, quotaError);
       } else if (responseError && !flight.stopped) {
         reconcileUnconfirmedReply(conversation, request, responseError, refreshed, retry);

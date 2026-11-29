@@ -10,6 +10,7 @@ namespace ai
     struct MessagesInputUsage
     {
       std::optional<std::uint64_t> uncached, cache_read, cache_creation;
+      std::optional<std::uint64_t> cache_creation_5m, cache_creation_1h;
       bool cache_read_reported = false, cache_creation_reported = false;
     } messages_input_usage;
 

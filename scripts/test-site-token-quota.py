@@ -106,6 +106,81 @@ def site_limit(first, second, model, **_):
             f'blocked or replayed generation contacted upstream: {model.calls}')
 
 
+def redis_command(port, *args):
+    command = '*' + str(len(args)) + '\r\n' + ''.join(f'${len(arg)}\r\n{arg}\r\n' for arg in args)
+    with socket.create_connection((SUITE['HOST'], port), timeout=5) as connection:
+        connection.sendall(command.encode())
+        with connection.makefile('rb') as response:
+            result = response.readline()
+            if result.startswith(b'$') and (size := int(result[1:])) >= 0:
+                return response.read(size)
+    require(not result.startswith(b'-'), f'Redis test command failed: {result}')
+    return result.strip()
+
+
+def rejected_continuation(first, second, model, *, redis_port, namespace):
+    original = question(second, 'capped')
+    reply, _ = second.api('/api/chat', 200, original)
+    history_path = '/api/conversation?id=' + original['conversation_id']
+    before, _ = second.api(history_path, 200)
+    waiting = {'conversation_id': original['conversation_id'], 'request_id': uuid.uuid4().hex,
+               'stream': True, 'continue_message_id': reply['assistant_message_id'],
+               'continue_from': original['request_id']}
+
+    with stream(second, question(second, 'worker-first', stream=True)) as first_events, \
+            stream(second, question(second, 'worker-second', stream=True)) as second_events:
+        require(model.started['worker-first'].wait(3) and model.started['worker-second'].wait(3),
+                'upstream did not receive the running calls')
+        with stream(second, waiting) as waiting_events:
+            model.gates['worker-first'].set()
+            require(list(first_events)[-1][0] == 'done', 'running generation did not settle')
+            event, error = list(waiting_events)[-1]
+            require(event == 'error' and error['code'] == 'site_token_quota_exceeded',
+                    f'queued continuation got unexpected result: {event} {error}')
+        after, _ = second.api(history_path, 200)
+        require(after == before, f'quota rejection changed the saved reply: {before} -> {after}')
+        model.gates['worker-second'].set()
+        require(list(second_events)[-1][0] == 'done', 'running generation was stopped')
+
+    require(model.calls['continued-capped'] == 0, 'rejected continuation contacted upstream')
+    scope = f'{namespace}:auth:token-quota:site'
+    redis_command(redis_port, 'DEL', f'{scope}:times', f'{scope}:records')
+    continued, _ = second.api('/api/chat', 200, {**waiting, 'stream': False})
+    require(continued['assistant_message_id'] == reply['assistant_message_id'] and
+            continued['reply'] == 'answeranswer' and model.calls['continued-capped'] == 1,
+            f'original continuation request was not reusable: {continued}')
+
+
+def settlement_retry(first, second, model, *, redis_port, namespace):
+    scope = f'{namespace}:auth:token-quota:site'
+    with stream(first, question(first, 'worker-first', stream=True)) as events:
+        require(model.started['worker-first'].wait(3), 'upstream call did not start')
+        # Fail the Redis settlement after the personal write to exercise replay idempotency.
+        redis_command(redis_port, 'SET', f'{scope}:records', 'test settlement error')
+        before_settle = time.time() * 1000
+        model.gates['worker-first'].set()
+        require(list(events)[-1][0] == 'done', 'settlement failure interrupted the reply')
+
+    blocked = question(first, 'blocked-during-retry')
+    error, _ = first.api('/api/chat', 503, blocked)
+    require(error['code'] == 'token_usage_unavailable' and model.calls['blocked-during-retry'] == 0,
+            f'known settlement failure allowed a new call: {error}')
+    time.sleep(1.2)
+    before_recovery = time.time() * 1000
+    redis_command(redis_port, 'DEL', f'{scope}:records')
+
+    def settled():
+        return redis_command(redis_port, 'HGET', f'{scope}:records', 'tokens') == b'18'
+
+    SUITE['wait_for']('pending settlement to retry on its own', 5, settled)
+    snapshot, _ = first.api('/api/token-usage', 200)
+    require(snapshot['personal']['confirmed_tokens'] == 18 and snapshot['site']['confirmed_tokens'] == 18 and
+            before_settle <= snapshot['site']['recover_at'] - 86_400_000 < before_recovery,
+            f'retry should charge once at the original settlement time: {snapshot}')
+    error, _ = second.api('/api/chat', 429, question(second, 'blocked-after-retry'))
+    site_rejection(error, snapshot['site']['recover_at'])
+
+
 def age_usage(redis_port, namespace, first, second):
     # Place HTTP-created records near expiry so the production 24-hour window runs at its usual setting.
     ids = [chat.api('/api/auth/me', 200)[0]['user']['id'] for chat in (first, second)]
@@ -123,13 +198,8 @@ for i = 1, 2 do
 end
 return now + tonumber(ARGV[2])
 '''
-    args = ['EVAL', script, '3', *(f'{scope}:personal:{user}:times' for user in ids), f'{scope}:site:times',
-            '1500', '4500']
-    command = '*' + str(len(args)) + '\r\n' + ''.join(f'${len(arg)}\r\n{arg}\r\n' for arg in args)
-    with socket.create_connection((SUITE['HOST'], redis_port), timeout=5) as connection:
-        connection.sendall(command.encode())
-        with connection.makefile('rb') as response:
-            result = response.readline()
+    result = redis_command(redis_port, 'EVAL', script, '3', *(f'{scope}:personal:{user}:times' for user in ids),
+                           f'{scope}:site:times', '1500', '4500')
     require(result.startswith(b':'), f'could not age test usage records: {result}')
     return int(result[1:])
 
@@ -169,8 +239,34 @@ def rolling_expiry(first, second, model, *, redis_port, namespace):
     require(model.calls['allowed-after-expiry'] == 1, 'a request did not resume after expiry')
 
 
+def bounded_recovery(first, _second, model, *, redis_port, namespace):
+    scope = f'{namespace}:auth:token-quota:site'
+    seed = '''
+local clock = redis.call('TIME')
+local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
+for i = 1, 2900 do
+  local score = i <= 700 and now - 86401000 or now
+  local id = 'test:' .. i
+  redis.call('ZADD', KEYS[1], score, id)
+  redis.call('HSET', KEYS[2], id, '1:0')
+end
+redis.call('HSET', KEYS[2], 'tokens', 2900)
+return 1
+'''
+    redis_command(redis_port, 'EVAL', seed, '2', f'{scope}:times', f'{scope}:records')
+    data, _ = first.api('/api/token-usage', 200)
+    require(data['site']['confirmed_tokens'] == 2200 and data['site']['recover_at'] is None,
+            f'expiry batches or bounded estimate returned unexpected usage: {data}')
+    error, _ = first.api('/api/chat', 429, question(first, 'blocked-without-estimate'))
+    require(error['code'] == 'site_token_quota_exceeded' and 'recover_at' not in error and not model.calls,
+            f'estimate work affected admission: {error}')
+
+
 CASES = {'shared-usage': (shared_usage, None),
          'site-limit': (site_limit, {'site_token_quota': 18, 'worker_threads': 2}),
+         'rejected-continuation': (rejected_continuation, {'site_token_quota': 36, 'worker_threads': 2}),
+         'settlement-retry': (settlement_retry, {'site_token_quota': 18}),
+         'bounded-recovery': (bounded_recovery, {'site_token_quota': 18}),
          'rolling-expiry': (rolling_expiry, {'site_token_quota': 18})}
 
 

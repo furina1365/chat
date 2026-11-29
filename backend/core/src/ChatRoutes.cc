@@ -250,14 +250,21 @@ std::optional<QuotaRejection> CheckQuota(const quota::Ledger &quota, std::uint64
 {
   try
   {
-    const auto usage = quota.Read(user);
-    if (usage.site.confirmed_tokens >= usage.site.limit)
-      return QuotaRejection{"429 Too Many Requests", "site_token_quota_exceeded",
-                            "全站 Token 额度已用完。", usage.site.recover_at};
-    if (usage.personal.confirmed_tokens >= usage.personal.limit)
-      return QuotaRejection{"429 Too Many Requests", "personal_token_quota_exceeded",
-                            "个人 Token 额度已用完。", usage.personal.recover_at};
-    return std::nullopt;
+    const auto usage = quota.Read(user, false);
+    const bool site_exhausted = usage.site.confirmed_tokens >= usage.site.limit;
+    if (!site_exhausted && usage.personal.confirmed_tokens < usage.personal.limit)
+      return std::nullopt;
+
+    QuotaRejection rejection = site_exhausted
+        ? QuotaRejection{"429 Too Many Requests", "site_token_quota_exceeded", "全站 Token 额度已用完。"}
+        : QuotaRejection{"429 Too Many Requests", "personal_token_quota_exceeded", "个人 Token 额度已用完。"};
+    try
+    {
+      const auto detail = quota.Read(user);
+      rejection.recover_at = site_exhausted ? detail.site.recover_at : detail.personal.recover_at;
+    }
+    catch (const db::Error &) {} // The admission decision already succeeded.
+    return rejection;
   }
   catch (const db::Error &) { return quota_unavailable; }
 }
@@ -273,18 +280,11 @@ void ReplyQuotaError(const std::shared_ptr<HttpResponse> &response, bool stream,
 void SettleUsage(const quota::Ledger &quota, const history::GenerationRef &generation,
                  const ai::Result<ai::ChatResponse> &result)
 {
-  try
-  {
-    const auto *reply = std::get_if<ai::ChatResponse>(&result);
-    const auto *error = std::get_if<ai::Error>(&result);
-    if (reply || error->upstream_called)
-      quota.Settle(generation.user_id, generation.message_id, generation.generation_id,
-                   reply ? reply->usage : error->usage);
-  }
-  catch (const db::Error &)
-  {
-    std::cerr << "Failed to settle model token usage for message " << generation.message_id << '\n';
-  }
+  const auto *reply = std::get_if<ai::ChatResponse>(&result);
+  const auto *error = std::get_if<ai::Error>(&result);
+  if (reply || error->upstream_called)
+    quota.Settle(generation.user_id, generation.message_id, generation.generation_id,
+                 reply ? reply->usage : error->usage);
 }
 
 Json Meta(history::ConversationId conversation, const history::Turn &turn)
@@ -383,6 +383,15 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
     if (const auto rejection = CheckQuota(quota, generation.user_id); rejection && !model_cancel->load())
     {
       lease->Stop();
+      if (turn.continuation)
+      {
+        auto restored = history.RestoreUnstartedContinuation(generation, turn, completion.sequence);
+        if (auto *error = std::get_if<history::Error>(&restored))
+          SendHistoryError(response, stream, *error);
+        else
+          ReplyQuotaError(response, stream, *rejection);
+        return;
+      }
       ++completion.sequence;
       completion.finish_reason = assistant.finish_reason;
       completion.error = rejection->message;

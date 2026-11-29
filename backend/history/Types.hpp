@@ -107,6 +107,7 @@ namespace history
     std::string generation_id;
     GenerationModel generation_model;
     bool reasoning_prefix_unsupported = false;
+    std::uint64_t sequence = 0;
 
     bool CanContinue() const;
   };
@@ -135,11 +136,19 @@ namespace history
     std::optional<MessageId> next_before;
   };
 
+  struct ContinuationBase
+  {
+    std::string revision;
+    std::uint64_t conversation_updated_at;
+    std::int64_t queued_at;
+  };
+
   struct Turn
   {
     Message user_message;
     Message assistant_message;
     bool created = false; // 相同 request_id 重试时为 false，不能重复启动模型调用。
+    std::optional<ContinuationBase> continuation = std::nullopt;
   };
 
   struct Progress

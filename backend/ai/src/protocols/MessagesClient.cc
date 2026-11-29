@@ -73,11 +73,20 @@ namespace ai
     update("input_tokens", input.uncached);
     input.cache_read_reported |= update("cache_read_input_tokens", input.cache_read);
     input.cache_creation_reported |= update("cache_creation_input_tokens", input.cache_creation);
+    if (const auto details = usage->find("cache_creation"); details != usage->end())
+    {
+      input.cache_creation_reported = true;
+      if (auto count = ReadTokenCount(*details, "ephemeral_5m_input_tokens")) input.cache_creation_5m = count;
+      if (auto count = ReadTokenCount(*details, "ephemeral_1h_input_tokens")) input.cache_creation_1h = count;
+    }
+    auto cache_creation = input.cache_creation;
+    if (!cache_creation && (input.cache_creation_5m || input.cache_creation_1h))
+      cache_creation = input.cache_creation_5m.value_or(0) + input.cache_creation_1h.value_or(0);
 
     TokenUsage snapshot{};
-    if (input.uncached || input.cache_read || input.cache_creation)
+    if (input.uncached || input.cache_read || cache_creation)
       snapshot.input_tokens = input.uncached.value_or(0) + input.cache_read.value_or(0) +
-                              input.cache_creation.value_or(0);
+                              cache_creation.value_or(0);
     // A no-cache response may omit both cache fields.
     snapshot.input_complete = input.uncached.has_value() &&
                               (!input.cache_read_reported || input.cache_read.has_value()) &&

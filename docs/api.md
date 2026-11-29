@@ -59,7 +59,7 @@
 | 接口 | 输入 | 成功结果 |
 | --- | --- | --- |
 | GET /api/models | 无 | models，每项包含 provider、model，支持思考强度的模型另有 reasoning_efforts |
-| GET /api/token-usage | 无 | `personal`，当前账号最近 24 小时的 Token 用量 |
+| GET /api/token-usage | 无 | `personal` 和 `site`，当前账号及全站最近 24 小时的 Token 用量 |
 | POST /api/conversations | title | 201，conversation |
 | GET /api/conversations | 可选 limit（1–100）、before_updated_at、before_id | items、next；按更新时间、ID 降序 |
 | GET /api/conversation | id | conversation、messages（当前分支按发送顺序） |
@@ -73,9 +73,9 @@
 
 `GET /api/models` 为支持思考强度的 DeepSeek Chat Completions 模型返回 `reasoning_efforts: ["high", "max"]`。对应聊天请求可传 `reasoning_effort: "high"` 或 `"max"`，缺省为 `"high"`，两档均启用思考模式。给其他模型传该字段，或使用该模型未声明的档位，返回 `400 invalid_request`。
 
-登录后可通过 `GET /api/token-usage` 读取当前账号的 `personal` 和全站汇总 `site`。两项各有 `confirmed_tokens`（上游已确认的 Token 数）、`limit`（额度上限）、`missing_usage`（窗口内有调用未报告全部用量）和 `recover_at`（当前用量降回上限以下的预计 Unix 毫秒时间，额度可用时为 `null`）。每次调用的用量在结算满 24 小时后逐笔释放。
+登录后可通过 `GET /api/token-usage` 读取当前账号的 `personal` 和全站汇总 `site`。两项各有 `confirmed_tokens`（上游已确认的 Token 数）、`limit`（额度上限）、`missing_usage`（窗口内有调用未报告全部用量）和 `recover_at`（当前用量降回上限以下的预计 Unix 毫秒时间，额度可用或暂时无法估算时为 `null`）。每次调用的用量在结算满 24 小时后逐笔释放。用量服务暂不可用时返回 `503 token_usage_unavailable`。
 
-新发送、重新生成和继续生成在入队前以及调用上游前检查两项额度。全站额度耗尽时返回 `429` 和 `site_token_quota_exceeded`，仅个人额度耗尽时返回 `429` 和 `personal_token_quota_exceeded`。若已返回 `200` 并建立 SSE，额度错误通过终止 `error` 事件返回。两种响应都提供 `error` 和 `recover_at`。已调用上游的生成可继续，历史回放不产生新用量。
+新发送、重新生成和继续生成在入队前以及调用上游前检查两项额度。全站额度耗尽时返回 `429 site_token_quota_exceeded`，仅个人额度耗尽时返回 `429 personal_token_quota_exceeded`，用量服务暂不可用时返回 `503 token_usage_unavailable`。若已返回 `200` 并建立 SSE，额度错误通过终止 `error` 事件返回。429 响应附上可估算的 `recover_at`。队列中的继续生成遇到额度错误时保留原回复版本，可以重试同一请求标识。已调用上游的生成可继续，历史回放不产生新用量。
 
 发送和重新生成需要 `provider`、`model`，可以指定 `reasoning_effort`。继续生成发送 `continue_message_id`（当前助手回复 ID）和 `continue_from`（历史返回的回复版本标识），服务端沿用原模型和思考强度。
 

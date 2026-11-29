@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """Check Messages token settlement through chat HTTP and a mock Messages upstream."""
 
-import argparse
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import runpy
-import subprocess
 import threading
 
 
@@ -74,6 +71,9 @@ class Model(BaseHTTPRequestHandler):
             usage = {'input_tokens': 0, 'output_tokens': 0}
         elif question == 'partial-body':
             usage = {'cache_read_input_tokens': 6, 'cache_creation_input_tokens': None, 'output_tokens': 0}
+        elif question == 'cache-creation-details':
+            usage = {'input_tokens': 10, 'cache_creation_input_tokens': None, 'output_tokens': 7,
+                     'cache_creation': {'ephemeral_5m_input_tokens': 3, 'ephemeral_1h_input_tokens': 4}}
         elif question == 'error-body':
             body = {'type': 'error', 'error': {'type': 'api_error', 'message': 'mock generation failure'}}
             usage = {'input_tokens': 9, 'output_tokens': 4}
@@ -137,6 +137,11 @@ def error_body(chat, _model):
             f'unexpected generation error {error}')
 
 
+def cache_creation_details(chat, _model):
+    chat.api('/api/chat', 200, question(chat, 'cache-creation-details'))
+    snapshot(chat, 24, missing=True)
+
+
 def check_stream(chat, name, terminal):
     with stream(chat, question(chat, name, stream=True)) as events:
         received = list(events)
@@ -159,45 +164,10 @@ def error_stream(chat, _model):
 
 
 CASES = {'cumulative-limit': cumulative_limit, 'nonstream': nonstream, 'error-body': error_body,
-         'no-final-output': no_final_output, 'interrupted': interrupted, 'error-stream': error_stream}
-
-
-def run_backend(name, binary, ports, cases):
-    failures = 0
-    for case in cases:
-        with model_server() as model:
-            models = [{'provider': 'deepseek', 'model': 'deepseek-flash', 'api': 'anthropic-messages',
-                       'base_url': f'http://{HOST}:{model.server_port}/v1', 'api_key': 'local-test'}]
-            options = {'personal_token_quota': 55} if case == 'cumulative-limit' else None
-            try:
-                with SUITE['chat_server'](binary, model, *ports, models=models, server_options=options) as chat:
-                    CASES[case](chat, model)
-            except Exception as error:
-                print(f'FAIL {name}/{case}: {error}', flush=True)
-                failures += 1
-            else:
-                print(f'PASS {name}/{case}', flush=True)
-    return failures
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--reactor', type=Path, required=True)
-    parser.add_argument('--proactor', type=Path, required=True)
-    parser.add_argument('--case', action='append', choices=CASES)
-    args = parser.parse_args()
-    backends = {name: getattr(args, name).resolve() for name in ('reactor', 'proactor')}
-    for name, binary in backends.items():
-        actual = subprocess.check_output([binary, '--network-backend'], text=True, timeout=5).strip()
-        require(actual == name, f'--{name} received a {actual} binary')
-    cases = args.case or CASES
-    with ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
-        ports = SUITE['start_databases'](stack)
-        futures = [pool.submit(run_backend, name, binary, ports, cases) for name, binary in backends.items()]
-        failures = sum(future.result() for future in futures)
-    print(f'{2 * len(cases) - failures} passed, {failures} failed')
-    return int(failures > 0)
+         'cache-creation-details': cache_creation_details, 'no-final-output': no_final_output,
+         'interrupted': interrupted, 'error-stream': error_stream}
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(QUOTA['run_suite'](__doc__, CASES, model_server, 'anthropic-messages',
+                                       {'cumulative-limit': {'personal_token_quota': 55}}))

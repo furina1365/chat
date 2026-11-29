@@ -1,21 +1,17 @@
 #!/usr/bin/env python3
 """Check token usage through chat HTTP and a Responses upstream."""
 
-import argparse
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import runpy
-import subprocess
 import threading
 import uuid
 
 
 QUOTA = runpy.run_path(str(Path(__file__).with_name('test-personal-token-quota.py')))
-SUITE = QUOTA['SUITE']
 HOST = QUOTA['HOST']
 require = QUOTA['require']
 question = QUOTA['question']
@@ -206,42 +202,6 @@ CASES = {'nonstream': nonstream, 'completion-gate': completion_gate,
          'details-only': details_only, 'bad-body': bad_body, 'not-reported': not_reported, 'cutoff': cutoff}
 
 
-def run_backend(name, binary, ports, cases):
-    failures = 0
-    for case in cases:
-        with model_server() as model:
-            models = [{'provider': 'deepseek', 'model': 'deepseek-flash', 'api': 'openai-responses',
-                       'base_url': f'http://{HOST}:{model.server_port}/v1', 'api_key': 'local-test'}]
-            try:
-                options = {'personal_token_quota': 18} if case == 'completion-gate' else None
-                with SUITE['chat_server'](binary, model, *ports, models=models, server_options=options) as chat:
-                    CASES[case](chat, model)
-            except Exception as error:
-                print(f'FAIL {name}/{case}: {error}', flush=True)
-                failures += 1
-            else:
-                print(f'PASS {name}/{case}', flush=True)
-    return failures
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--reactor', type=Path, required=True)
-    parser.add_argument('--proactor', type=Path, required=True)
-    parser.add_argument('--case', action='append', choices=CASES)
-    args = parser.parse_args()
-    backends = {name: getattr(args, name).resolve() for name in ('reactor', 'proactor')}
-    for name, binary in backends.items():
-        actual = subprocess.check_output([binary, '--network-backend'], text=True, timeout=5).strip()
-        require(actual == name, f'--{name} received a {actual} binary')
-    cases = args.case or CASES
-    with ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
-        ports = SUITE['start_databases'](stack)
-        futures = [pool.submit(run_backend, name, binary, ports, cases) for name, binary in backends.items()]
-        failures = sum(future.result() for future in futures)
-    print(f'{2 * len(cases) - failures} passed, {failures} failed')
-    return int(failures > 0)
-
-
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(QUOTA['run_suite'](__doc__, CASES, model_server, 'openai-responses',
+                                       {'completion-gate': {'personal_token_quota': 18}}))
