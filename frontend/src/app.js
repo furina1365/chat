@@ -120,7 +120,7 @@
     return `\u9884\u8BA1 ${quotaTimeFormat.format(recoverAt)} \u6062\u590D\uFF08\u65B0\u52A0\u5761\u65F6\u95F4\uFF09`;
   }
   function isQuotaRejection(code) {
-    return code === "personal_token_quota_exceeded";
+    return code === "personal_token_quota_exceeded" || code === "site_token_quota_exceeded";
   }
   function generationError(data, status2) {
     const { code, error, recoverAt } = errorPayload(data);
@@ -128,22 +128,25 @@
     if (isQuotaRejection(code) && recoverAt !== void 0) message += quotaRecovery(recoverAt) + "\u3002";
     return new ApiError(message, code || "generation_failed", status2);
   }
-  function renderTokenUsage(usage, placeholder) {
-    $("#personal-token-usage").textContent = usage ? `${numberFormat.format(usage.confirmed_tokens)} / ${numberFormat.format(usage.limit)}` : placeholder;
-    const details = $("#personal-token-usage-details");
-    const messages = [];
-    if (usage?.missing_usage) messages.push("\u90E8\u5206\u8C03\u7528\u7528\u91CF\u7F3A\u62A5");
-    if (usage?.recover_at) messages.push(quotaRecovery(usage.recover_at));
-    details.textContent = messages.join("\u3002");
-    details.hidden = messages.length === 0;
+  function renderTokenUsage(snapshot, placeholder) {
+    for (const scope of ["personal", "site"]) {
+      const usage = snapshot?.[scope];
+      $(`#${scope}-token-usage`).textContent = usage ? `${numberFormat.format(usage.confirmed_tokens)} / ${numberFormat.format(usage.limit)}` : placeholder;
+      const details = $(`#${scope}-token-usage-details`);
+      const messages = [];
+      if (usage?.missing_usage) messages.push("\u90E8\u5206\u8C03\u7528\u7528\u91CF\u7F3A\u62A5");
+      if (usage?.recover_at) messages.push(quotaRecovery(usage.recover_at));
+      details.textContent = messages.join("\u3002");
+      details.hidden = messages.length === 0;
+    }
   }
   async function refreshTokenUsage() {
     if (!currentUser) return;
     const epoch = authEpoch;
     const request = ++tokenUsageRequest;
     try {
-      const { personal } = await api("/api/token-usage");
-      if (epoch === authEpoch && request === tokenUsageRequest) renderTokenUsage(personal, "");
+      const snapshot = await api("/api/token-usage");
+      if (epoch === authEpoch && request === tokenUsageRequest) renderTokenUsage(snapshot, "");
     } catch {
       if (epoch === authEpoch && request === tokenUsageRequest) renderTokenUsage(void 0, "\u6682\u4E0D\u53EF\u7528");
     }

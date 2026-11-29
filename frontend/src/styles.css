@@ -1272,6 +1272,8 @@ textarea::placeholder {
 }
 
 .token-usage {
+  display: grid;
+  gap: 4px;
   margin: 5px 10px 8px;
   color: var(--muted);
   font-size: 12px;

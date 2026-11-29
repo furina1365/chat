@@ -102,7 +102,7 @@ function quotaRecovery(recoverAt: number) {
   return `预计 ${quotaTimeFormat.format(recoverAt)} 恢复（新加坡时间）`;
 }
 function isQuotaRejection(code: string | undefined) {
-  return code === 'personal_token_quota_exceeded';
+  return code === 'personal_token_quota_exceeded' || code === 'site_token_quota_exceeded';
 }
 function generationError(data: unknown, status?: number) {
   const { code, error, recoverAt } = errorPayload(data);
@@ -110,23 +110,26 @@ function generationError(data: unknown, status?: number) {
   if (isQuotaRejection(code) && recoverAt !== undefined) message += quotaRecovery(recoverAt) + '。';
   return new ApiError(message, code || 'generation_failed', status);
 }
-function renderTokenUsage(usage: TokenUsage | undefined, placeholder: string) {
-  $('#personal-token-usage').textContent = usage
-    ? `${numberFormat.format(usage.confirmed_tokens)} / ${numberFormat.format(usage.limit)}` : placeholder;
-  const details = $('#personal-token-usage-details');
-  const messages = [];
-  if (usage?.missing_usage) messages.push('部分调用用量缺报');
-  if (usage?.recover_at) messages.push(quotaRecovery(usage.recover_at));
-  details.textContent = messages.join('。');
-  details.hidden = messages.length === 0;
+function renderTokenUsage(snapshot: GetResponses['/api/token-usage'] | undefined, placeholder: string) {
+  for (const scope of ['personal', 'site'] as const) {
+    const usage: TokenUsage | undefined = snapshot?.[scope];
+    $(`#${scope}-token-usage`).textContent = usage
+      ? `${numberFormat.format(usage.confirmed_tokens)} / ${numberFormat.format(usage.limit)}` : placeholder;
+    const details = $(`#${scope}-token-usage-details`);
+    const messages = [];
+    if (usage?.missing_usage) messages.push('部分调用用量缺报');
+    if (usage?.recover_at) messages.push(quotaRecovery(usage.recover_at));
+    details.textContent = messages.join('。');
+    details.hidden = messages.length === 0;
+  }
 }
 async function refreshTokenUsage() {
   if (!currentUser) return;
   const epoch = authEpoch;
   const request = ++tokenUsageRequest;
   try {
-    const { personal } = await api('/api/token-usage');
-    if (epoch === authEpoch && request === tokenUsageRequest) renderTokenUsage(personal, '');
+    const snapshot = await api('/api/token-usage');
+    if (epoch === authEpoch && request === tokenUsageRequest) renderTokenUsage(snapshot, '');
   } catch {
     if (epoch === authEpoch && request === tokenUsageRequest) renderTokenUsage(undefined, '暂不可用');
   }
