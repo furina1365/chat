@@ -199,7 +199,8 @@ cmake --build build -j
 ```bash
 sha256sum -c SHA256SUMS.txt
 tar -xzf chat-deploy-vX.Y.Z.tar.gz
-cp -n config.json.example config.json && chmod 644 config.json   # 填写配置，确保 UID 10001 可读
+cp -n config.json.example config.json && chmod 644 config.json
+# 编辑 config.json，填写 MySQL、Redis 与模型配置
 docker compose pull && docker compose up -d
 ```
 

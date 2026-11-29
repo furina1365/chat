@@ -180,6 +180,7 @@ docker compose -f compose.standalone.yaml exec -T mysql \
   sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' \
   < backend/db/migrations/20261128-continue-reply.sql
 
+# 若此前在 .env 中固定了 CHAT_IMAGE_TAG，请同步更新为新版本标签
 docker compose -f compose.standalone.yaml pull server
 docker compose -f compose.standalone.yaml up -d
 ```

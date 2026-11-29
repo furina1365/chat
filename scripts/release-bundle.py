@@ -150,20 +150,31 @@ def _compare_templates(base: object, standalone: object, path: str, errors: list
         )
 
 
+def _has_prefix_with_suffix(value: object, prefix: str) -> bool:
+    """Return True if value starts with prefix followed by non-whitespace characters."""
+    return isinstance(value, str) and value.startswith(prefix) and bool(value[len(prefix):].strip())
+
+
 def _check_config_sanitization(label: str, cfg: dict, errors: list[str]) -> None:
+    server = cfg.get("server")
+    if not isinstance(server, dict):
+        errors.append(f"{label}: server must be an object")
+    elif server.get("enable_test_routes") is not False:
+        errors.append(f"{label}: server.enable_test_routes must be false")
+
     mysql = cfg.get("mysql")
     if not isinstance(mysql, dict):
         errors.append(f"{label}: mysql must be an object")
-    else:
-        pw = mysql.get("password")
-        if not isinstance(pw, str) or not pw.startswith("replace-with-your-") or len(pw) <= len("replace-with-your-"):
-            errors.append(f"{label}: mysql.password must start with 'replace-with-your-'")
+    elif not _has_prefix_with_suffix(mysql.get("password"), "replace-with-your-"):
+        errors.append(f"{label}: mysql.password must start with 'replace-with-your-' followed by a non-empty suffix")
 
     redis = cfg.get("redis")
     if not isinstance(redis, dict):
         errors.append(f"{label}: redis must be an object")
-    elif redis.get("password") != "":
-        errors.append(f"{label}: redis.password must be empty string")
+    else:
+        for empty_field in ("username", "password"):
+            if redis.get(empty_field) != "":
+                errors.append(f"{label}: redis.{empty_field} must be empty string")
 
     auth = cfg.get("auth")
     if not isinstance(auth, dict):
@@ -172,12 +183,10 @@ def _check_config_sanitization(label: str, cfg: dict, errors: list[str]) -> None
         if auth.get("admin_password_hash") != "":
             errors.append(f"{label}: auth.admin_password_hash must be empty string")
         for field in ("key_namespace", "session_namespace"):
-            val = auth.get(field)
-            if not isinstance(val, str) or not val.startswith("example:"):
-                errors.append(f"{label}: auth.{field} must start with 'example:'")
-        cookie_name = auth.get("cookie_name")
-        if not isinstance(cookie_name, str) or not cookie_name.startswith("example_"):
-            errors.append(f"{label}: auth.cookie_name must start with 'example_'")
+            if not _has_prefix_with_suffix(auth.get(field), "example:"):
+                errors.append(f"{label}: auth.{field} must start with 'example:' followed by a non-empty suffix")
+        if not _has_prefix_with_suffix(auth.get("cookie_name"), "example_"):
+            errors.append(f"{label}: auth.cookie_name must start with 'example_' followed by a non-empty suffix")
         if auth.get("secure_cookie") is not True:
             errors.append(f"{label}: auth.secure_cookie must be true")
         if auth.get("allowed_origins") != []:
@@ -187,16 +196,13 @@ def _check_config_sanitization(label: str, cfg: dict, errors: list[str]) -> None
     if not isinstance(email, dict):
         errors.append(f"{label}: email must be an object")
     else:
-        ns = email.get("key_namespace")
-        if not isinstance(ns, str) or not ns.startswith("example:"):
-            errors.append(f"{label}: email.key_namespace must start with 'example:'")
+        if not _has_prefix_with_suffix(email.get("key_namespace"), "example:"):
+            errors.append(f"{label}: email.key_namespace must start with 'example:' followed by a non-empty suffix")
         smtp = email.get("smtp")
         if not isinstance(smtp, dict):
             errors.append(f"{label}: email.smtp must be an object")
         else:
-            if smtp.get("password") != "":
-                errors.append(f"{label}: email.smtp.password must be empty string")
-            for empty_field in ("host", "username", "from_address"):
+            for empty_field in ("host", "username", "from_address", "from_name", "ca_file", "password"):
                 if smtp.get(empty_field) != "":
                     errors.append(f"{label}: email.smtp.{empty_field} must be empty string")
 
@@ -208,27 +214,30 @@ def _check_config_sanitization(label: str, cfg: dict, errors: list[str]) -> None
         if not isinstance(entry, dict):
             errors.append(f"{label}: models[{idx}] must be an object")
             continue
-        provider = entry.get("provider")
-        if not isinstance(provider, str) or not provider.startswith("example-"):
-            errors.append(f"{label}: models[{idx}].provider must start with 'example-'")
-        model_name = entry.get("model")
-        if not isinstance(model_name, str) or not model_name.startswith("example-"):
-            errors.append(f"{label}: models[{idx}].model must start with 'example-'")
+        if not _has_prefix_with_suffix(entry.get("provider"), "example-"):
+            errors.append(f"{label}: models[{idx}].provider must start with 'example-' followed by a non-empty suffix")
+        if not _has_prefix_with_suffix(entry.get("model"), "example-"):
+            errors.append(f"{label}: models[{idx}].model must start with 'example-' followed by a non-empty suffix")
         base_url = entry.get("base_url")
         if not isinstance(base_url, str):
             errors.append(f"{label}: models[{idx}].base_url must be a string")
         else:
             parsed = urllib.parse.urlparse(base_url)
             host = parsed.hostname or ""
-            if parsed.scheme not in ("http", "https") or not host.endswith(".invalid") or parsed.username or parsed.password:
-                errors.append(f"{label}: models[{idx}].base_url host must use http(s) and end with '.invalid'")
-        api_key = entry.get("api_key")
-        if (
-            not isinstance(api_key, str)
-            or not api_key.startswith("replace-with-your-")
-            or len(api_key) <= len("replace-with-your-")
-        ):
-            errors.append(f"{label}: models[{idx}].api_key must start with 'replace-with-your-'")
+            valid_invalid_host = (
+                host.endswith(".invalid")
+                and len(host) > len(".invalid")
+                and all(part for part in host.split("."))
+            )
+            if parsed.scheme not in ("http", "https") or not valid_invalid_host or parsed.username or parsed.password:
+                errors.append(
+                    f"{label}: models[{idx}].base_url must use http(s) with a host ending in '.invalid' "
+                    "and a non-empty label before '.invalid'"
+                )
+        if not _has_prefix_with_suffix(entry.get("api_key"), "replace-with-your-"):
+            errors.append(
+                f"{label}: models[{idx}].api_key must start with 'replace-with-your-' followed by a non-empty suffix"
+            )
 
 
 def _check_env_template(path: Path, errors: list[str]) -> None:
@@ -255,9 +264,8 @@ def _check_env_template(path: Path, errors: list[str]) -> None:
         if not values.get(key):
             errors.append(f"{path.name}: {key} must be defined and non-empty")
     for key in ("MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD"):
-        val = values.get(key, "")
-        if not val.startswith("replace-with-your-") or len(val) <= len("replace-with-your-"):
-            errors.append(f"{path.name}: {key} must start with 'replace-with-your-'")
+        if not _has_prefix_with_suffix(values.get(key, ""), "replace-with-your-"):
+            errors.append(f"{path.name}: {key} must start with 'replace-with-your-' followed by a non-empty suffix")
 
 
 def _check_frontend_assets(root: Path, errors: list[str]) -> None:
@@ -442,8 +450,18 @@ for f in \
     exit 1
   fi
 done
-set -- /app/frontend/vendor/fonts/KaTeX_*.woff2
-if [ ! -s "$1" ]; then
+found_katex_font=0
+for f in /app/frontend/vendor/fonts/KaTeX_*.woff2; do
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+    continue
+  fi
+  if [ ! -s "$f" ]; then
+    echo "missing or empty KaTeX font file: $f" >&2
+    exit 1
+  fi
+  found_katex_font=1
+done
+if [ "$found_katex_font" -ne 1 ]; then
   echo "missing KaTeX font files under /app/frontend/vendor/fonts" >&2
   exit 1
 fi
@@ -556,7 +574,6 @@ def run_container_smoke(root: Path, image: str) -> None:
             ".env",
         ]
 
-        up_succeeded = False
         body_failed = False
         try:
             up_res = subprocess.run(
@@ -570,7 +587,6 @@ def run_container_smoke(root: Path, image: str) -> None:
             if up_res.returncode != 0:
                 err = _redact_secrets(up_res.stderr or up_res.stdout, masked_secrets)
                 raise RuntimeError(f"docker compose up failed:\n{err.strip()}")
-            up_succeeded = True
 
             deadline = time.monotonic() + 60
             last_error = "no HTTP response"
@@ -632,7 +648,7 @@ def run_container_smoke(root: Path, image: str) -> None:
             print("PASS smoke auth GET /api/models -> 200 JSON (example-model)", flush=True)
         except Exception:
             body_failed = True
-            if up_succeeded:
+            try:
                 logs = subprocess.run(
                     [*compose_cmd, "logs", "--no-color", "server"],
                     cwd=tmp_dir,
@@ -641,6 +657,9 @@ def run_container_smoke(root: Path, image: str) -> None:
                     timeout=30,
                     check=False,
                 )
+            except (subprocess.SubprocessError, OSError):
+                logs = None
+            if logs is not None and logs.returncode == 0:
                 combined = _redact_secrets((logs.stdout or "") + (logs.stderr or ""), masked_secrets).strip()
                 if combined:
                     print(f"[smoke] server container logs:\n{combined}", file=sys.stderr, flush=True)
@@ -724,7 +743,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "smoke":
             run_container_smoke(args.root, args.image)
             return 0
-    except (ValueError, RuntimeError, FileNotFoundError) as exc:
+    except (ValueError, RuntimeError, FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

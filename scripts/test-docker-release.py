@@ -132,20 +132,66 @@ class ReleaseBundleTest(unittest.TestCase):
 
     def test_check_repo_rejects_leaked_secrets_and_models(self):
         mutations = {
+            "enable_test_routes_true": (
+                "config.json.example",
+                lambda cfg: cfg["server"].__setitem__("enable_test_routes", True),
+            ),
+            "enable_test_routes_int": (
+                "config.json.example",
+                lambda cfg: cfg["server"].__setitem__("enable_test_routes", 0),
+            ),
             "real_api_key": ("config.json.example", lambda cfg: cfg["models"][0].__setitem__("api_key", "sk-live-123")),
+            "bare_api_key": (
+                "config.json.example",
+                lambda cfg: cfg["models"][0].__setitem__("api_key", "replace-with-your-"),
+            ),
             "real_model": ("config.json.example", lambda cfg: cfg["models"][0].__setitem__("model", "deepseek-reasoner")),
+            "bare_model": ("config.json.example", lambda cfg: cfg["models"][0].__setitem__("model", "example-")),
             "real_provider": ("config.json.example", lambda cfg: cfg["models"][0].__setitem__("provider", "openai")),
+            "bare_provider": ("config.json.example", lambda cfg: cfg["models"][0].__setitem__("provider", "example-")),
             "non_invalid_base_url": (
                 "config.json.example",
                 lambda cfg: cfg["models"][0].__setitem__("base_url", "https://api.openai.com/v1"),
+            ),
+            "bare_invalid_base_url": (
+                "config.json.example",
+                lambda cfg: cfg["models"][0].__setitem__("base_url", "https://.invalid/v1"),
+            ),
+            "empty_label_invalid_base_url": (
+                "config.json.example",
+                lambda cfg: cfg["models"][0].__setitem__("base_url", "https://foo..invalid/v1"),
             ),
             "non_empty_admin_hash": (
                 "config.standalone.json.example",
                 lambda cfg: cfg["auth"].__setitem__("admin_password_hash", "scrypt$32768$8$3$abc$def"),
             ),
+            "bare_auth_key_namespace": (
+                "config.json.example",
+                lambda cfg: cfg["auth"].__setitem__("key_namespace", "example:"),
+            ),
+            "bare_auth_session_namespace": (
+                "config.json.example",
+                lambda cfg: cfg["auth"].__setitem__("session_namespace", "example:"),
+            ),
+            "bare_auth_cookie_name": (
+                "config.json.example",
+                lambda cfg: cfg["auth"].__setitem__("cookie_name", "example_"),
+            ),
+            "bare_email_key_namespace": (
+                "config.json.example",
+                lambda cfg: cfg["email"].__setitem__("key_namespace", "example:"),
+            ),
             "mysql_password": (
                 "config.json.example",
                 lambda cfg: cfg["mysql"].__setitem__("password", "actual-db-password"),
+            ),
+            "bare_mysql_password": (
+                "config.json.example",
+                lambda cfg: cfg["mysql"].__setitem__("password", "replace-with-your-"),
+            ),
+            "redis_username": (
+                "config.json.example",
+                lambda cfg: cfg["redis"].__setitem__("username", "default"),
             ),
             "redis_password": (
                 "config.json.example",
@@ -154,6 +200,14 @@ class ReleaseBundleTest(unittest.TestCase):
             "smtp_password": (
                 "config.json.example",
                 lambda cfg: cfg["email"]["smtp"].__setitem__("password", "actual-smtp-password"),
+            ),
+            "smtp_from_name": (
+                "config.json.example",
+                lambda cfg: cfg["email"]["smtp"].__setitem__("from_name", "Chat"),
+            ),
+            "smtp_ca_file": (
+                "config.json.example",
+                lambda cfg: cfg["email"]["smtp"].__setitem__("ca_file", "/etc/ssl/certs/ca.pem"),
             ),
         }
 
@@ -204,7 +258,7 @@ class ReleaseBundleTest(unittest.TestCase):
             )
             self.assertTrue(check_repo(tmp_root))
 
-    def test_build_release_bundle_allowlist_pinning_and_checksum(self):
+    def _assert_bundle_for_tag(self, tag: str):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             tmp_root = tmp_path / "repo"
@@ -221,8 +275,8 @@ class ReleaseBundleTest(unittest.TestCase):
             ):
                 (tmp_root / decoy).write_text(content, encoding="utf-8")
 
-            archive_path, checksum_path = build_release_bundle(tmp_root, "v0.1.0", out_dir)
-            self.assertEqual(archive_path, out_dir / "chat-deploy-v0.1.0.tar.gz")
+            archive_path, checksum_path = build_release_bundle(tmp_root, tag, out_dir)
+            self.assertEqual(archive_path, out_dir / f"chat-deploy-{tag}.tar.gz")
             self.assertEqual(checksum_path, out_dir / "SHA256SUMS.txt")
             self.assertTrue(archive_path.is_file())
             self.assertTrue(checksum_path.is_file())
@@ -236,20 +290,50 @@ class ReleaseBundleTest(unittest.TestCase):
 
                 for compose_name in ("compose.yaml", "compose.standalone.yaml"):
                     archived_compose = tar.extractfile(compose_name).read().decode("utf-8")
-                    self.assertIn("ghcr.io/furina1365/chat:${CHAT_IMAGE_TAG:-v0.1.0}", archived_compose)
+                    self.assertIn(f"ghcr.io/furina1365/chat:${{CHAT_IMAGE_TAG:-{tag}}}", archived_compose)
                     self.assertNotIn("${CHAT_IMAGE_TAG:-latest}", archived_compose)
 
             # Working-tree compose files must remain unmutated.
             for compose_name in ("compose.yaml", "compose.standalone.yaml"):
                 repo_compose = (tmp_root / compose_name).read_text(encoding="utf-8")
                 self.assertIn("ghcr.io/furina1365/chat:${CHAT_IMAGE_TAG:-latest}", repo_compose)
-                self.assertNotIn("${CHAT_IMAGE_TAG:-v0.1.0}", repo_compose)
+                self.assertNotIn(f"${{CHAT_IMAGE_TAG:-{tag}}}", repo_compose)
 
             digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
             self.assertEqual(
                 checksum_path.read_text(encoding="utf-8"),
-                f"{digest}  chat-deploy-v0.1.0.tar.gz\n",
+                f"{digest}  chat-deploy-{tag}.tar.gz\n",
             )
+
+    def test_build_release_bundle_allowlist_pinning_and_checksum(self):
+        self._assert_bundle_for_tag("v0.1.0")
+
+    def test_build_release_bundle_prerelease_tag(self):
+        self._assert_bundle_for_tag("v0.1.0-rc.1")
+
+    def test_cli_handles_invalid_tag_and_os_error_without_traceback(self):
+        bad_tag = subprocess.run(
+            [sys.executable, str(SCRIPT), "tags", "--tag", "invalid-tag"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(bad_tag.returncode, 1)
+        self.assertIn("ERROR:", bad_tag.stderr)
+        self.assertNotIn("Traceback", bad_tag.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            file_as_dir = Path(tmp) / "not-a-dir"
+            file_as_dir.write_text("occupied\n", encoding="utf-8")
+            os_err = subprocess.run(
+                [sys.executable, str(SCRIPT), "package", "--tag", "v0.1.0", "--output-dir", str(file_as_dir)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(os_err.returncode, 1)
+            self.assertIn("ERROR:", os_err.stderr)
+            self.assertNotIn("Traceback", os_err.stderr)
 
     def test_tags_cli_writes_github_output(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -280,6 +364,40 @@ def _extract_job_block(workflow_text: str, job_id: str) -> str:
     if not match:
         raise AssertionError(f"Missing job {job_id!r} in workflow")
     return match.group(0)
+
+
+def _extract_run_blocks_fallback(workflow_text: str) -> list[tuple[int, str]]:
+    """Extract YAML `run:` command blocks using indentation rules without requiring PyYAML."""
+    lines = workflow_text.splitlines()
+    blocks: list[tuple[int, str]] = []
+    idx = 0
+    while idx < len(lines):
+        match = re.match(r"^(\s*(?:-\s+)?)run:\s*(.*)$", lines[idx])
+        if not match:
+            idx += 1
+            continue
+        key_indent = len(match.group(1))
+        rest = match.group(2).strip()
+        start_line = idx + 1
+        if rest and rest[0] in ("|", ">"):
+            block_lines: list[str] = []
+            idx += 1
+            while idx < len(lines):
+                cur = lines[idx]
+                if not cur.strip():
+                    block_lines.append(cur)
+                    idx += 1
+                    continue
+                cur_indent = len(cur) - len(cur.lstrip(" "))
+                if cur_indent <= key_indent:
+                    break
+                block_lines.append(cur)
+                idx += 1
+            blocks.append((start_line, "\n".join(block_lines)))
+        else:
+            blocks.append((start_line, rest))
+            idx += 1
+    return blocks
 
 
 class ReleaseWorkflowContractTest(unittest.TestCase):
@@ -314,6 +432,7 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
     def test_workflow_matrix_and_oci_metadata(self):
         text = self._read_workflow()
         build_job = _extract_job_block(text, "build-and-smoke")
+        manifest_job = _extract_job_block(text, "publish-manifest")
         self.assertRegex(build_job, r"(?ms)platform:\s*linux/amd64\s+arch:\s*amd64\s+runner:\s*ubuntu-24\.04\b")
         self.assertRegex(build_job, r"(?ms)platform:\s*linux/arm64\s+arch:\s*arm64\s+runner:\s*ubuntu-24\.04-arm\b")
         self.assertIn("runs-on: ${{ matrix.runner }}", build_job)
@@ -322,6 +441,20 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
         self.assertIn("org.opencontainers.image.version=", build_job)
         self.assertIn("org.opencontainers.image.revision=", build_job)
         self.assertIn("org.opencontainers.image.created=", build_job)
+
+        for key_expr in (
+            "index:org.opencontainers.image.title=chat",
+            "index:org.opencontainers.image.description=Self-hosted full-stack AI chat server built with C++17 and TypeScript",
+            "index:org.opencontainers.image.source=https://github.com/furina1365/chat",
+            "index:org.opencontainers.image.version=${IMAGE_VERSION}",
+            "index:org.opencontainers.image.revision=${IMAGE_REVISION}",
+            "index:org.opencontainers.image.created=${IMAGE_CREATED}",
+        ):
+            self.assertIn(f'--annotation "{key_expr}"', manifest_job)
+        self.assertIn("IMAGE_VERSION: ${{ steps.tags.outputs.version }}", manifest_job)
+        self.assertIn("IMAGE_REVISION: ${{ github.sha }}", manifest_job)
+        self.assertIn("IMAGE_CREATED: ${{ steps.tags.outputs.created }}", manifest_job)
+        self.assertIn("date -u +%Y-%m-%dT%H:%M:%SZ", manifest_job)
         self.assertNotIn("org.opencontainers.image.licenses", text)
 
     def test_workflow_invokes_release_bundle_and_stays_node_free(self):
@@ -337,9 +470,10 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
         release_job = _extract_job_block(text, "create-release")
 
         self.assertIn(
-            "outputs: type=image,name=ghcr.io/furina1365/chat,push-by-digest=true,name-canonical=true,push=true",
+            "outputs: type=image,name=ghcr.io/furina1365/chat,oci-mediatypes=true,push-by-digest=true,name-canonical=true,push=true",
             build_job,
         )
+        self.assertIn("oci-mediatypes=true", build_job)
         self.assertIn("steps.push.outputs.digest", build_job)
         self.assertIn("/tmp/digests/${IMAGE_ARCH}.digest", build_job)
         self.assertIn("actions/upload-artifact@v4", build_job)
@@ -366,6 +500,22 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
 
     def test_workflow_yaml_syntax_and_no_run_expression_injection(self):
         text = self._read_workflow()
+        fallback_blocks = _extract_run_blocks_fallback(text)
+        self.assertTrue(fallback_blocks, "Expected regex fallback to find at least one run: block")
+        for lineno, block in fallback_blocks:
+            self.assertNotIn("${{", block, f"Direct GHA expression inside run block at line {lineno}")
+
+        synthetic = (
+            "    steps:\n"
+            "      - name: Bad multiline\n"
+            "        run: |\n"
+            "          echo ${{ github.event.head_commit.message }}\n"
+            "      - run: echo ${{ github.ref }}\n"
+        )
+        synthetic_blocks = _extract_run_blocks_fallback(synthetic)
+        self.assertEqual(len(synthetic_blocks), 2)
+        self.assertTrue(all("${{" in blk for _ln, blk in synthetic_blocks))
+
         if importlib.util.find_spec("yaml") is not None:
             import yaml
 
@@ -380,10 +530,14 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
             self.assertEqual(jobs["build-and-smoke"]["permissions"], {"contents": "read", "packages": "write"})
             self.assertEqual(jobs["publish-manifest"]["permissions"], {"contents": "read", "packages": "write"})
             self.assertEqual(jobs["create-release"]["permissions"], {"contents": "write"})
+            yaml_run_steps = 0
             for job in jobs.values():
                 for step in job["steps"]:
+                    if "run" in step:
+                        yaml_run_steps += 1
                     run_cmd = step.get("run", "")
                     self.assertNotIn("${{", run_cmd, f"Direct GHA expression inside run step: {step.get('name')}")
+            self.assertEqual(len(fallback_blocks), yaml_run_steps)
 
 
 if __name__ == "__main__":
