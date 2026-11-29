@@ -166,6 +166,9 @@
     if (isQuotaRejection(code) && recoverAt !== void 0) message += quotaRecovery(recoverAt) + "\u3002";
     return new ApiError(message, code || "generation_failed", status2);
   }
+  function requiresChatCredential(error) {
+    return error.status === 403 && error.code === "chat_credential_required";
+  }
   function renderTokenUsage(snapshot, placeholder) {
     for (const scope of ["personal", "site"]) {
       const usage = snapshot?.[scope];
@@ -268,7 +271,7 @@
     }));
     return authConfigRequest;
   }
-  async function chatTurnstileToken(siteKey, signal) {
+  async function chatTurnstileToken(siteKey, hint, signal) {
     signal.throwIfAborted();
     let turnstile;
     let widgetId;
@@ -299,7 +302,7 @@
             "expired-callback": () => reject(new Error("\u4EBA\u673A\u9A8C\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5\u3002")),
             "timeout-callback": timedOut
           });
-          $("#chat-turnstile-status").textContent = "";
+          $("#chat-turnstile-status").textContent = hint;
         }).catch(reject);
       });
     } finally {
@@ -308,18 +311,20 @@
       if (widgetId !== void 0) turnstile?.remove(widgetId);
     }
   }
-  async function chatCredentialForRequest(epoch) {
+  async function chatCredentialForRequest(epoch, signal, renew = false) {
     const config = await loadAuthConfig();
     if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed");
+    signal.throwIfAborted();
     if (!config.turnstile.chat_enabled) return;
     if (chatCredential && chatCredential.expiresAt > Date.now()) return chatCredential.token;
     if (chatCredentialRequest) return chatCredentialRequest.promise;
     const controller = new AbortController();
     const challengeStatus = $("#chat-turnstile-status");
+    const hint = renew || chatCredential ? "\u8BF7\u91CD\u65B0\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002" : "";
     challengeStatus.textContent = "\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026";
     chatTurnstile.showModal();
     const promise = (async () => {
-      const token = await chatTurnstileToken(config.turnstile.site_key, controller.signal);
+      const token = await chatTurnstileToken(config.turnstile.site_key, hint, controller.signal);
       controller.signal.throwIfAborted();
       challengeStatus.textContent = "\u6B63\u5728\u6821\u9A8C\u2026";
       const credential = await api("/api/auth/chat-credential", { turnstile_token: token }, controller.signal);
@@ -1767,6 +1772,8 @@
     const messages = conversation.messages;
     const last = messages.at(-1);
     const previousAnswer = last?.role === "assistant" ? last : void 0;
+    const previous = matchingPendingReplyAction(conversation);
+    if (authConfig?.turnstile.chat_enabled && previous && "questionId" in previous && previous.previousAssistantId === previousAnswer?.id) return requestReply(conversation, previous, true);
     const context = previousAnswer ? messages.slice(0, -1) : messages;
     if (!validateChatContext(context)) return;
     const model = selectedModel(conversation);
@@ -1797,7 +1804,7 @@
   }
   function reconcileUnconfirmedReply(conversation, request, error, refreshed, retry) {
     const { id } = conversation;
-    const queueRejected = error.status === 503 && error.code === "unavailable" && error.message === "\u6A21\u578B\u4EFB\u52A1\u961F\u5217\u5DF2\u6EE1\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
+    const queueRejected = !authConfig?.turnstile.chat_enabled && error.status === 503 && error.code === "unavailable" && error.message === "\u6A21\u578B\u4EFB\u52A1\u961F\u5217\u5DF2\u6EE1\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
     const existingRequest = retry && error.status === 409 && error.code === "conflict" && error.message === "\u8BE5\u8BF7\u6C42\u5DF2\u5904\u7406\u6216\u6B63\u5728\u751F\u6210\uFF0C\u8BF7\u5237\u65B0\u5386\u53F2\u540E\u91CD\u8BD5\u3002";
     const recorded = queueRejected || existingRequest;
     const rejected = !retry && error.status !== void 0 && error.status >= 400 && error.status < 500;
@@ -1836,6 +1843,24 @@
         failures.set(id, existingRequest ? "\u751F\u6210\u5DF2\u7ED3\u675F\uFF0C\u8BF7\u91CD\u65B0\u751F\u6210\u3002" : request.error);
       }
     }
+  }
+  async function postChatRequest(body, credential, epoch, signal) {
+    signal.throwIfAborted();
+    const response = await fetch(`${apiBase}/api/chat`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-Chat-Request": "1" },
+      body: JSON.stringify(credential ? { ...body, chat_credential: credential } : body),
+      signal
+    });
+    if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
+    if (response.ok) return response;
+    const data = await response.json().catch(() => null);
+    if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
+    const error = generationError(data, response.status);
+    if (requiresChatCredential(error) && chatCredential?.token === credential) chatCredential = void 0;
+    if (error.code === "unauthenticated") signedOut("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
+    return error;
   }
   async function requestReply(conversation, request, retry = false) {
     const id = conversation.id;
@@ -1882,23 +1907,16 @@
     let quotaError = "";
     let responseError;
     try {
-      const credential = await chatCredentialForRequest(epoch);
-      flight.controller.signal.throwIfAborted();
-      const response = await fetch(`${apiBase}/api/chat`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json", "X-Chat-Request": "1" },
-        body: JSON.stringify(credential ? { ...requestBody, chat_credential: credential } : requestBody),
-        signal: flight.controller.signal
-      });
-      if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
-      if (!response.ok) {
-        const data = await response.json().catch(() => null);
-        if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
-        responseError = generationError(data, response.status);
-        if (responseError.code === "chat_credential_required" && chatCredential?.token === credential) chatCredential = void 0;
-        if (responseError.code === "unauthenticated") signedOut("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
-        throw responseError;
+      const { signal } = flight.controller;
+      const credential = retry && authConfig?.turnstile.chat_enabled ? void 0 : await chatCredentialForRequest(epoch, signal);
+      let response = await postChatRequest(requestBody, credential, epoch, signal);
+      if (response instanceof ApiError && requiresChatCredential(response) && !flight.stopped) {
+        const renewed = await chatCredentialForRequest(epoch, signal, true);
+        if (renewed) response = await postChatRequest(requestBody, renewed, epoch, signal);
+      }
+      if (response instanceof ApiError) {
+        responseError = response;
+        throw response;
       }
       await readEvents(response, (event, data) => {
         if (epoch !== authEpoch || !conversations.includes(conversation)) return true;
@@ -2005,7 +2023,7 @@
           else pendingReplyActions.delete(id);
         } else if (!("content" in request) && pendingReplyActions.get(id) === request) pendingReplyActions.delete(id);
         failures.set(id, quotaError);
-      } else if (responseError && !flight.stopped) {
+      } else if (responseError && !flight.stopped && !requiresChatCredential(responseError)) {
         reconcileUnconfirmedReply(conversation, request, responseError, refreshed, retry);
       }
       if (!isGenerating(conversation)) void refreshTokenUsage();

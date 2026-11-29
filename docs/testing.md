@@ -418,6 +418,15 @@ python3 scripts/test-chat-credential.py \
   --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server
 ```
 
+浏览器回归复用同一组二进制，启动独立的 MySQL、Redis、模拟模型和 Siteverify。脚本通过 Playwright 为 Chromium 提供测试组件，覆盖多窗口、刷新、验证失败后的原请求重试、响应丢失后的回放、以及凭证过期后的完成和停止。
+
+```bash
+npm install --prefix /tmp/chat-browser-deps playwright-core@1.65.1
+NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-chat-credential-browser.py \
+  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
+  --chromium /usr/bin/chromium
+```
+
 ## 10. 执行记录模板
 
 | 项目 | 填写内容 |

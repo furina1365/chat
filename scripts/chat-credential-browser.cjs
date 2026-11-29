@@ -1,0 +1,245 @@
+const assert = require('node:assert/strict');
+const { chromium } = require('playwright-core');
+
+const [url, executablePath, ttl] = process.argv.slice(2);
+const SDK = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+
+function installTurnstileFixture() {
+  window.turnstile = {
+    ready: (callback) => queueMicrotask(callback),
+    render(container, options) {
+      const widget = document.createElement('div');
+      widget.id = crypto.randomUUID();
+      for (const [label, action] of [
+        ['通过测试验证', () => options.callback(crypto.randomUUID())],
+        ['模拟验证超时', options['timeout-callback']],
+        ['模拟验证服务不可用', () => options.callback('unavailable')],
+      ]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.addEventListener('click', action);
+        widget.append(button);
+      }
+      container.append(widget);
+      return widget.id;
+    },
+    remove: (id) => document.getElementById(id)?.remove(),
+  };
+}
+
+async function openPage(context, sdkBlocked = false) {
+  const page = await context.newPage();
+  const trace = { signed: 0, chat: [], stop: [], sdkBlocked };
+  await page.route(SDK, (route) => trace.sdkBlocked
+    ? route.abort('failed')
+    : route.fulfill({ contentType: 'text/javascript', body: `(${installTurnstileFixture})();` }));
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/auth/chat-credential') trace.signed += 1;
+    if (path === '/api/chat') {
+      const { chat_credential, ...body } = request.postDataJSON();
+      trace.chat.push({ body, hasCredential: typeof chat_credential === 'string' });
+    }
+    if (path === '/api/chat/stop') trace.stop.push(request.postDataJSON());
+  });
+  await page.goto(url);
+  await page.locator('#prompt:enabled').waitFor();
+  return { page, trace };
+}
+
+async function send(page, content) {
+  await page.locator('#prompt').fill(content);
+  await page.locator('#send').click();
+}
+
+async function idle(page) {
+  await page.locator('#messages[aria-busy="false"]').waitFor();
+}
+
+function challenge(page, label = '通过测试验证') {
+  return page.locator('#chat-turnstile').getByRole('button', { name: label, exact: true }).click();
+}
+
+function status(page, pattern) {
+  return page.locator('#status').getByText(pattern).waitFor();
+}
+
+function answer(page) {
+  return page.locator('#messages .assistant .message-content').last();
+}
+
+async function reply(page, expected = 'answer') {
+  await answer(page).getByText(expected, { exact: true }).waitFor();
+  await idle(page);
+}
+
+function assertSameRequest(attempts) {
+  assert.ok(attempts.length >= 2);
+  for (const { body } of attempts) assert.deepEqual(body, attempts[0].body);
+}
+
+async function windowsAndDraft(context) {
+  const a = await openPage(context, true);
+  await send(a.page, 'first window');
+  await status(a.page, /无法加载人机验证/);
+  assert.equal(await a.page.locator('#prompt').inputValue(), 'first window');
+  assert.equal(a.trace.chat.length, 0);
+  a.trace.sdkBlocked = false;
+  await a.page.locator('#retry').click();
+  await challenge(a.page);
+  await reply(a.page);
+  assert.equal(a.trace.signed, 1);
+
+  const b = await openPage(context);
+  await send(b.page, 'second window');
+  await challenge(b.page);
+  await reply(b.page);
+  await b.page.reload();
+  await send(b.page, 'after refreshing B');
+  await challenge(b.page);
+  await reply(b.page);
+  assert.equal(b.trace.signed, 2);
+
+  await send(a.page, 'A uses remaining credential');
+  await reply(a.page);
+  assert.equal(a.trace.signed, 1);
+
+  const text = 'preserve original draft';
+  await send(a.page, text);
+  await a.page.locator('#chat-turnstile-status').getByText(/重新完成人机验证/).waitFor();
+  await a.page.keyboard.press('Escape');
+  await status(a.page, /已取消人机验证/);
+  assert.equal(await a.page.locator('#prompt').inputValue(), text);
+  await a.page.locator('#retry').click();
+  await challenge(a.page, '模拟验证超时');
+  await status(a.page, /人机验证超时/);
+  assert.equal(await a.page.locator('#prompt').inputValue(), text);
+  await a.page.locator('#retry').click();
+  await challenge(a.page, '模拟验证服务不可用');
+  await status(a.page, /验证服务暂不可用/);
+  assert.equal(await a.page.locator('#prompt').inputValue(), text);
+  await a.page.locator('#retry').click();
+  await challenge(a.page);
+  await reply(a.page);
+  const attempts = a.trace.chat.filter(({ body }) => body.content === text);
+  assertSameRequest(attempts);
+  assert.deepEqual(attempts.map(({ hasCredential }) => hasCredential), [true, false, false, false, true]);
+  assert.equal(await a.page.locator('#prompt').inputValue(), '');
+  assert.equal(await a.page.locator('#messages .user').getByText(text, { exact: true }).count(), 1);
+  await Promise.all([a.page.close(), b.page.close()]);
+}
+
+async function replyActions(context) {
+  const { page, trace } = await openPage(context);
+  await send(page, 'browser-capped');
+  await challenge(page);
+  await reply(page);
+  const regenerate = page.locator('.regenerate-button:visible');
+  const continuation = page.getByRole('button', { name: '继续生成', exact: true });
+  await regenerate.click();
+  await reply(page);
+  assert.equal(trace.signed, 1);
+
+  const startContinue = trace.chat.length;
+  const originalReplyId = await page.locator('#messages .assistant').last().getAttribute('data-message-id');
+  await continuation.click();
+  await challenge(page, '取消');
+  await status(page, /已取消人机验证/);
+  assert.equal(await page.locator('#messages .assistant').last().getAttribute('data-message-id'), originalReplyId);
+  await continuation.click();
+  await challenge(page);
+  await reply(page, 'answeranswer');
+  assertSameRequest(trace.chat.slice(startContinue));
+  assert.equal(await page.locator('#messages .assistant').last().getAttribute('data-message-id'), originalReplyId);
+
+  await regenerate.click();
+  await reply(page);
+  const startRegenerate = trace.chat.length;
+  await regenerate.click();
+  await challenge(page, '取消');
+  await status(page, /已取消人机验证/);
+  await regenerate.click();
+  await challenge(page);
+  await reply(page);
+  assertSameRequest(trace.chat.slice(startRegenerate));
+  assert.equal(await page.locator('#messages .user').count(), 1);
+  await page.close();
+}
+
+async function replayAfterLostResponse(context) {
+  const { page, trace } = await openPage(context);
+  await page.route('**/api/chat', async (route) => {
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    await route.abort();
+  }, { times: 1 });
+  await send(page, 'response-lost');
+  await challenge(page);
+  await status(page, /连接已断开/);
+  assert.equal(await page.locator('#prompt').inputValue(), 'response-lost');
+  await page.locator('#retry').click();
+  await reply(page);
+  assertSameRequest(trace.chat);
+  assert.deepEqual(trace.chat.map(({ hasCredential }) => hasCredential), [true, false]);
+  assert.equal(trace.signed, 1);
+  assert.equal(await page.locator('#messages .user').count(), 1);
+  assert.equal(await page.locator('#messages .assistant').count(), 1);
+  await page.close();
+}
+
+async function expiryDuringStream(context, stop) {
+  const { page, trace } = await openPage(context);
+  const started = Date.now();
+  await send(page, stop ? 'stop-after-expiry' : 'finish-after-expiry');
+  const issuance = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/auth/chat-credential');
+  await challenge(page);
+  assert.equal((await issuance).status(), 200);
+  if (stop) {
+    await answer(page).getByText('answer', { exact: true }).waitFor();
+    await new Promise((resolve) => setTimeout(resolve, Number(ttl) * 1000 + 250));
+    await page.locator('#stop').click();
+    await reply(page);
+    assert.deepEqual(trace.stop, [{
+      conversation_id: trace.chat[0].body.conversation_id, request_id: trace.chat[0].body.request_id,
+    }]);
+    await page.locator('#messages').getByText(/生成已停止/).waitFor();
+  } else {
+    await reply(page);
+    assert.ok(Date.now() - started >= Number(ttl) * 1000);
+    assert.equal(await page.locator('#messages .truncated-note').count(), 0);
+  }
+  assert.equal(trace.signed, 1);
+  await page.close();
+}
+
+async function main() {
+  const browser = await chromium.launch({ executablePath, headless: true });
+  try {
+    const context = await browser.newContext();
+    const login = await context.request.post(`${url}api/auth/login`, {
+      headers: { 'X-Chat-Request': '1' },
+      data: { identifier: process.env.CHAT_BROWSER_TEST_USERNAME, password: process.env.CHAT_BROWSER_TEST_PASSWORD },
+    });
+    assert.equal(login.status(), 200);
+    if (ttl === 'off') {
+      const { page, trace } = await openPage(context, true);
+      await send(page, 'protection disabled');
+      await reply(page);
+      assert.deepEqual(trace.chat.map(({ hasCredential }) => hasCredential), [false]);
+      assert.equal(trace.signed, 0);
+      return;
+    }
+    await windowsAndDraft(context);
+    await replyActions(context);
+    await replayAfterLostResponse(context);
+    await Promise.all([expiryDuringStream(context, false), expiryDuringStream(context, true)]);
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
