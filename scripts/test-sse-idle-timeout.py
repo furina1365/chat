@@ -304,7 +304,8 @@ def timeout_models(port):
 
 
 @contextmanager
-def chat_server(binary, model, mysql_port, redis_port, *, server_options=None, model_options=None, models=None):
+def chat_server(binary, model, mysql_port, redis_port, *, server_options=None, model_options=None, models=None,
+                namespace=None):
     with tempfile.TemporaryDirectory(prefix="chat-sse-") as directory:
         with socket.socket() as reservation:
             reservation.bind((HOST, 0))
@@ -317,7 +318,7 @@ def chat_server(binary, model, mysql_port, redis_port, *, server_options=None, m
             port=mysql_port, database="sse_test", username="sse_test", password=DB_PASSWORD, pool_size=4
         )
         config["redis"].update(port=redis_port, pool_size=4)
-        namespace = f"sse-test:{uuid.uuid4().hex}"
+        namespace = namespace or f"sse-test:{uuid.uuid4().hex}"
         config["auth"].update(secure_cookie=False, key_namespace=f"{namespace}:auth",
                               session_namespace=f"{namespace}:session")
         config["models"] = models if models is not None else [

@@ -228,7 +228,7 @@ const char *FinishName(ai::FinishReason reason)
   return "other";
 }
 using detail::Json;
-Json PersonalUsage(const quota::Usage &usage)
+Json TokenUsage(const quota::Usage &usage)
 {
   return {{"confirmed_tokens", usage.confirmed_tokens}, {"limit", usage.limit},
           {"missing_usage", usage.missing_usage},
@@ -250,10 +250,13 @@ std::optional<QuotaRejection> CheckQuota(const quota::Ledger &quota, std::uint64
 {
   try
   {
-    const auto usage = quota.Personal(user);
-    if (usage.confirmed_tokens >= usage.limit)
+    const auto usage = quota.Read(user);
+    if (usage.site.confirmed_tokens >= usage.site.limit)
+      return QuotaRejection{"429 Too Many Requests", "site_token_quota_exceeded",
+                            "全站 Token 额度已用完。", usage.site.recover_at};
+    if (usage.personal.confirmed_tokens >= usage.personal.limit)
       return QuotaRejection{"429 Too Many Requests", "personal_token_quota_exceeded",
-                            "个人 Token 额度已用完。", usage.recover_at};
+                            "个人 Token 额度已用完。", usage.personal.recover_at};
     return std::nullopt;
   }
   catch (const db::Error &) { return quota_unavailable; }
@@ -519,7 +522,8 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
   route("GET", "/api/token-usage", [&quota](const auto &context, const auto &, const auto &response) {
     try
     {
-      response->Reply("200 OK", Json{{"personal", PersonalUsage(quota.Personal(context.user_id))}}.dump());
+      const auto usage = quota.Read(context.user_id);
+      response->Reply("200 OK", Json{{"personal", TokenUsage(usage.personal)}, {"site", TokenUsage(usage.site)}}.dump());
     }
     catch (const db::Error &) { ReplyQuotaError(response, false, quota_unavailable); }
   });
