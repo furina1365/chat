@@ -9,8 +9,10 @@
 [![TypeScript](https://img.shields.io/badge/Frontend-TypeScript%20(Zero%20Framework)-3178C6?logo=typescript&logoColor=white)](frontend/package.json)
 [![MySQL & Redis](https://img.shields.io/badge/Storage-MySQL%208%20%2B%20Redis-4479A1?logo=mysql&logoColor=white)](docs/configuration.md)
 [![Docker](https://img.shields.io/badge/Deploy-Docker%20%7C%20Binary-2496ED?logo=docker&logoColor=white)](docs/deployment.md)
+[![GitHub Releases](https://img.shields.io/github/v/release/furina1365/chat?label=Release&logo=github)](https://github.com/furina1365/chat/releases)
+[![GHCR](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](https://github.com/users/furina1365/packages?repo_name=chat)
 
-[核心特性](#核心特性) · [界面预览](#界面预览) · [架构概览](#架构概览) · [快速开始](#快速开始) · [模型协议](#支持的模型协议) · [文档导航](#文档导航)
+[核心特性](#核心特性) · [界面预览](#界面预览) · [架构概览](#架构概览) · [快速开始](#快速开始) · [模型协议](#支持的模型协议) · [文档导航](#文档导航) · [Releases](https://github.com/furina1365/chat/releases)
 
 </div>
 
@@ -118,8 +120,8 @@ flowchart LR
 ├── postman/                   # 145 用例 Postman 接口回归集合
 ├── docs/                      # 配置、部署、API、认证架构与测试文档
 ├── CMakeLists.txt             # C++17 构建与 FetchContent 依赖校验
-├── Dockerfile / compose.yaml  # 容器构建与运行编排
-└── config.json.example        # 统一配置模板
+├── Dockerfile / compose*.yaml # 多架构容器镜像与默认/独立全栈/本地构建编排
+└── config*.json.example / .env.standalone.example  # 配置与独立全栈环境变量模板
 ```
 
 ### 网络引擎切换
@@ -188,14 +190,33 @@ cmake --build build -j
 - `Enter` 发送消息，`Shift+Enter` 换行；生成过程中点击停止按钮可立即中断上游调用并保留已接收内容。
 - 按 `Ctrl+C` 或发送 `SIGTERM` 可优雅关闭服务并取消在途模型请求。
 
-### 4. Docker Compose 快速启动
+### 4. Docker 快速启动
 
-若宿主机已运行 MySQL 与 Redis，也可直接通过 Docker Compose 构建运行（完整离线打包、二进制与 Nginx HTTPS 部署流程见 [生产部署指南](docs/deployment.md)）：
+直接从 [GitHub Releases](https://github.com/furina1365/chat/releases) 下载 `chat-deploy-vX.Y.Z.tar.gz` 与 `SHA256SUMS.txt` 并拉取预构建双架构镜像（`ghcr.io/furina1365/chat`，支持 `linux/amd64` 与 `linux/arm64`）。提供两种开箱即用的运行方式（升级迁移、本地源码构建 `compose.build.yaml`、离线打包与 Nginx HTTPS 见 [生产部署指南](docs/deployment.md)）：
+
+**方式 A：复用宿主机 MySQL 与 Redis（默认，`compose.yaml`）**
 
 ```bash
-cp config.json.example config.json   # 填写配置
-docker compose up -d --build
+sha256sum -c SHA256SUMS.txt
+tar -xzf chat-deploy-vX.Y.Z.tar.gz
+cp -n config.json.example config.json && chmod 644 config.json   # 填写配置，确保 UID 10001 可读
+docker compose pull && docker compose up -d
 ```
+
+**方式 B：全栈独立部署（自带 MySQL 8.4 与 Redis 8.0，`compose.standalone.yaml`）**
+
+MySQL 与 Redis 仅在内部网络运行，不向宿主机暴露 `3306` / `6379` 端口；应用默认监听 `127.0.0.1:53411`：
+
+```bash
+sha256sum -c SHA256SUMS.txt
+tar -xzf chat-deploy-vX.Y.Z.tar.gz
+cp -n .env.standalone.example .env && chmod 600 .env
+cp -n config.standalone.json.example config.json && chmod 644 config.json
+# 编辑 .env 与 config.json（使 mysql.password 与 MYSQL_PASSWORD 一致；本地 HTTP 试跑时将 auth.secure_cookie 设为 false）
+docker compose -f compose.standalone.yaml up -d
+```
+
+> 在源码仓库中需从本地源码构建镜像时，可使用 `docker compose -f compose.yaml -f compose.build.yaml up -d --build`。
 
 ---
 

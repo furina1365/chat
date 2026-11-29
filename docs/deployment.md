@@ -10,7 +10,12 @@
 ## 目录
 
 - [1. 准备数据库与管理密码](#1-准备数据库与管理密码)
-- [2. 方式一：Docker Compose 部署](#2-方式一docker-compose-部署)
+- [2. 方式一：Docker Compose（复用宿主机 MySQL/Redis，默认）](#2-方式一docker-compose复用宿主机-mysqlredis默认)
+  - [2.1 从 GitHub Releases 部署预构建镜像（推荐）](#21-从-github-releases-部署预构建镜像推荐)
+  - [2.2 常用运维与配置重载](#22-常用运维与配置重载)
+  - [2.3 升级到新版本](#23-升级到新版本)
+  - [2.4 方式一（可选）：Docker Compose 全栈独立部署（自带 MySQL 8.4 与 Redis 8.0）](#24-方式一可选docker-compose-全栈独立部署自带-mysql-84-与-redis-80)
+  - [2.5 本地源码构建与离线打包（进阶）](#25-本地源码构建与离线打包进阶)
 - [3. 方式二：Linux 二进制部署](#3-方式二linux-二进制部署)
 - [4. Nginx 反向代理与 HTTPS](#4-nginx-反向代理与-https)
 - [5. 升级与多实例部署](#5-升级与多实例部署)
@@ -58,86 +63,176 @@ python3 scripts/set-admin-password.py
 
 ---
 
-## 2. 方式一：Docker Compose 部署
+## 2. 方式一：Docker Compose（复用宿主机 MySQL/Redis，默认）
 
-[`Dockerfile`](../Dockerfile) 基于 Ubuntu 24.04 多阶段构建，内置前端静态资源与 Reactor（`epoll`）后端二进制，以非 root 用户（UID `10001`）运行。[`compose.yaml`](../compose.yaml) 默认使用 Linux `host` 网络模式，直接访问宿主机 `127.0.0.1:3306`（MySQL）和 `127.0.0.1:6379`（Redis）。
+[`Dockerfile`](../Dockerfile) 基于 Ubuntu 24.04 多阶段构建，内置前端静态资源与 Reactor（`epoll`）后端二进制，以非 root 用户（UID `10001`）运行。多架构预构建镜像（`linux/amd64` 与 `linux/arm64`）发布在 GHCR（`ghcr.io/furina1365/chat`），配套部署包（`chat-deploy-vX.Y.Z.tar.gz` 与 `SHA256SUMS.txt`）发布在 [GitHub Releases](https://github.com/furina1365/chat/releases)。
 
-应用在宿主机网络上默认监听 `127.0.0.1:53411`，同机 Nginx 可直接连接该地址。
+[`compose.yaml`](../compose.yaml) 默认使用 Linux `host` 网络模式，直接访问宿主机 `127.0.0.1:3306`（MySQL）和 `127.0.0.1:6379`（Redis）。应用在宿主机网络上默认监听 `127.0.0.1:53411`，同机 Nginx 可直接连接该地址。
 
-### 2.1 在有源码的机器上直接构建启动
+### 2.1 从 GitHub Releases 部署预构建镜像（推荐）
+
+开始前请先完成 [第 1 节](#1-准备数据库与管理密码) 的宿主机 MySQL 初始化（创建 `example_db`、`example_user` 并导入 `backend/db/schema.sql`），并确保宿主机 Redis 已在 `127.0.0.1:6379` 运行。
+
+**1) 下载并校验发布包：**
+
+前往 [GitHub Releases](https://github.com/furina1365/chat/releases) 下载目标版本的 `chat-deploy-vX.Y.Z.tar.gz` 与 `SHA256SUMS.txt`（将 `vX.Y.Z` 替换为实际版本标签）：
+
+```bash
+mkdir -p ~/chat && cd ~/chat
+sha256sum -c SHA256SUMS.txt
+tar -xzf chat-deploy-vX.Y.Z.tar.gz
+```
+
+**2) 准备配置文件：**
 
 ```bash
 cp -n config.json.example config.json
-# 编辑 config.json，填写 MySQL、Redis 与模型 API Key
-docker compose up -d --build
-```
-
-### 2.2 本机打包镜像并离线部署到目标服务器
-
-适合目标服务器不安装编译器、CMake 或 Node.js 的场景（要求本机与目标机 CPU 架构一致，目标机已安装 Docker Engine 与 Compose 插件）：
-
-**本机构建并打包：**
-
-```bash
-mkdir -p deploy/docker
-docker compose build server
-docker save -o deploy/docker/chat-images.tar server:latest
-tar -czf deploy/docker/chat-deploy.tar.gz \
-  compose.yaml config.json.example nginx.conf.example \
-  backend/db/schema.sql backend/db/migrations scripts/set-admin-password.py README.md \
-  -C deploy/docker chat-images.tar
-rm deploy/docker/chat-images.tar
-
-ssh user@your-server 'mkdir -p ~/chat'
-scp deploy/docker/chat-deploy.tar.gz user@your-server:~/chat/
-```
-
-**目标服务器首次部署：**
-
-```bash
-cd ~/chat
-tar -xzf chat-deploy.tar.gz
-docker load -i chat-images.tar
-cp -n config.json.example config.json
+# 编辑 config.json：填写 mysql（example_db / example_user）、redis 与 models（example-model / replace-with-your-model-api-key）
 nano config.json
 ```
 
 > [!IMPORTANT]
-> 容器进程以 UID `10001` 运行，请确保宿主机上的 `config.json` 允许该用户读取（例如 `chmod 644 config.json` 或将属组设为 `10001` 并设为 `640`）。
+> 容器进程以 UID `10001` 运行，请确保宿主机上的 `config.json` 允许该用户读取（例如 `chmod 644 config.json`，或将属组设为 `10001` 并设为 `640`）。`auth.secure_cookie` 默认为 `true`（适用于 HTTPS 反代）；仅在纯本机 HTTP 试跑时临时改为 `false`。
 
-启动服务：
+**3) 拉取镜像并启动：**
+
+发布包内的 `compose.yaml` 已将默认镜像标签固定为对应发布版本（`ghcr.io/furina1365/chat:${CHAT_IMAGE_TAG:-vX.Y.Z}`），也可通过环境变量 `CHAT_IMAGE_TAG` 覆盖：
 
 ```bash
-docker compose up -d --no-build --pull never
+docker compose pull
+docker compose up -d
 ```
 
-### 2.3 常用运维与更新
+### 2.2 常用运维与配置重载
 
 ```bash
 # 查看实时日志
 docker compose logs -f server
 
 # 仅修改 config.json 后重新加载
-docker compose up -d --no-build --force-recreate server
+docker compose up -d --force-recreate server
 
 # 停止并移除容器
 docker compose down
 ```
 
-将新版 `chat-deploy.tar.gz` 上传至目标机器。停止应用并解压，再按 [数据库升级步骤](#12-已有数据库升级迁移) 应用所需迁移。
+### 2.3 升级到新版本
+
+下载新版 `chat-deploy-vX.Y.Z.tar.gz` 与 `SHA256SUMS.txt` 后，先校验、停止应用并解压（不会覆盖已有 `config.json`），再按 [数据库升级步骤](#12-已有数据库升级迁移) 执行尚未应用的迁移，最后拉取新版镜像并启动：
 
 ```bash
 cd ~/chat
+sha256sum -c SHA256SUMS.txt
 docker compose stop server
-tar -xzf chat-deploy.tar.gz
+tar -xzf chat-deploy-vX.Y.Z.tar.gz
+
+# 若有新增迁移，先由管理员执行 backend/db/migrations/ 下对应 SQL 文件
+# 若此前通过环境变量或 .env 固定了 CHAT_IMAGE_TAG，请同步更新为新版本标签
+docker compose pull
+docker compose up -d
 ```
 
-迁移完成后加载镜像并启动。
+### 2.4 方式一（可选）：Docker Compose 全栈独立部署（自带 MySQL 8.4 与 Redis 8.0）
+
+如果目标机器未安装 MySQL / Redis，或希望与宿主机已有数据库完全隔离，可使用 [`compose.standalone.yaml`](../compose.standalone.yaml) 一键拉起 `mysql:8.4`、`redis:8.0-alpine` 与 `server` 三个容器。
+
+- **零宿主机端口冲突**：`mysql` 与 `redis` 仅存在于 Compose 私有桥接网络内，**不向宿主机暴露 `3306` 或 `6379` 端口**。
+- **默认本机回环映射**：仅 `server` 通过 `${CHAT_LISTEN_ADDR:-127.0.0.1}:${CHAT_PORT:-53411}:53411` 默认监听 `127.0.0.1:53411`。
+
+**1) 准备环境变量与配置文件：**
 
 ```bash
-docker load -i chat-images.tar
-docker compose up -d --no-build --pull never
+cd ~/chat
+cp -n .env.standalone.example .env
+chmod 600 .env
+# 编辑 .env，设置 MYSQL_PASSWORD 与 MYSQL_ROOT_PASSWORD（也可按需调整 CHAT_IMAGE_TAG / CHAT_LISTEN_ADDR / CHAT_PORT）
+nano .env
+
+cp -n config.standalone.json.example config.json
+chmod 644 config.json
+# 编辑 config.json：确保 mysql.password 与 .env 中的 MYSQL_PASSWORD 一致，并填写 models（example-model / replace-with-your-model-api-key）
+nano config.json
 ```
+
+> [!TIP]
+> [`config.standalone.json.example`](../config.standalone.json.example) 已预设桥接网络所需的 `server.host: "0.0.0.0"`、`mysql.host: "mysql"`、`mysql.database: "chat"`、`mysql.username: "chat"` 与 `redis.host: "redis"`。其中 `auth.secure_cookie` 默认仍为 `true`（HTTPS 生产环境推荐）；仅在本地纯 HTTP（如 `http://127.0.0.1:53411`）评估试跑时将其改为 `false`。
+
+**2) 启动全栈服务：**
+
+```bash
+docker compose -f compose.standalone.yaml up -d
+```
+
+首次启动（`mysql_data` 卷为空）时，MySQL 容器会自动导入 `./backend/db/schema.sql`，`server` 会等待 `mysql` 与 `redis` 均通过健康检查后再启动。如需配置 `/admin` 管理密码，可在当前目录运行 `python3 scripts/set-admin-password.py`，再执行 `docker compose -f compose.standalone.yaml up -d --force-recreate server`。
+
+**3) 全栈模式升级与数据库迁移：**
+
+升级前先停止 `server` 容器并备份数据库，解压新版发布包后直接在 `mysql` 容器内应用新增迁移脚本，再拉取新版镜像启动：
+
+```bash
+cd ~/chat
+sha256sum -c SHA256SUMS.txt
+docker compose -f compose.standalone.yaml stop server
+tar -xzf chat-deploy-vX.Y.Z.tar.gz
+
+# 仅执行尚未应用的新增迁移（示例，请按版本按需执行）
+docker compose -f compose.standalone.yaml exec -T mysql \
+  sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' \
+  < backend/db/migrations/20261128-continue-reply.sql
+
+docker compose -f compose.standalone.yaml pull server
+docker compose -f compose.standalone.yaml up -d
+```
+
+### 2.5 本地源码构建与离线打包（进阶）
+
+**本地源码构建（需要源码仓库与 [`compose.build.yaml`](../compose.build.yaml)）：**
+
+```bash
+cp -n config.json.example config.json
+chmod 644 config.json
+# 编辑 config.json，填写 MySQL、Redis 与模型 API Key
+docker compose -f compose.yaml -f compose.build.yaml up -d --build
+```
+
+**本机离线打包镜像并部署到无外网服务器：**
+
+要求本机与目标机 CPU 架构一致，目标机已安装 Docker Engine 与 Compose 插件：
+
+```bash
+# 1) 本机构建、导出镜像并打包配置文件
+mkdir -p deploy/docker
+docker compose -f compose.yaml -f compose.build.yaml build server
+docker save -o deploy/docker/chat-images.tar ghcr.io/furina1365/chat:latest
+tar -czf deploy/docker/chat-deploy-offline.tar.gz \
+  compose.yaml compose.standalone.yaml \
+  config.json.example config.standalone.json.example .env.standalone.example \
+  nginx.conf.example backend/db/schema.sql backend/db/migrations \
+  scripts/set-admin-password.py README.md \
+  -C deploy/docker chat-images.tar
+rm deploy/docker/chat-images.tar
+
+ssh user@your-server 'mkdir -p ~/chat'
+scp deploy/docker/chat-deploy-offline.tar.gz user@your-server:~/chat/
+```
+
+```bash
+# 2) 目标服务器首次部署（或升级时先停止容器、解压并执行迁移后再 load 与 up）
+cd ~/chat
+tar -xzf chat-deploy-offline.tar.gz
+docker load -i chat-images.tar
+cp -n config.json.example config.json
+chmod 644 config.json
+nano config.json
+docker compose up -d --pull never
+```
+
+> [!NOTE]
+> **维护者发版提示：** 推送语义化版本标签即可触发 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 自动构建双架构（`linux/amd64`、`linux/arm64`）镜像并发布 GitHub Release（含 `chat-deploy-vX.Y.Z.tar.gz` 与 `SHA256SUMS.txt`）：
+> ```bash
+> git tag vX.Y.Z && git push origin vX.Y.Z
+> ```
+> 首次发版完成后，请前往 [GHCR 包管理页](https://github.com/users/furina1365/packages?repo_name=chat) 检查并确认 `chat` 包的可见性已设为 **Public**（仅首次需要核对，后续发版会自动保持 Public）。
 
 ---
 
