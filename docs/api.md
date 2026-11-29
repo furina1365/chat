@@ -13,7 +13,8 @@
 
 | 接口 | JSON 输入 | 成功结果 |
 | --- | --- | --- |
-| POST /api/auth/register | username, password, email 可选 | 201，user、email_delivery（sent / failed / not_requested），注册不自动登录 |
+| GET /api/auth/config | 无 | registration_enabled、turnstile（enabled、site_key） |
+| POST /api/auth/register | username、password，email 可选，启用 Turnstile 时需传 turnstile_token | 201，user、email_delivery（sent / failed / not_requested），注册不自动登录 |
 | POST /api/auth/login | identifier, password | user，并设置 Cookie |
 | GET /api/auth/me | 无 | user |
 | POST /api/auth/username | username | user，保留已有登录状态 |
@@ -29,7 +30,9 @@
 | POST /api/auth/password/forgot | email | 202，统一受理说明；异步发送，不暴露是否存在 |
 | POST /api/auth/password/reset | email, code, new_password | ok，所有设备重新登录 |
 
-注册、登录、找回和重置允许匿名，其余要求登录。user 包含 id、username、email（未绑定为 null）。用户名规范化为小写，3–32 位 ASCII 字母、数字、下划线，以字母开头。邮箱去除首尾空白并转为小写，仅支持常见 ASCII 邮箱。密码不去空白，默认 8–128 个 Unicode 字符；验证码为 6 位数字。
+注册配置、注册、登录、找回和重置允许匿名，其余要求登录。user 包含 id、username、email（未绑定为 null）。用户名规范化为小写，3–32 位 ASCII 字母、数字、下划线，以字母开头。邮箱去除首尾空白并转为小写，仅支持常见 ASCII 邮箱。密码不去空白，默认 8–128 个 Unicode 字符；验证码为 6 位数字。
+
+关闭注册时返回 403 `registration_closed`。启用 Turnstile 后，缺少有效令牌、动作或域名不匹配及重复令牌返回 403 `turnstile_failed`。验证服务不可用时返回 503 `turnstile_unavailable`，带 `Retry-After: 1`。提交完成后重新获取 `register` 动作的令牌再重试。
 
 邮箱管理分两步：先调用 `/api/auth/password/verify` 验证当前密码，再发送验证码、绑定或解绑邮箱。验证记录仅用于当前账号、当前登录会话的邮箱操作，默认有效 300 秒，由 `auth.password_verification_seconds` 配置（1–3600 秒）。后续邮箱接口不再传密码；缺少验证或验证过期时返回 403 `reauthentication_required`，客户端返回密码验证页，登录会话仍然有效。更改密码后旧验证记录失效。前端离开邮箱设置时清空密码及本地验证状态，再次进入从密码验证开始。
 

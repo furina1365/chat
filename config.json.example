@@ -37,6 +37,13 @@
   "auth": {
     "admin_password_hash": "",
     "registration_enabled": true,
+    "turnstile": {
+      "enabled": false,
+      "site_key": "",
+      "secret_key": "",
+      "expected_hostnames": [],
+      "timeout_ms": 10000
+    },
     "min_password_length": 8,
     "max_password_length": 128,
     "key_namespace": "example:auth:account",

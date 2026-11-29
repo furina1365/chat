@@ -400,6 +400,15 @@ python3 scripts/test-continue-reply.py \
 
 真实 DeepSeek Flash 验证使用 Beta Chat Completions、`thinking.type: "enabled"` 和 SSE，在末尾助手消息设 `prefix: true`，正文留空，只在 `reasoning_content` 放随机短码。用户消息要求输出该短码。实测返回 HTTP 200，正文包含该短码，结束事件为 `stop` 和 `[DONE]`。[DeepSeek 前缀接口](https://api-docs.deepseek.com/guides/chat_prefix_completion/)
 
+### 9.6 注册 Turnstile 回归
+
+分别构建 Reactor 和 Proactor 回归二进制，额外传入 CMake 选项 `-DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON`。测试脚本启动隔离的 MySQL、Redis、Siteverify 和 SMTP 探针。Siteverify 替身监听 `127.0.0.1`，脚本通过 `CHAT_TEST_SITEVERIFY_PORT` 指定端口。生产构建使用默认 CMake 选项。
+
+```bash
+python3 scripts/test-register-turnstile.py \
+  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server
+```
+
 ## 10. 执行记录模板
 
 | 项目 | 填写内容 |

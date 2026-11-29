@@ -256,13 +256,15 @@ int RunChatServer(const ServerConfig &config)
   quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota", config.personal_token_quota,
                       config.site_token_quota);
   ChatWorkers business(config.business_threads, config.business_queue_size);
+  ChatWorkers turnstile(config.auth.turnstile.enabled ? 2 : 0, 8);
   ChatWorkers workers(config.worker_threads, config.model_queue_size, true);
   chat::SubmitTask business_tasks = [&business](auto task) { return business.Submit(std::move(task)); };
+  chat::SubmitTask turnstile_tasks = [&turnstile](auto task) { return turnstile.Submit(std::move(task)); };
   chat::SubmitModelTask model_tasks = [&workers](auto task, auto on_admitted, const auto &response)
   { return workers.Submit(std::move(task), on_admitted, response); };
   chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins, config.auth.session_idle_timeout};
   HttpRouter router;
-  chat::RegisterAuthRoutes(router, auth, business_tasks, http);
+  chat::RegisterAuthRoutes(router, auth, business_tasks, turnstile_tasks, http, config.auth);
   chat::RegisterAdminRoutes(router, auth, business_tasks, http);
   chat::RegisterChatRoutes(router, auth, history, models, quota, business_tasks, model_tasks, http);
   if (config.enable_test_routes)
@@ -298,6 +300,7 @@ int RunChatServer(const ServerConfig &config)
             << " models, worker threads: " << config.worker_threads << ")" << std::endl;
   int result = server.Run();
   workers.Stop();
+  turnstile.Stop();
   business.Stop();
   return result;
 }

@@ -133,6 +133,7 @@ export interface TokenUsage {
 }
 
 export interface GetResponses {
+  '/api/auth/config': AuthConfig;
   '/api/auth/me': { user: User };
   [path: `/api/auth/sessions?${string}`]: { items: DeviceSession[]; next_cursor: string };
   '/api/models': { models: Model[] };
@@ -144,13 +145,18 @@ export interface GetResponses {
 
 type Ok = { ok: boolean };
 type EmptyBody = Record<string, never>;
+export interface AuthConfig {
+  registration_enabled: boolean;
+  turnstile: { enabled: boolean; site_key: string };
+}
+
 export interface Registration {
   user: User;
   email_delivery: 'sent' | 'failed' | 'not_requested';
 }
 
 export interface PostContracts {
-  '/api/auth/register': { body: { username: string; password: string; email?: string }; response: Registration };
+  '/api/auth/register': { body: { username: string; password: string; email?: string; turnstile_token?: string }; response: Registration };
   '/api/auth/login': { body: { identifier: string; password: string }; response: { user: User } };
   '/api/auth/logout': { body: EmptyBody; response: Ok };
   '/api/auth/logout/all': { body: EmptyBody; response: Ok };

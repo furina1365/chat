@@ -21,7 +21,8 @@ namespace auth
     }
   }
   Auth::Impl::Impl(db::MySql &mysql, db::Redis &redis, const Config &config)
-      : mysql(mysql), redis(redis), config(config), mailer(config.smtp), dummy_hash(detail::PasswordHash(detail::Random()))
+      : mysql(mysql), redis(redis), config(config), turnstile(redis, this->config.turnstile, config.key_namespace),
+        mailer(config.smtp), dummy_hash(detail::PasswordHash(detail::Random()))
   {
     if (!config.min_password_length || config.max_password_length < config.min_password_length || config.max_password_length > 128)
       throw std::invalid_argument("Invalid password length configuration");
@@ -67,7 +68,8 @@ namespace auth
   Auth::Auth(db::MySql &mysql, db::Redis &redis, const Config &config)
       : impl_(std::make_unique<Impl>(mysql, redis, config)) {}
   Auth::~Auth() = default;
-  Result<Registration> Auth::Register(const std::string &input, const std::string &password, const std::optional<std::string> &input_email)
+  Result<Registration> Auth::Register(const std::string &input, const std::string &password,
+                                      const std::optional<std::string> &input_email, const std::string &turnstile_token)
   {
     return detail::Guard<Registration>([&]
                                        {
@@ -77,6 +79,7 @@ namespace auth
     std::optional<std::string> email;
     if (input_email && !input_email->empty()) email = detail::EmailAddress(*input_email);
     impl_->Limit("register", "global");
+    if (impl_->config.turnstile.enabled) detail::Take(VerifyTurnstile(turnstile_token, "register"));
     auto hash = detail::PasswordHash(password);
     auto now = db::NowMs();
     User user;
@@ -88,6 +91,13 @@ namespace auth
     auto delivery = EmailDelivery::NotRequested;
     if (email) delivery = std::holds_alternative<Error>(impl_->SendCode(user.id, *email, EmailPurpose::Bind)) ? EmailDelivery::Failed : EmailDelivery::Sent;
     return Registration{user, delivery}; });
+  }
+  Status Auth::VerifyTurnstile(const std::string &token, const std::string &action)
+  {
+    return detail::Guard<std::monostate>([&] {
+      impl_->turnstile.Verify(token, action);
+      return std::monostate{};
+    });
   }
   Result<LoginResult> Auth::Login(const std::string &input, const std::string &password, const std::string &user_agent)
   {

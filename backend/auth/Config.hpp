@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace auth
 {
@@ -26,6 +27,15 @@ namespace auth
     std::chrono::milliseconds timeout{10000};
   };
 
+  struct TurnstileConfig
+  {
+    bool enabled = false;
+    std::string site_key;
+    std::string secret_key;
+    std::vector<std::string> expected_hostnames;
+    std::chrono::milliseconds timeout{10000};
+  };
+
   struct Config
   {
     bool registration_enabled = true;
@@ -45,6 +55,7 @@ namespace auth
     std::chrono::seconds resend_interval{60};
     std::size_t max_code_attempts = 5;
     SmtpConfig smtp;
+    TurnstileConfig turnstile;
   };
 
 } // namespace auth

@@ -5,18 +5,27 @@
 
 namespace chat
 {
-void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit, const AuthHttpConfig &config)
+void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit, SubmitTask submit_turnstile,
+                        const AuthHttpConfig &config, const auth::Config &auth_config)
 {
   auto route = [&](const char *method, const char *path, Access access, AuthenticatedHandler handler) {
     router.Add(method, path, ApiHandler(auth, submit, config, access, std::move(handler)));
   };
-  route("POST", "/api/auth/register", Access::Public, [&auth](const auto &, const HttpRequest &request, const auto &response) {
-    auto body = detail::Body(request, {"username", "password", "email"});
+  const auto public_config = detail::Json{{"registration_enabled", auth_config.registration_enabled},
+      {"turnstile", {{"enabled", auth_config.turnstile.enabled}, {"site_key", auth_config.turnstile.site_key}}}}.dump();
+  route("GET", "/api/auth/config", Access::Public, [public_config](const auto &, const auto &, const auto &response) {
+    response->Reply("200 OK", public_config);
+  });
+  const auto &submit_registration = auth_config.registration_enabled && auth_config.turnstile.enabled ? submit_turnstile : submit;
+  router.Add("POST", "/api/auth/register", ApiHandler(auth, submit_registration, config, Access::Public, [&auth](const auto &, const HttpRequest &request, const auto &response) {
+    auto body = detail::Body(request, {"username", "password", "email", "turnstile_token"});
     std::optional<std::string> email;
     if (body.contains("email") && !body["email"].is_null()) email = detail::String(body, "email");
-    auto result = detail::Take(auth.Register(detail::String(body, "username"), detail::String(body, "password"), email));
+    const auto submitted_token = body.find("turnstile_token");
+    const auto token = submitted_token != body.end() && submitted_token->is_string() ? submitted_token->get<std::string>() : "";
+    auto result = detail::Take(auth.Register(detail::String(body, "username"), detail::String(body, "password"), email, token));
     response->Reply("201 Created", detail::Json{{"user", detail::User(result.user)}, {"email_delivery", result.email_delivery == auth::EmailDelivery::Sent ? "sent" : result.email_delivery == auth::EmailDelivery::Failed ? "failed" : "not_requested"}}.dump());
-  });
+  }));
   route("POST", "/api/auth/login", Access::Public, [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"identifier", "password"});
     auto result = detail::Take(auth.Login(detail::String(body, "identifier"), detail::String(body, "password"), detail::Header(request, "user-agent")));

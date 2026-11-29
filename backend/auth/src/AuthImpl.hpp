@@ -2,6 +2,7 @@
 
 #include "auth/Auth.hpp"
 #include "Mailer.hpp"
+#include "Turnstile.hpp"
 #include "db/MySql.hpp"
 
 namespace auth
@@ -11,6 +12,7 @@ namespace auth
     db::MySql &mysql;
     db::Redis &redis;
     Config config;
+    detail::Turnstile turnstile;
     detail::Mailer mailer;
     std::string dummy_hash;
     Impl(db::MySql &mysql, db::Redis &redis, const Config &config);

@@ -1262,8 +1262,9 @@ textarea::placeholder {
 .secondary-button { color: var(--accent); background: transparent; border-color: var(--line); }
 .secondary-button:hover { background: var(--icon-surface); }
 .auth-links { display: flex; justify-content: space-between; gap: 15px; margin-top: 22px; }
-#auth-status, #account-status { font-size: 13px; line-height: 1.7; margin: 0; color: #8a3c2b; white-space: pre-line; }
-#auth-status:empty, #account-status:empty { display: none; }
+#auth-status, #auth-turnstile-status, #account-status { font-size: 13px; line-height: 1.7; margin: 0; color: #8a3c2b; white-space: pre-line; }
+#auth-status:empty, #auth-turnstile-status:empty, #account-status:empty { display: none; }
+#auth-registration-closed { font-size: 13px; color: var(--muted); }
 #auth-status.success, #account-status.success { color: #4d6b4b; }
 .sidebar-account {
   margin-top: auto;

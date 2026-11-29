@@ -17,6 +17,44 @@
     return input;
   }
 
+  // src/turnstile.ts
+  var loading;
+  function loadTurnstile() {
+    loading ?? (loading = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      const failed = () => {
+        clearTimeout(timeout);
+        script.remove();
+        reject(new Error("\u65E0\u6CD5\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\uFF0C\u8BF7\u91CD\u8BD5\u3002"));
+      };
+      const timeout = window.setTimeout(failed, 1e4);
+      const ready = () => {
+        const api2 = window.turnstile;
+        if (!api2) {
+          failed();
+          return;
+        }
+        api2.ready(() => {
+          clearTimeout(timeout);
+          resolve(api2);
+        });
+      };
+      if (window.turnstile) {
+        ready();
+        return;
+      }
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.async = true;
+      script.onload = ready;
+      script.onerror = failed;
+      document.head.append(script);
+    }).catch((error) => {
+      loading = void 0;
+      throw error;
+    }));
+    return loading;
+  }
+
   // src/app.ts
   var host = window.location.hostname || "localhost";
   var apiBase = location.protocol !== "file:" && location.port !== "8000" ? location.origin : `http://${host.includes(":") ? `[${host.replace(/^\[|\]$/g, "")}]` : host}:53411`;
@@ -181,7 +219,7 @@
       signal
     });
     const data = await response.json().catch(() => ({}));
-    if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
+    if (path !== "/api/auth/config" && epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
     if (!response.ok) {
       const failure = errorPayload(data);
       if (failure.code === "unauthenticated" && currentUser) signedOut("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
@@ -193,7 +231,103 @@
     target.textContent = message;
     target.classList.toggle("success", success);
   }
+  var authConfig;
+  var authConfigRequest;
+  var registrationChallenge;
+  function updateRegistrationAvailability() {
+    const closed = authConfig?.registration_enabled === false;
+    $("#auth-switch").hidden = authMode === "login" && closed;
+    $("#auth-registration-closed").hidden = authMode !== "login" || !closed;
+  }
+  function loadAuthConfig() {
+    if (authConfig) return Promise.resolve(authConfig);
+    authConfigRequest ?? (authConfigRequest = api("/api/auth/config").then((config) => {
+      authConfig = config;
+      if (!config.registration_enabled && authMode === "register") setAuthMode("login");
+      else updateRegistrationAvailability();
+      return config;
+    }).finally(() => {
+      authConfigRequest = void 0;
+    }));
+    return authConfigRequest;
+  }
+  function registrationChallengeStatus(message, retry = false) {
+    $("#auth-turnstile-status").textContent = message;
+    $("#auth-turnstile-retry").hidden = !retry;
+  }
+  function clearRegistrationChallenge() {
+    const challenge = registrationChallenge;
+    registrationChallenge = void 0;
+    if (challenge?.widgetId !== void 0) challenge.api?.remove(challenge.widgetId);
+    $("#auth-turnstile").hidden = true;
+    registrationChallengeStatus("");
+  }
+  function resetRegistrationChallenge(message) {
+    const challenge = registrationChallenge;
+    if (!challenge?.api || challenge.widgetId === void 0) return;
+    challenge.token = "";
+    registrationChallengeStatus(message);
+    try {
+      challenge.api.reset(challenge.widgetId);
+    } catch {
+      registrationChallengeStatus("\u65E0\u6CD5\u91CD\u8BD5\u4EBA\u673A\u9A8C\u8BC1\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D\u9A8C\u8BC1\u3002", true);
+    }
+  }
+  async function mountRegistrationChallenge() {
+    clearRegistrationChallenge();
+    if (authMode !== "register") return;
+    const challenge = { token: "" };
+    registrationChallenge = challenge;
+    try {
+      const config = await loadAuthConfig();
+      if (registrationChallenge !== challenge || !config.turnstile.enabled) return;
+      $("#auth-turnstile").hidden = false;
+      registrationChallengeStatus("\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026");
+      const turnstile = await loadTurnstile();
+      if (registrationChallenge !== challenge) return;
+      challenge.api = turnstile;
+      challenge.widgetId = turnstile.render($("#auth-turnstile-widget"), {
+        sitekey: config.turnstile.site_key,
+        action: "register",
+        size: "flexible",
+        retry: "never",
+        "refresh-expired": "manual",
+        "refresh-timeout": "manual",
+        "response-field": false,
+        callback: (token) => {
+          if (registrationChallenge !== challenge) return;
+          challenge.token = token;
+          registrationChallengeStatus("");
+          const status2 = $("#auth-status");
+          if (status2.textContent === "\u8BF7\u5148\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002") feedback(status2, "");
+        },
+        "expired-callback": () => {
+          if (registrationChallenge !== challenge) return;
+          challenge.token = "";
+          if (!$("#auth-form").dataset.busy) resetRegistrationChallenge("\u9A8C\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u6B63\u5728\u91CD\u65B0\u9A8C\u8BC1\u2026");
+        },
+        "timeout-callback": () => {
+          if (registrationChallenge !== challenge) return;
+          challenge.token = "";
+          registrationChallengeStatus("\u4EBA\u673A\u9A8C\u8BC1\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
+        },
+        "error-callback": () => {
+          if (registrationChallenge === challenge) {
+            challenge.token = "";
+            registrationChallengeStatus("\u4EBA\u673A\u9A8C\u8BC1\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
+          }
+          return true;
+        }
+      });
+      if (!challenge.token && $("#auth-turnstile-retry").hidden) registrationChallengeStatus("");
+    } catch (error) {
+      if (registrationChallenge !== challenge) return;
+      $("#auth-turnstile").hidden = false;
+      registrationChallengeStatus(authConfig ? errorMessage(error) : "\u65E0\u6CD5\u8BFB\u53D6\u6CE8\u518C\u8BBE\u7F6E\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
+    }
+  }
   function setAuthMode(mode, message = "") {
+    clearRegistrationChallenge();
     authMode = mode;
     const labels = {
       username: mode === "register",
@@ -224,9 +358,11 @@
     }[mode];
     $("#auth-submit").textContent = { login: "\u767B\u5F55", register: "\u521B\u5EFA\u8D26\u53F7", forgot: "\u53D1\u9001\u627E\u56DE\u9A8C\u8BC1\u7801", reset: "\u91CD\u7F6E\u5BC6\u7801" }[mode];
     $("#auth-switch").textContent = mode === "login" ? "\u521B\u5EFA\u8D26\u53F7" : "\u8FD4\u56DE\u767B\u5F55";
+    updateRegistrationAvailability();
     $("#auth-forgot").hidden = mode !== "login";
     $("#auth-reset").hidden = mode !== "forgot";
     feedback($("#auth-status"), message);
+    if (mode === "register") void mountRegistrationChallenge();
   }
   function signedOut(message = "") {
     currentUser = null;
@@ -267,6 +403,7 @@
     render();
   }
   async function startSession(user) {
+    clearRegistrationChallenge();
     currentUser = user;
     const epoch = ++authEpoch;
     const initialId = conversationIdFromUrl();
@@ -391,6 +528,7 @@
   }
   $("#auth-form").addEventListener("submit", async (event) => {
     event.preventDefault();
+    if ($("#auth-form").dataset.busy) return;
     const mode = authMode;
     const password = $("#auth-password").value;
     if (["register", "reset"].includes(mode) && password !== $("#auth-confirm").value) {
@@ -401,6 +539,18 @@
     const username = $("#auth-username").value.trim();
     const email = $("#auth-email").value.trim();
     const code = $("#auth-code").value.trim();
+    const token = registrationChallenge?.token;
+    if (mode === "register") {
+      if (!authConfig) {
+        feedback($("#auth-status"), "\u8BF7\u5148\u8BFB\u53D6\u6CE8\u518C\u8BBE\u7F6E\u3002");
+        return;
+      }
+      if (authConfig.turnstile.enabled && !token) {
+        feedback($("#auth-status"), "\u8BF7\u5148\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002");
+        return;
+      }
+      if (registrationChallenge) registrationChallenge.token = "";
+    }
     await withForm($("#auth-form"), $("#auth-status"), async () => {
       if (mode === "forgot") {
         const data2 = await api("/api/auth/password/forgot", { email });
@@ -413,7 +563,22 @@
         return;
       }
       let registration;
-      if (mode === "register") registration = await api("/api/auth/register", { username, password, ...email ? { email } : {} });
+      if (mode === "register") {
+        try {
+          registration = await api("/api/auth/register", {
+            username,
+            password,
+            ...email ? { email } : {},
+            ...token ? { turnstile_token: token } : {}
+          });
+        } catch (error) {
+          if (errorCode(error) === "registration_closed" && authConfig) {
+            authConfig.registration_enabled = false;
+            setAuthMode("login");
+          }
+          throw error;
+        }
+      }
       const data = await api("/api/auth/login", { identifier: mode === "register" ? username : identifier, password });
       await startSession(data.user);
       if (registration && email) {
@@ -422,12 +587,14 @@
         feedback($("#account-status"), registration.email_delivery === "sent" ? "\u8D26\u53F7\u5DF2\u521B\u5EFA\uFF0C\u9A8C\u8BC1\u7801\u5DF2\u53D1\u9001\u3002\u8BF7\u5148\u9A8C\u8BC1\u5F53\u524D\u5BC6\u7801\uFF0C\u518D\u586B\u5199\u90AE\u7BB1\u9A8C\u8BC1\u7801\u3002" : "\u8D26\u53F7\u5DF2\u521B\u5EFA\u3002\u8BF7\u5148\u9A8C\u8BC1\u5F53\u524D\u5BC6\u7801\uFF0C\u518D\u53D1\u9001\u90AE\u7BB1\u9A8C\u8BC1\u7801\u3002", registration.email_delivery === "sent");
       }
     });
+    if (mode === "register" && authMode === "register" && !currentUser) resetRegistrationChallenge("\u8BF7\u91CD\u65B0\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002");
     for (const label of $("#auth-form").querySelectorAll("label")) {
       const input = label.querySelector("input");
       if (label.hidden && input) input.disabled = true;
     }
   });
   $("#auth-switch").addEventListener("click", () => setAuthMode(authMode === "login" ? "register" : "login"));
+  $("#auth-turnstile-retry").addEventListener("click", () => void mountRegistrationChallenge());
   $("#auth-forgot").addEventListener("click", () => setAuthMode("forgot"));
   $("#auth-reset").addEventListener("click", () => setAuthMode("reset"));
   function deviceName(agent) {
@@ -1161,7 +1328,7 @@
   function updateComposer() {
     const conversation = currentConversation();
     const creating = activeId === null && creatingConversation !== null;
-    const loading = conversationLoad !== null;
+    const loading2 = conversationLoad !== null;
     const detailError = activeId ? conversationErrors.get(activeId) : void 0;
     const unloaded = activeId !== null && !conversation?.loaded;
     const waiting = pending.has(activeId);
@@ -1174,22 +1341,22 @@
     const activeUnsent = matchingPendingSend(activeId);
     const uncertainSend = activeUnsent?.rejected ? void 0 : activeUnsent;
     const activeReplyAction = !activeUnsent && conversation ? matchingPendingReplyAction(conversation) : void 0;
-    prompt.disabled = !currentUser || loading || unloaded || creating || waiting || remote || selecting || Boolean(unanswered);
-    prompt.placeholder = loading || unloaded ? "\u7B49\u5F85\u5BF9\u8BDD\u52A0\u8F7D" : thinking ? "\u6B63\u5728\u601D\u8003\u2026" : creating ? "\u6B63\u5728\u521B\u5EFA\u5BF9\u8BDD\u2026" : saving ? "\u6B63\u5728\u53D1\u9001\u2026" : waiting ? "\u6B63\u5728\u7B49\u5F85\u56DE\u590D\u2026" : unanswered ? "\u91CD\u8BD5\u4E0A\u4E00\u6761\u6D88\u606F\uFF0C\u6216\u65B0\u5EFA\u5BF9\u8BDD" : "\u6709\u4EC0\u4E48\u6211\u53EF\u4EE5\u5E2E\u4F60\uFF1F";
+    prompt.disabled = !currentUser || loading2 || unloaded || creating || waiting || remote || selecting || Boolean(unanswered);
+    prompt.placeholder = loading2 || unloaded ? "\u7B49\u5F85\u5BF9\u8BDD\u52A0\u8F7D" : thinking ? "\u6B63\u5728\u601D\u8003\u2026" : creating ? "\u6B63\u5728\u521B\u5EFA\u5BF9\u8BDD\u2026" : saving ? "\u6B63\u5728\u53D1\u9001\u2026" : waiting ? "\u6B63\u5728\u7B49\u5F85\u56DE\u590D\u2026" : unanswered ? "\u91CD\u8BD5\u4E0A\u4E00\u6761\u6D88\u606F\uFF0C\u6216\u65B0\u5EFA\u5BF9\u8BDD" : "\u6709\u4EC0\u4E48\u6211\u53EF\u4EE5\u5E2E\u4F60\uFF1F";
     const chosen = selectedModel();
     sendButton.hidden = waiting;
     stopButton.hidden = !waiting;
     stopButton.disabled = Boolean(flight?.stopped || flight?.finished);
     sendButton.disabled = prompt.disabled || !prompt.value.trim() || !chosen || Boolean(uncertainSend);
-    modelSelect.disabled = loading || unloaded || creating || selecting || !models.length;
+    modelSelect.disabled = loading2 || unloaded || creating || selecting || !models.length;
     if (modelSelect.disabled) closeModelMenu();
-    messagesElement.setAttribute("aria-busy", String(waiting || remote || loading || unloaded && !detailError));
+    messagesElement.setAttribute("aria-busy", String(waiting || remote || loading2 || unloaded && !detailError));
     const canRetryCreate = activeId === null && Boolean(createError && prompt.value.trim());
     const canRetryLoad = Boolean(detailError);
     const canRetrySaved = !activeUnsent && (unanswered || failures.has(activeId) && Boolean(conversation?.messages.at(-1)));
     const canResendDraft = activeUnsent?.rejected && chosen && !remote;
     const canRetrySend = !remote && (uncertainSend || canResendDraft || activeReplyAction || canRetryCreate || canRetrySaved);
-    retryButton.hidden = loading || creating || waiting || selecting || !(canRetryLoad || canRetrySend);
+    retryButton.hidden = loading2 || creating || waiting || selecting || !(canRetryLoad || canRetrySend);
     const originalRequest = canRetrySend ? uncertainSend ?? activeReplyAction : void 0;
     const retryModel = originalRequest && "model" in originalRequest ? originalRequest.model : void 0;
     retryButton.textContent = originalRequest ? "\u91CD\u8BD5\u539F\u8BF7\u6C42" : canRetryLoad && !canResendDraft ? "\u5237\u65B0\u5BF9\u8BDD" : "\u91CD\u8BD5";
@@ -1197,7 +1364,7 @@
     const error = formError || activeUnsent?.error || activeReplyAction?.error || failures.get(activeId) || (activeId === null ? createError : detailError) || modelError || historyError;
     const notice = notices.get(activeId) || "";
     status.classList.toggle("error", Boolean(error));
-    status.textContent = error || notice || (loading || unloaded ? "\u6B63\u5728\u52A0\u8F7D\u5BF9\u8BDD\u2026" : "") || (remote && !waiting ? "\u56DE\u590D\u4ECD\u5728\u751F\u6210\uFF0C\u5386\u53F2\u4F1A\u81EA\u52A8\u66F4\u65B0\u3002" : "") || (flight?.stopped || flight?.finished ? "\u6B63\u5728\u66F4\u65B0\u5BF9\u8BDD\u2026" : "") || (creating ? "\u6B63\u5728\u521B\u5EFA\u5BF9\u8BDD\u2026" : thinking ? "\u6B63\u5728\u601D\u8003\uFF0C\u53EF\u4EE5\u968F\u65F6\u505C\u6B62\u3002" : saving ? "\u6B63\u5728\u53D1\u9001\u6D88\u606F\u2026" : waiting ? "\u6B63\u5728\u751F\u6210\uFF0C\u53EF\u4EE5\u968F\u65F6\u505C\u6B62\u3002" : "") || (unanswered && !waiting ? "\u4E0A\u4E00\u6761\u6D88\u606F\u8FD8\u672A\u6536\u5230\u56DE\u590D\uFF0C\u53EF\u4EE5\u91CD\u8BD5\u3002" : "");
+    status.textContent = error || notice || (loading2 || unloaded ? "\u6B63\u5728\u52A0\u8F7D\u5BF9\u8BDD\u2026" : "") || (remote && !waiting ? "\u56DE\u590D\u4ECD\u5728\u751F\u6210\uFF0C\u5386\u53F2\u4F1A\u81EA\u52A8\u66F4\u65B0\u3002" : "") || (flight?.stopped || flight?.finished ? "\u6B63\u5728\u66F4\u65B0\u5BF9\u8BDD\u2026" : "") || (creating ? "\u6B63\u5728\u521B\u5EFA\u5BF9\u8BDD\u2026" : thinking ? "\u6B63\u5728\u601D\u8003\uFF0C\u53EF\u4EE5\u968F\u65F6\u505C\u6B62\u3002" : saving ? "\u6B63\u5728\u53D1\u9001\u6D88\u606F\u2026" : waiting ? "\u6B63\u5728\u751F\u6210\uFF0C\u53EF\u4EE5\u968F\u65F6\u505C\u6B62\u3002" : "") || (unanswered && !waiting ? "\u4E0A\u4E00\u6761\u6D88\u606F\u8FD8\u672A\u6536\u5230\u56DE\u590D\uFF0C\u53EF\u4EE5\u91CD\u8BD5\u3002" : "");
   }
   function render() {
     const conversation = currentConversation();
@@ -1915,6 +2082,8 @@
   render();
   resizePrompt();
   setAuthMode("login");
+  void loadAuthConfig().catch(() => {
+  });
   api("/api/auth/me").then((data) => startSession(data.user)).catch((error) => {
     if (errorCode(error) !== "unauthenticated") feedback($("#auth-status"), errorMessage(error) || "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\u3002");
   });

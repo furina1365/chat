@@ -24,6 +24,8 @@ namespace auth
     NotFound,
     Conflict,
     RegistrationClosed,
+    TurnstileFailed,
+    TurnstileUnavailable,
     RateLimited,
     Unavailable,
     Timeout,
