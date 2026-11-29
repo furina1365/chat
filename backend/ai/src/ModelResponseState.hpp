@@ -7,6 +7,12 @@ namespace ai
   // 每次请求独立持有；协议解析器与公共传输层共用的结果和结束状态。
   struct ModelResponseState
   {
+    struct MessagesInputUsage
+    {
+      std::optional<std::uint64_t> uncached, cache_read, cache_creation;
+      bool cache_read_reported = false, cache_creation_reported = false;
+    } messages_input_usage;
+
     std::size_t remaining_text_bytes;
     const TextSink *sink;
     const TextSink *reasoning_sink;
