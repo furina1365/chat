@@ -33,7 +33,7 @@ postman collection run postman/collections/chat.postman_collection.json \
 
 ## 本地隔离验收
 
-本项目已有 `checks/auth_support.py` 和 `checks/integration.py` 时，可以复用其 MySQL/Redis、TLS SMTP、模型模拟服务。`checks/postman_integration.py` 会启动临时服务，运行集合，确认模型上游恰好调用四次，结束后清理临时数据库、容器和进程。使用本地脚本时，确认它为启动的临时服务设置了 `server.enable_test_routes=true`。
+本项目已有 `checks/auth_support.py` 和 `checks/integration.py` 时，可以复用其 MySQL/Redis、TLS SMTP、模型模拟服务。`checks/postman_integration.py` 会启动临时服务，运行集合，确认模型上游恰好调用四次，结束后清理临时数据库、容器和进程。在当前工作目录中被 Git 忽略的 `checks/postman_integration.py` 里，让 `stack` 调用传入 `overrides={'server': {'enable_test_routes': True}}`。
 
 ```bash
 CHAT_SERVER=build-binary/server python3 checks/postman_integration.py \

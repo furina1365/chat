@@ -2,18 +2,14 @@
 """Check listener and test route configuration on live chat servers."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 import http.client
-import json
 from pathlib import Path
 import runpy
-import socket
 import subprocess
-import tempfile
 
 
 SUITE = runpy.run_path(str(Path(__file__).with_name("test-sse-idle-timeout.py")))
-ROOT = SUITE["ROOT"]
 HOST = SUITE["HOST"]
 require = SUITE["require"]
 wait_for = SUITE["wait_for"]
@@ -29,36 +25,10 @@ def request(host, port, method, path, body=None):
         client.close()
 
 
-@contextmanager
 def server(binary, database_ports, **server_options):
-    mysql_port, redis_port = database_ports
-    with tempfile.TemporaryDirectory(prefix="chat-safe-defaults-") as directory, tempfile.TemporaryFile(mode="w+t") as log:
-        root = Path(directory)
-        with socket.socket() as reservation:
-            reservation.bind((HOST, 0))
-            port = reservation.getsockname()[1]
-        config = json.loads((ROOT / "config.json.example").read_text())
-        config["server"] = {"port": port, "io_threads": 1, **server_options}
-        config["mysql"].update(
-            port=mysql_port, database="sse_test", username="sse_test", password=SUITE["DB_PASSWORD"], pool_size=2,
-        )
-        config["redis"].update(port=redis_port, pool_size=2)
-        (root / "config.json").write_text(json.dumps(config))
-        (root / "frontend").symlink_to(ROOT / "frontend", target_is_directory=True)
-        process = subprocess.Popen([binary], cwd=root, stdout=log, stderr=subprocess.STDOUT)
-        try:
-            yield port, process, log
-        except Exception as error:
-            log.seek(0)
-            raise AssertionError(f"{error}\n{log.read()}") from error
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+    config = SUITE["server_config"](*database_ports, pool_size=2)
+    config["server"] = {"port": config["server"]["port"], "io_threads": 1, **server_options}
+    return SUITE["server_process"](binary, config, serve_frontend=True)
 
 
 def wait_for_http(host, port, process):
@@ -74,7 +44,7 @@ def wait_for_http(host, port, process):
 
 
 def check_listener(binary, database_ports):
-    for host, expected, access_host in ((None, HOST, HOST), ("0.0.0.0", "0.0.0.0", "127.0.0.2")):
+    for host, expected, access_host in ((None, "127.0.0.1", HOST), ("0.0.0.0", "0.0.0.0", "127.0.0.2")):
         options = {} if host is None else {"host": host}
         with server(binary, database_ports, **options) as (port, process, _):
             wait_for_http(access_host, port, process)
