@@ -183,7 +183,7 @@ cmake --build build -j
 ./build/server
 ```
 
-启动后访问 **[http://localhost:53411](http://localhost:53411)**（管理后台为 `/admin`）。
+应用默认监听 `127.0.0.1:53411`。启动后访问 **[http://localhost:53411](http://localhost:53411)**（管理后台为 `/admin`）。
 
 - `Enter` 发送消息，`Shift+Enter` 换行；生成过程中点击停止按钮可立即中断上游调用并保留已接收内容。
 - 按 `Ctrl+C` 或发送 `SIGTERM` 可优雅关闭服务并取消在途模型请求。
@@ -243,13 +243,17 @@ npm run build       # 类型检查 + 打包浏览器脚本与 vendor 资源
 
 ### 自动化回归测试
 
-仓库提供覆盖 HTTP 分帧、SSE 空闲超时、断连取消、生成租约续期和回复续写的 Python 回归脚本，以及包含 145 个请求的 Postman 接口回归集合。
+仓库提供覆盖监听地址、测试路由开关、HTTP 分帧、SSE 空闲超时、断连取消、生成租约续期和回复续写的 Python 回归脚本，以及包含 145 个请求的 Postman 接口回归集合。
 
 ```bash
 # HTTP 分块 / SSE 分帧单元测试
 python3 scripts/test-sse-http-framing.py -v
 
 # 双后端（Reactor + Proactor）隔离容器集成回归（需 Docker）
+python3 scripts/test-server-safe-defaults.py \
+  --reactor ./build-reactor/server \
+  --proactor ./build-proactor/server
+
 python3 scripts/test-sse-idle-timeout.py \
   --reactor ./build-reactor/server \
   --proactor ./build-proactor/server

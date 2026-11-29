@@ -1,9 +1,13 @@
 # 账号与聊天接口
 
-所有接口使用 JSON；ID 以十进制字符串表示。错误为 `{ "code": "稳定错误码", "error": "说明" }`。
+业务接口使用 JSON；ID 以十进制字符串表示。错误为 `{ "code": "稳定错误码", "error": "说明" }`。
 缺少登录为 401，参数错误为 400，来源或 CSRF 校验失败为 403，归属不符与不存在统一为 404，并发冲突为 409，限流为 429，内部故障为 500 `internal`，依赖故障为 503，超时为 504。SSE 开始后的错误以 `error` 事件结束流。`outcome_unknown` 表示写入结果需通过查询确认，不能直接重复写入。
 
-浏览器携带 `credentials: 'include'`。所有 POST 使用 `Content-Type: application/json` 和 `X-Chat-Request: 1`。浏览器通过 `Sec-Fetch-Site: same-origin` 标记的同源请求可通过来源检查，兼容反向代理改写 Host 和终止 TLS；其他请求的非空 Origin 必须匹配服务来源或 `auth.allowed_origins`。缺少 Fetch Metadata 的客户端沿用 Origin 检查，服务来源按 `auth.secure_cookie` 对应协议和 Host 组成。通过检查的非空 Origin 获得带凭据 CORS 响应。会话 Cookie 使用 HttpOnly、SameSite=Lax，Secure 由部署配置决定。静态资源允许匿名，API 响应禁止缓存。
+浏览器携带 `credentials: 'include'`。业务 POST 使用 `Content-Type: application/json` 和 `X-Chat-Request: 1`。浏览器通过 `Sec-Fetch-Site: same-origin` 标记的同源请求可通过来源检查，兼容反向代理改写 Host 和终止 TLS；其他请求的非空 Origin 必须匹配服务来源或 `auth.allowed_origins`。缺少 Fetch Metadata 的客户端沿用 Origin 检查，服务来源按 `auth.secure_cookie` 对应协议和 Host 组成。通过检查的非空 Origin 获得带凭据 CORS 响应。会话 Cookie 使用 HttpOnly、SameSite=Lax，Secure 由部署配置决定。静态资源允许匿名，业务 API 响应禁止缓存。
+
+## 测试路由
+
+隔离回归环境将 `server.enable_test_routes` 设为 `true` 后，`GET /api/hello` 返回问候，`POST /api/echo` 原样返回请求正文。两个路由均返回 `200` 和 `text/plain; charset=utf-8`，允许匿名访问。开关默认关闭，此时两个请求分别按未匹配路由返回 404 和 405。
 
 ## 账号
 

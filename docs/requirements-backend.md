@@ -335,13 +335,13 @@
 
 ### R52 静态资源和辅助接口
 
-- 保证：匿名客户端可以获取白名单内的前端静态文件及受文件名约束的 KaTeX 字体，并使用 `GET /api/hello` 获取问候、`POST /api/echo` 原样返回正文，其他 GET 路径返回 404、其他未匹配方法返回 405。
+- 保证：匿名客户端可以获取白名单内的前端静态文件及受文件名约束的 KaTeX 字体。`server.enable_test_routes` 为 `true` 时，匿名客户端可使用 `GET /api/hello` 获取问候，`POST /api/echo` 原样返回正文。未匹配的 GET 返回 404，未匹配的 POST 返回 405。
 - 依据：`backend/core/Chat.cc` 的 `StaticFile`、`RunChatServer`（辅助路由和回退处理）；`backend/http/src/HttpRouter.cc` 的 `HttpRouter::operator()`。
 - 来源：明确写在代码里的
 
 ### R53 启动配置的默认值和校验
 
-- 保证：部署者可省略支持默认值的配置项（默认监听 `0.0.0.0:53411`），但重复 JSON 键、根对象及非模型配置节中的未知字段、错误类型和越界数值会使配置加载失败。
+- 保证：应用默认监听 `127.0.0.1:53411`，`server.enable_test_routes` 默认关闭。重复 JSON 键、根对象及非模型配置节中的未知字段、错误类型和越界数值会使配置加载失败。
 - 依据：`backend/ServerConfig.hpp` 的 `ServerConfig`；`backend/ServerConfig.cc` 的 `LoadServerConfig`、`CheckFields`、`ReadNumber`、`ReadString`、`ReadBool` 及各节加载函数。
 - 来源：明确写在代码里的
 
