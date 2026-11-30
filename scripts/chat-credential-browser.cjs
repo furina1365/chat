@@ -5,8 +5,15 @@ const [url, executablePath, ttl] = process.argv.slice(2);
 const SDK = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 
 function installTurnstileFixture() {
+  const script = document.currentScript;
+  const loadedAsync = Boolean(script && (script.async || script.defer));
   window.turnstile = {
-    ready: (callback) => queueMicrotask(callback),
+    ready(callback) {
+      if (loadedAsync) {
+        throw new Error('[Cloudflare Turnstile] Remove async/defer from the Turnstile api.js script tag before using turnstile.ready().');
+      }
+      queueMicrotask(callback);
+    },
     render(container, options) {
       const widget = document.createElement('div');
       widget.id = crypto.randomUUID();

@@ -30,16 +30,14 @@
       const timeout = window.setTimeout(failed, 1e4);
       const ready = () => {
         const api2 = window.turnstile;
-        if (!api2) {
+        if (!api2 || typeof api2.render !== "function") {
           failed();
           return;
         }
-        api2.ready(() => {
-          clearTimeout(timeout);
-          resolve(api2);
-        });
+        clearTimeout(timeout);
+        resolve(api2);
       };
-      if (window.turnstile) {
+      if (window.turnstile && typeof window.turnstile.render === "function") {
         ready();
         return;
       }
