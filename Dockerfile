@@ -16,16 +16,22 @@ RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNET_BACKEND=reactor \
 
 FROM ubuntu:24.04 AS runtime
 
+LABEL org.opencontainers.image.title="chat" \
+      org.opencontainers.image.description="Self-hosted full-stack AI chat server built with C++17 and TypeScript" \
+      org.opencontainers.image.source="https://github.com/furina1365/chat"
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl libcurl4t64 libmysqlclient21 libssl3t64 libstdc++6 \
+        ca-certificates libcurl4t64 libmysqlclient21 libssl3t64 libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 server \
     && useradd --uid 10001 --gid server --no-create-home --shell /usr/sbin/nologin server
 
 WORKDIR /app
 COPY --from=build /src/build/server ./build/server
-COPY frontend/ ./frontend/
+COPY frontend/index.html frontend/admin.html frontend/favicon.svg ./frontend/
+COPY frontend/src/app.js frontend/src/styles.css frontend/src/admin.js frontend/src/admin.css ./frontend/src/
+COPY frontend/vendor/ ./frontend/vendor/
 
 USER server
 EXPOSE 53411

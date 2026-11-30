@@ -2,8 +2,7 @@ name: chat
 
 services:
   server:
-    image: server
-    build: .
+    image: ghcr.io/furina1365/chat:${CHAT_IMAGE_TAG:-latest}
     restart: unless-stopped
     network_mode: host
     volumes:

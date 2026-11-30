@@ -1,0 +1,257 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-smoke:
+    name: Build & smoke (${{ matrix.platform }})
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate release tag, templates, and frontend assets
+        id: tags
+        run: |
+          python3 scripts/release-bundle.py tags --tag "${GITHUB_REF_NAME}" --github-output "$GITHUB_OUTPUT"
+          python3 scripts/release-bundle.py check
+          printf 'created=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build single-arch image for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          load: true
+          tags: chat:smoke-${{ matrix.arch }}
+          cache-from: type=gha,scope=chat-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=chat-${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.tags.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.tags.outputs.created }}
+
+      - name: Run container hygiene and standalone smoke test
+        env:
+          SMOKE_IMAGE: chat:smoke-${{ matrix.arch }}
+        run: |
+          python3 scripts/release-bundle.py smoke --image "${SMOKE_IMAGE}"
+
+      - name: Push verified single-arch image by digest
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          outputs: type=image,name=ghcr.io/furina1365/chat,oci-mediatypes=true,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=chat-${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.tags.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.tags.outputs.created }}
+
+      - name: Save pushed image digest
+        env:
+          IMAGE_ARCH: ${{ matrix.arch }}
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          if [[ ! "${IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Invalid digest output from build-push-action: ${IMAGE_DIGEST}" >&2
+            exit 1
+          fi
+          mkdir -p /tmp/digests
+          printf '%s\n' "${IMAGE_DIGEST}" > "/tmp/digests/${IMAGE_ARCH}.digest"
+
+      - name: Upload digest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: /tmp/digests/${{ matrix.arch }}.digest
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-manifest:
+    name: Publish multi-arch manifest
+    needs: build-and-smoke
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute target image tags
+        id: tags
+        run: |
+          python3 scripts/release-bundle.py tags --tag "${GITHUB_REF_NAME}" --github-output "$GITHUB_OUTPUT"
+          printf 'created=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download architecture digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - name: Create and inspect multi-arch manifest list
+        env:
+          IMAGE_TAGS: ${{ steps.tags.outputs.image_tags }}
+          IMAGE_VERSION: ${{ steps.tags.outputs.version }}
+          IMAGE_REVISION: ${{ github.sha }}
+          IMAGE_CREATED: ${{ steps.tags.outputs.created }}
+        run: |
+          set -euo pipefail
+          amd64_digest="$(tr -d '[:space:]' < /tmp/digests/amd64.digest)"
+          arm64_digest="$(tr -d '[:space:]' < /tmp/digests/arm64.digest)"
+          if [[ ! "${amd64_digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || [[ ! "${arm64_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Invalid architecture digest(s) downloaded" >&2
+            exit 1
+          fi
+
+          if [ -z "${IMAGE_VERSION}" ] || [ -z "${IMAGE_REVISION}" ] || [ -z "${IMAGE_CREATED}" ]; then
+            echo "Missing OCI metadata environment variable(s)" >&2
+            exit 1
+          fi
+
+          tag_args=()
+          while IFS= read -r image_tag; do
+            [ -n "${image_tag}" ] || continue
+            tag_args+=(-t "${image_tag}")
+          done <<< "${IMAGE_TAGS}"
+
+          if [ "${#tag_args[@]}" -eq 0 ]; then
+            echo "No target image tags produced" >&2
+            exit 1
+          fi
+
+          docker buildx imagetools create "${tag_args[@]}" \
+            --annotation "index:org.opencontainers.image.title=chat" \
+            --annotation "index:org.opencontainers.image.description=Self-hosted full-stack AI chat server built with C++17 and TypeScript" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/furina1365/chat" \
+            --annotation "index:org.opencontainers.image.version=${IMAGE_VERSION}" \
+            --annotation "index:org.opencontainers.image.revision=${IMAGE_REVISION}" \
+            --annotation "index:org.opencontainers.image.created=${IMAGE_CREATED}" \
+            "ghcr.io/furina1365/chat@${amd64_digest}" \
+            "ghcr.io/furina1365/chat@${arm64_digest}"
+
+          first_tag="${IMAGE_TAGS%%$'\n'*}"
+          inspect_output="$(docker buildx imagetools inspect "${first_tag}")"
+          printf '%s\n' "${inspect_output}"
+          grep -q 'linux/amd64' <<< "${inspect_output}"
+          grep -q 'linux/arm64' <<< "${inspect_output}"
+
+  create-release:
+    name: Create GitHub Release
+    needs: publish-manifest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute release metadata
+        id: tags
+        run: |
+          python3 scripts/release-bundle.py tags --tag "${GITHUB_REF_NAME}" --github-output "$GITHUB_OUTPUT"
+
+      - name: Package deploy bundle and checksums
+        run: |
+          python3 scripts/release-bundle.py package --tag "${GITHUB_REF_NAME}" --output-dir dist
+
+      - name: Generate release notes header
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          notes = f"""## Container Image
+
+          Multi-architecture image (`linux/amd64`, `linux/arm64`) published to GitHub Container Registry:
+
+          ```bash
+          docker pull ghcr.io/furina1365/chat:{tag}
+          ```
+
+          ## Deploy Bundle Quick Start
+
+          Verify and extract `chat-deploy-{tag}.tar.gz`:
+
+          ```bash
+          sha256sum -c SHA256SUMS.txt
+          tar -xzf chat-deploy-{tag}.tar.gz
+          ```
+
+          - **Host MySQL & Redis (`compose.yaml`, default):** Copy `config.json.example` to `config.json` (ensure UID `10001` read access, e.g. `chmod 644 config.json`), import `backend/db/schema.sql` for new installs, then run `docker compose up -d`.
+          - **Standalone stack (`compose.standalone.yaml`):** Copy `.env.standalone.example` to `.env` and `config.standalone.json.example` to `config.json`, adjust credentials and model settings, then run `docker compose -f compose.standalone.yaml up -d` (binds `127.0.0.1:53411` without exposing MySQL/Redis host ports).
+
+          ## Upgrade & Database Migrations
+
+          Before upgrading an existing instance, stop the `server` container, back up your database, review and apply any new SQL migrations under `backend/db/migrations/`, and then pull and start the new image.
+          """
+          Path("/tmp/release-notes.md").write_text(notes, encoding="utf-8")
+          PY
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IS_PRERELEASE: ${{ steps.tags.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          args=(
+            release create "${GITHUB_REF_NAME}"
+            --verify-tag
+            --generate-notes
+            --notes-file /tmp/release-notes.md
+          )
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}" \
+            "dist/chat-deploy-${GITHUB_REF_NAME}.tar.gz" \
+            "dist/SHA256SUMS.txt"
