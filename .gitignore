@@ -15,6 +15,7 @@
 /deploy/docker/*.tar
 /deploy/docker/*.tar.gz
 /deploy/binary/*.tar.gz
+/deploy/release/
 
 # CMake generated files
 CMakeCache.txt
@@ -48,6 +49,9 @@ coverage/
 /config.json
 /config.json.*
 !/config.json.example
+/config.standalone.json
+/config.standalone.json.*
+!/config.standalone.json.example
 /model.json
 /nginx.conf
 /nginx.conf.*
@@ -55,6 +59,7 @@ coverage/
 /compose.override.yaml
 .env
 .env.*
+!.env.standalone.example
 /.aws/
 /.codex/
 *.postman_environment.json
