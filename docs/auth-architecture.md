@@ -72,11 +72,13 @@ History 使用 AuthContext 中的 user_id 检查数据归属，SQL 保留用户�
 | Redis | 验证码、冷却和尝试次数 | TTL、Lua 原子校验与单次消费 |
 | Redis | 限流计数、当前会话的密码复验证明 | 固定窗口、短时 TTL |
 
-每次登录生成随机 token，Cookie 保存原始凭证，Redis 使用其 SHA-256 摘要作为会话 ID。密码使用带随机盐的 scrypt 哈希。默认会话闲置上限为 1 天，有效请求续期 Redis 会话、设备索引与浏览器 Cookie；持续使用没有固定的累计登录期限。`expires` 和 API 的 `expires_at` 表示当前闲置到期时间。
+每次登录生成随机 token，Cookie 保存原始凭证，Redis 使用其 SHA-256 摘要作为会话 ID。密码使用带随机盐的 scrypt 哈希。默认会话闲置上限为 1 天，有效请求续期 Redis 会话和设备索引。`expires` 和 API 的 `expires_at` 表示当前闲置到期时间。普通 Cookie 在建立会话时设置，浏览器保留上限为 400 天。
+
+签发新普通会话与撤销请求携带的原普通会话在同一个 Redis 脚本内执行。普通受保护请求可通过 `X-Chat-Session` 指定页面绑定的会话标识，标识与实际鉴权会话不符时，业务处理前返回 `session_changed`。普通退出通过撤销服务端会话使 Cookie 立即失效。普通业务响应和退出响应不写 Cookie，较晚返回的响应无法覆盖新账号的登录状态。
 
 会话 Hash 的 `security_stamp` 保存创建时的用户安全戳，校验时与 `<session_namespace>:user:<uid>` 的当前值比较。退出所有设备或修改密码会更换用户安全戳，旧会话下次校验即失效。邮件验证码使用独立的安全戳：验证码 Hash 保存 `security_stamp`，当前值存于 `<email_namespace>:<uid>:security_stamp`。
 
-登录与改密锁定同一 MySQL 用户行。改密先撤销 Redis 会话、作废验证码，再更新并提交 MySQL 密码哈希；跨存储失败仍可能导致密码未改变而设备已退出。验证码消费后账号更新失败，需要重新申请验证码。结果未知的写入不自动重放。
+登录与改密锁定同一 MySQL 用户行。改密先撤销 Redis 会话、作废验证码，再更新并提交 MySQL 密码哈希；跨存储失败仍可能导致密码未改变而设备已退出。验证码消费后账号更新失败，需要重新申请验证码。Redis 创建会话结果未知时，用同一个新会话标识重试一次。
 
 ## 改造前后
 

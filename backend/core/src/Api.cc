@@ -4,9 +4,9 @@
 
 namespace chat
 {
-namespace
+namespace detail
 {
-std::string Token(const HttpRequest &request, const AuthHttpConfig &config)
+std::string SessionToken(const HttpRequest &request, const AuthHttpConfig &config)
 {
   auto cookies = detail::Header(request, "cookie");
   std::string result;
@@ -38,10 +38,20 @@ HttpHandler ApiHandler(auth::Auth &auth, SubmitTask submit, const AuthHttpConfig
         auth::AuthContext context;
         if (access != Access::Public)
         {
-          auto token = Token(request, config);
+          auto token = detail::SessionToken(request, config);
           context = access == Access::Administrator ? detail::Take(auth.AuthenticateAdmin(token))
               : detail::Take(auth.Authenticate(token, detail::Header(request, "user-agent")));
-          detail::Cookie(response, config, token, config.session_idle_timeout.count());
+          if (access == Access::Administrator)
+            detail::Cookie(response, config, token, config.session_idle_timeout.count());
+          else
+          {
+            const auto expected = detail::Header(request, "x-chat-session");
+            if (!expected.empty() && expected != context.session_id)
+            {
+              detail::ReplyError(response, "409 Conflict", "session_changed", "登录会话已变化，请刷新页面以使用当前账号。");
+              return;
+            }
+          }
         }
         if (access == Access::Public || !response->cancelToken()->load()) handler(context, request, response);
       });

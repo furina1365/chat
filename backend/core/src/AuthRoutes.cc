@@ -39,9 +39,10 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
   }));
   route("POST", "/api/auth/login", Access::Public, [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"identifier", "password"});
-    auto result = detail::Take(auth.Login(detail::String(body, "identifier"), detail::String(body, "password"), detail::Header(request, "user-agent")));
-    detail::Cookie(response, config, result.session.token, config.session_idle_timeout.count());
-    response->Reply("200 OK", detail::Json{{"user", detail::User(result.user)}}.dump());
+    auto result = detail::Take(auth.Login(detail::String(body, "identifier"), detail::String(body, "password"),
+        detail::Header(request, "user-agent"), detail::SessionToken(request, config)));
+    detail::OrdinarySessionCookie(response, config, result.session.token);
+    response->Reply("200 OK", detail::Json{{"user", detail::User(result.user)}, {"session_id", result.session.context.session_id}}.dump());
   });
   // 先响应统一的受理结果，再在同一业务任务中查账号、投递邮件。
   route("POST", "/api/auth/password/forgot", Access::Public, [&auth](const auto &, const HttpRequest &request, const auto &response) {
@@ -51,25 +52,22 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
     response->Reply("202 Accepted", "{\"message\":\"如果该邮箱已绑定账号，将会收到找回验证码。\"}");
     auth.ForgotPassword(email);
   });
-  route("POST", "/api/auth/password/reset", Access::Public, [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
+  route("POST", "/api/auth/password/reset", Access::Public, [&auth](const auto &, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"email", "code", "new_password"});
     detail::Take(auth.ResetPassword(detail::String(body, "email"), detail::String(body, "code"), detail::String(body, "new_password")));
-    detail::Cookie(response, config, "", 0);
     response->Reply("200 OK", "{\"ok\":true}");
   });
   route("GET", "/api/auth/me", Access::Authenticated, [&auth](const auto &context, const auto &, const auto &response) {
-    response->Reply("200 OK", detail::Json{{"user", detail::User(detail::Take(auth.Get(context)))}}.dump());
+    response->Reply("200 OK", detail::Json{{"user", detail::User(detail::Take(auth.Get(context)))}, {"session_id", context.session_id}}.dump());
   });
-  route("POST", "/api/auth/logout", Access::Authenticated, [&auth, config](const auto &context, const auto &request, const auto &response) {
+  route("POST", "/api/auth/logout", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {
     detail::Body(request, {});
     detail::Take(auth.Logout(context));
-    detail::Cookie(response, config, "", 0);
     response->Reply("200 OK", "{\"ok\":true}");
   });
-  route("POST", "/api/auth/logout/all", Access::Authenticated, [&auth, config](const auto &context, const auto &request, const auto &response) {
+  route("POST", "/api/auth/logout/all", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {
     detail::Body(request, {});
     detail::Take(auth.LogoutAll(context));
-    detail::Cookie(response, config, "", 0);
     response->Reply("200 OK", "{\"ok\":true}");
   });
   route("GET", "/api/auth/sessions", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {
@@ -81,11 +79,10 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
           {"last_active_at", detail::Millis(session.last_active_at)}, {"expires_at", detail::Millis(session.expires_at)}, {"current", session.current}});
     response->Reply("200 OK", detail::Json{{"items", items}, {"next_cursor", page.next_cursor}}.dump());
   });
-  route("POST", "/api/auth/sessions/revoke", Access::Authenticated, [&auth, config](const auto &context, const auto &request, const auto &response) {
+  route("POST", "/api/auth/sessions/revoke", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {
     auto body = detail::Body(request, {"session_id"});
     auto id = detail::String(body, "session_id");
     detail::Take(auth.LogoutDevice(context, id));
-    if (id == context.session_id) detail::Cookie(response, config, "", 0);
     response->Reply("200 OK", "{\"ok\":true}");
   });
   route("POST", "/api/auth/username", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {
@@ -93,10 +90,9 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
     auto user = detail::Take(auth.ChangeUsername(context, detail::String(body, "username")));
     response->Reply("200 OK", detail::Json{{"user", detail::User(user)}}.dump());
   });
-  route("POST", "/api/auth/password", Access::Authenticated, [&auth, config](const auto &context, const auto &request, const auto &response) {
+  route("POST", "/api/auth/password", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {
     auto body = detail::Body(request, {"old_password", "new_password"});
     detail::Take(auth.ChangePassword(context, detail::String(body, "old_password"), detail::String(body, "new_password")));
-    detail::Cookie(response, config, "", 0);
     response->Reply("200 OK", "{\"ok\":true}");
   });
   route("POST", "/api/auth/password/verify", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {

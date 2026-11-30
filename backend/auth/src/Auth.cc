@@ -114,7 +114,8 @@ namespace auth
       return std::monostate{};
     });
   }
-  Result<LoginResult> Auth::Login(const std::string &input, const std::string &password, const std::string &user_agent)
+  Result<LoginResult> Auth::Login(const std::string &input, const std::string &password,
+                                  const std::string &user_agent, const std::string &replaced_token)
   {
     return detail::Guard<LoginResult>([&]
                                       {
@@ -133,8 +134,8 @@ namespace auth
     RequirePassword(rows.values.front(), password);
     auto user = detail::ReadUser(rows.values.front());
     if (user.disabled) throw Error{ErrorCode::Forbidden, "账号已停用。"};
-    auto ticket = detail::Take(impl_->CreateSession(user.id, user_agent));
-    db::Take(connection.Commit());
+    // 持有用户行锁直到 Redis 完成会话切换，随后由连接析构释放锁。
+    auto ticket = detail::Take(impl_->CreateSession(user.id, user_agent, replaced_token));
     return LoginResult{user, ticket}; });
   }
   Result<User> Auth::Get(const AuthContext &context)

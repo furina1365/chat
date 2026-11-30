@@ -185,12 +185,12 @@ printf '接口冒烟测试通过，测试账号：%s\n' "$TEST_USERNAME"
 | AUTH-05 | P0 | 登录后查看 Set-Cookie，并分别访问 HTTP、HTTPS 环境 | Cookie 有 HttpOnly、SameSite=Lax、Path=/；HTTPS 配置有 Secure；页面刷新仍登录 |
 | AUTH-06 | P1 | 关闭 `registration_enabled` 后重启，注册新账号、登录已有账号 | 注册 403 `registration_closed`；已有账号可登录 |
 | AUTH-07 | P1 | 独立 namespace 中连续错误登录超过 `login_attempts`；大小写变换登录标识 | 超限 429 `rate_limited`，有 Retry-After；大小写变换共享计数；窗口结束后可重试 |
-| AUTH-08 | P0 | A1、A2、B 分别登录，A1 调用 `/api/auth/logout` | A1 旧 Cookie 返回 401；A2、B 保持有效；当前 Cookie 被清除 |
+| AUTH-08 | P0 | A1、A2、B 分别登录，A1 调用 `/api/auth/logout` | A1 旧 Cookie 返回 401；A2、B 保持有效；退出响应不改写普通 Cookie |
 | AUTH-09 | P0 | 查询设备列表，遍历到 `next_cursor="0"`；A1 撤销 A2 | 列表仅含 A 的有效会话，有时间和 current 字段；不含 Cookie 凭据；A2 后续 401，A1 有效 |
-| AUTH-10 | P0 | A1 撤销 B 的设备或不存在设备；再撤销自己 | 前两项统一 404；撤销自己后 Cookie 清除，原 Cookie 失效 |
+| AUTH-10 | P0 | A1 撤销 B 的设备或不存在设备；再撤销自己 | 前两项统一 404；撤销自己后原 Cookie 失效 |
 | AUTH-11 | P0 | A1 调用 `/api/auth/logout/all`，分别在两个实例访问；再以原密码登录 | A 的所有旧 Cookie 在两个实例均为 401；B 有效；原密码仍可重新登录 |
 | AUTH-12 | P0 | 错误旧密码修改密码，再用正确旧密码修改 | 错误旧密码 401；成功后所有设备重新登录，旧密码失败、新密码成功 |
-| AUTH-13 | P1 | 缩短测试配置中的闲置会话时间；分别静置和持续访问，并模拟已登录超过 7 天 | 闲置超时后 401；持续访问可续期且 Cookie 同步续期；登录超过 7 天仍可使用；过期会话不出现在设备列表 |
+| AUTH-13 | P1 | 缩短测试配置中的闲置会话时间；分别静置和持续访问，并模拟已登录超过 7 天 | 闲置超时后 401；持续访问可续期，普通 Cookie 由浏览器保留至登录设定的上限；登录超过 7 天仍可使用；过期会话不出现在设备列表 |
 | MAIL-01 | P0 | 未验证密码就发送、绑定、解绑邮箱；A1 验证后由 A2 操作 | 均为 403 `reauthentication_required`；A1 验证不授权 A2 |
 | MAIL-02 | P0 | A1 验证密码、发送验证码、正确绑定，再用邮箱登录 | 验证返回 expires_in；验证码可达；成功后 user.email 更新，邮箱登录成功 |
 | MAIL-03 | P1 | 验证超时后操作邮箱；修改密码后重新登录再操作 | 邮箱操作要求再次验证；单纯验证过期不使登录会话失效 |
@@ -423,6 +423,16 @@ python3 scripts/test-chat-credential.py \
 ```bash
 npm install --prefix /tmp/chat-browser-deps playwright-core@1.65.1
 NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-chat-credential-browser.py \
+  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
+  --chromium /usr/bin/chromium
+```
+
+### 9.8 普通账号切换回归
+
+HTTP 用例验证切换失败保留会话和短期访问凭证，成功只撤销被替换的普通会话，以及普通会话按闲置时间续期和到期。浏览器用例验证旧页草稿和待重试生成被拦下，延迟返回的会话读取和退出响应无法改变新会话。
+
+```bash
+NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-account-switch.py \
   --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
   --chromium /usr/bin/chromium
 ```

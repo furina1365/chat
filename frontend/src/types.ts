@@ -7,6 +7,11 @@ export interface User {
   email: string | null;
 }
 
+export interface AuthenticatedSession {
+  user: User;
+  session_id: string;
+}
+
 export interface DeviceSession {
   id: string;
   user_agent: string;
@@ -135,7 +140,7 @@ export interface TokenUsage {
 
 export interface GetResponses {
   '/api/auth/config': AuthConfig;
-  '/api/auth/me': { user: User };
+  '/api/auth/me': AuthenticatedSession;
   [path: `/api/auth/sessions?${string}`]: { items: DeviceSession[]; next_cursor: string };
   '/api/models': { models: Model[] };
   '/api/token-usage': { personal: TokenUsage; site: TokenUsage };
@@ -165,7 +170,7 @@ export interface ChatCredential {
 export interface PostContracts {
   '/api/auth/register': { body: { username: string; password: string; email?: string; turnstile_token?: string }; response: Registration };
   '/api/auth/chat-credential': { body: { turnstile_token: string }; response: ChatCredential };
-  '/api/auth/login': { body: { identifier: string; password: string }; response: { user: User } };
+  '/api/auth/login': { body: { identifier: string; password: string }; response: AuthenticatedSession };
   '/api/auth/logout': { body: EmptyBody; response: Ok };
   '/api/auth/logout/all': { body: EmptyBody; response: Ok };
   '/api/auth/sessions/revoke': { body: { session_id: string }; response: Ok };

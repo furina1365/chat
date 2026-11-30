@@ -8,11 +8,19 @@
 
 namespace chat::detail
 {
+std::string SessionToken(const HttpRequest &request, const AuthHttpConfig &config);
 inline void Cookie(const std::shared_ptr<HttpResponse> &response, const AuthHttpConfig &config,
                    const std::string &token, std::int64_t seconds)
 {
   response->SetHeader("Set-Cookie", config.cookie_name + "=" + token + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" +
                       std::to_string(std::max<std::int64_t>(0, seconds)) + (config.secure_cookie ? "; Secure" : ""));
+}
+inline void OrdinarySessionCookie(const std::shared_ptr<HttpResponse> &response, const AuthHttpConfig &config,
+                                  const std::string &token)
+{
+  // 普通 Cookie 仅在建立会话时设置。Redis 按请求续期并强制执行会话闲置到期。
+  constexpr auto retention = std::chrono::hours(24 * 400);
+  Cookie(response, config, token, std::chrono::duration_cast<std::chrono::seconds>(retention).count());
 }
 using Json = nlohmann::json;
 inline void ReplyError(const std::shared_ptr<HttpResponse> &response, const std::string &status,
@@ -166,7 +174,7 @@ inline bool Prepare(const HttpRequest &request, const std::shared_ptr<HttpRespon
     if (request.method == "OPTIONS")
     {
       response->SetHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      response->SetHeader("Access-Control-Allow-Headers", "Content-Type, X-Chat-Request");
+      response->SetHeader("Access-Control-Allow-Headers", "Content-Type, X-Chat-Request, X-Chat-Session");
       response->Reply("204 No Content", "");
       return false;
     }

@@ -6086,7 +6086,7 @@
                 "exec": [
                   "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
                   "pm.test(\"操作成功\", () => { pm.expect(pm.response.json().ok).to.eql(true); });",
-                  "pm.test(\"清除 Cookie\", () => { pm.expect(pm.response.headers.get(\"Set-Cookie\")).to.include(\"Max-Age=0\"); });"
+                  "pm.test(\"退出响应不改写 Cookie\", () => { pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.eql(false); });"
                 ]
               }
             }

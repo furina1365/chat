@@ -46,12 +46,12 @@
 ### R5 受保护 API 使用服务端验证的身份
 
 - 保证：账号管理、模型列表、聊天和历史 API 只接受有效登录 Cookie 所代表的用户身份，缺失、失效或撤销的凭据不能进入相应业务处理。
-- 依据：`backend/core/src/Api.cc` 的 `Token`、`ApiHandler`；`backend/core/src/AuthRoutes.cc` 的 `RegisterAuthRoutes`；`backend/core/src/ChatRoutes.cc` 的 `RegisterChatRoutes`；`backend/auth/src/Session.cc` 的 `Auth::Authenticate`。
+- 依据：`backend/core/src/Api.cc` 的 `SessionToken`、`ApiHandler`；`backend/core/src/AuthRoutes.cc` 的 `RegisterAuthRoutes`；`backend/core/src/ChatRoutes.cc` 的 `RegisterChatRoutes`；`backend/auth/src/Session.cc` 的 `Auth::Authenticate`。
 - 来源：明确写在代码里的
 
 ### R6 会话按闲置时间到期并续期
 
-- 保证：有效会话在认证时延长闲置有效期，并同步续期浏览器 Cookie；没有固定的累计登录期限。闲置到期后须重新登录，已撤销会话不能通过续期恢复。
+- 保证：有效普通会话在服务端认证时延长闲置有效期。闲置到期后须重新登录，已撤销会话不能通过续期恢复。普通 Cookie 的浏览器保留上限为 400 天。
 - 依据：`backend/auth/Config.hpp` 的 `Config`；`backend/auth/Auth.hpp` 的 `Auth::Authenticate` 注释；`backend/auth/src/Session.cc` 的 `Auth::Impl::CreateSession`、`Auth::Authenticate`（默认闲置 24 小时）。
 - 来源：明确写在代码里的
 
@@ -305,7 +305,7 @@
 
 ### R47 Cookie 与会话列表字段
 
-- 保证：登录 Cookie 使用可配置名称并带 `Path=/`、`HttpOnly`、`SameSite=Lax`、`Max-Age` 及默认开启的 `Secure`，退出或密码变更成功时清除当前 Cookie，设备列表返回设备标识、用户代理、毫秒时间戳和当前设备标记。
+- 保证：登录 Cookie 使用可配置名称并带 `Path=/`、`HttpOnly`、`SameSite=Lax`、`Max-Age` 及默认开启的 `Secure`。普通退出或密码变更成功时，在服务端撤销相关会话。设备列表返回设备标识、用户代理、毫秒时间戳和当前设备标记。
 - 依据：`backend/core/src/HttpSupport.hpp` 的 `Cookie`；`backend/core/src/AuthRoutes.cc` 的 `RegisterAuthRoutes`；`backend/auth/src/Session.cc` 的 `UserAgent`、`Auth::ListSessions`；`backend/core/src/Api.hpp` 的 `AuthHttpConfig`。
 - 来源：明确写在代码里的
 

@@ -1,7 +1,7 @@
 import { $, formInput } from './dom';
 import { loadTurnstile } from './turnstile';
 import type { TurnstileApi } from './turnstile';
-import type { AccountView, AuthConfig, AuthMode, ChatRequest, Conversation, DeviceSession, GetResponses, HistoryCursor, Message, Model, PendingContinue, PendingRegenerate, PendingReply, PendingSend, PostContracts, ReasoningEffort, ReasoningView, Registration, TokenUsage, User } from './types';
+import type { AccountView, AuthConfig, AuthenticatedSession, AuthMode, ChatRequest, Conversation, DeviceSession, GetResponses, HistoryCursor, Message, Model, PendingContinue, PendingRegenerate, PendingReply, PendingSend, PostContracts, ReasoningEffort, ReasoningView, Registration, TokenUsage, User } from './types';
 import type * as MarkdownRenderer from './markdown';
 
 declare global {
@@ -48,6 +48,7 @@ let conversations: Conversation[] = [];
 let activeId: string | null = null;
 let historyError = '';
 let currentUser: User | null = null;
+let currentSessionId: string | undefined;
 let authEpoch = 0;
 let tokenUsageRequest = 0;
 let authMode: AuthMode = 'login';
@@ -160,13 +161,23 @@ function unsavedFailureMessage(error: unknown): string {
   }
   return errorMessage(error);
 }
+function apiHeaders(write: boolean, bindSession = true): Record<string, string> {
+  const headers: Record<string, string> = write ? { 'Content-Type': 'application/json', 'X-Chat-Request': '1' } : {};
+  if (bindSession && currentSessionId) headers['X-Chat-Session'] = currentSessionId;
+  return headers;
+}
+function handleSessionFailure(code: string | undefined) {
+  if (!currentUser) return;
+  if (code === 'session_changed') signedOut('登录会话已变化，请刷新页面以使用当前账号。');
+  if (code === 'unauthenticated') signedOut('登录已过期，请重新登录。');
+}
 function api<P extends keyof GetResponses>(path: P): Promise<GetResponses[P]>;
 function api<P extends keyof PostContracts>(path: P, body: PostContracts[P]['body'], signal?: AbortSignal): Promise<PostContracts[P]['response']>;
 async function api(path: string, body?: object, signal?: AbortSignal): Promise<unknown> {
   const epoch = authEpoch;
   const response = await fetch(`${apiBase}${path}`, {
     method: body === undefined ? 'GET' : 'POST', credentials: 'include',
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json', 'X-Chat-Request': '1' },
+    headers: apiHeaders(body !== undefined, path !== '/api/auth/config'),
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
@@ -174,7 +185,7 @@ async function api(path: string, body?: object, signal?: AbortSignal): Promise<u
   if (path !== '/api/auth/config' && epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
   if (!response.ok) {
     const failure = errorPayload(data);
-    if (failure.code === 'unauthenticated' && currentUser) signedOut('登录已过期，请重新登录。');
+    handleSessionFailure(failure.code);
     throw new ApiError(failure.error || '请求失败，请稍后重试。', failure.code || 'request_failed', response.status);
   }
   return data;
@@ -404,6 +415,7 @@ function setAuthMode(mode: AuthMode, message = '') {
 }
 function signedOut(message = '') {
   currentUser = null;
+  currentSessionId = undefined;
   ++authEpoch;
   clearChatCredential();
   renderTokenUsage(undefined, '正在读取…');
@@ -421,10 +433,11 @@ function signedOut(message = '') {
   setAuthMode('login', message);
   render();
 }
-async function startSession(user: User) {
+async function startSession({ user, session_id }: AuthenticatedSession) {
   clearRegistrationChallenge();
   clearChatCredential();
   currentUser = user;
+  currentSessionId = session_id;
   const epoch = ++authEpoch;
   const initialId = conversationIdFromUrl();
   activeId = initialId;
@@ -587,7 +600,7 @@ $('#auth-form').addEventListener('submit', async (event) => {
       }
     }
     const data = await api('/api/auth/login', { identifier: mode === 'register' ? username : identifier, password });
-    await startSession(data.user);
+    await startSession(data);
     if (registration && email) {
       openAccount('email');
       formInput($('#email-form'), 'email').value = email;
@@ -1750,7 +1763,7 @@ async function postChatRequest(body: ChatRequest, credential: string | undefined
   signal.throwIfAborted();
   const response = await fetch(`${apiBase}/api/chat`, {
     method: 'POST', credentials: 'include',
-    headers: { 'Content-Type': 'application/json', 'X-Chat-Request': '1' },
+    headers: apiHeaders(true),
     body: JSON.stringify(credential ? { ...body, chat_credential: credential } : body),
     signal,
   });
@@ -1760,7 +1773,7 @@ async function postChatRequest(body: ChatRequest, credential: string | undefined
   if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
   const error = generationError(data, response.status);
   if (requiresChatCredential(error) && chatCredential?.token === credential) chatCredential = undefined;
-  if (error.code === 'unauthenticated') signedOut('登录已过期，请重新登录。');
+  handleSessionFailure(error.code);
   return error;
 }
 
@@ -2069,6 +2082,6 @@ render();
 resizePrompt();
 setAuthMode('login');
 void loadAuthConfig().catch(() => {});
-api('/api/auth/me').then((data) => startSession(data.user)).catch((error) => {
+api('/api/auth/me').then(startSession).catch((error) => {
   if (errorCode(error) !== 'unauthenticated') feedback($('#auth-status'), errorMessage(error) || '无法连接服务。');
 });

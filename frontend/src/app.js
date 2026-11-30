@@ -93,6 +93,7 @@
   var activeId = null;
   var historyError = "";
   var currentUser = null;
+  var currentSessionId;
   var authEpoch = 0;
   var tokenUsageRequest = 0;
   var authMode = "login";
@@ -210,12 +211,22 @@
     }
     return errorMessage(error);
   }
+  function apiHeaders(write, bindSession = true) {
+    const headers = write ? { "Content-Type": "application/json", "X-Chat-Request": "1" } : {};
+    if (bindSession && currentSessionId) headers["X-Chat-Session"] = currentSessionId;
+    return headers;
+  }
+  function handleSessionFailure(code) {
+    if (!currentUser) return;
+    if (code === "session_changed") signedOut("\u767B\u5F55\u4F1A\u8BDD\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u9875\u9762\u4EE5\u4F7F\u7528\u5F53\u524D\u8D26\u53F7\u3002");
+    if (code === "unauthenticated") signedOut("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
+  }
   async function api(path, body, signal) {
     const epoch = authEpoch;
     const response = await fetch(`${apiBase}${path}`, {
       method: body === void 0 ? "GET" : "POST",
       credentials: "include",
-      headers: body === void 0 ? {} : { "Content-Type": "application/json", "X-Chat-Request": "1" },
+      headers: apiHeaders(body !== void 0, path !== "/api/auth/config"),
       body: body === void 0 ? void 0 : JSON.stringify(body),
       signal
     });
@@ -223,7 +234,7 @@
     if (path !== "/api/auth/config" && epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
     if (!response.ok) {
       const failure = errorPayload(data);
-      if (failure.code === "unauthenticated" && currentUser) signedOut("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
+      handleSessionFailure(failure.code);
       throw new ApiError(failure.error || "\u8BF7\u6C42\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", failure.code || "request_failed", response.status);
     }
     return data;
@@ -456,6 +467,7 @@
   }
   function signedOut(message = "") {
     currentUser = null;
+    currentSessionId = void 0;
     ++authEpoch;
     clearChatCredential();
     renderTokenUsage(void 0, "\u6B63\u5728\u8BFB\u53D6\u2026");
@@ -493,10 +505,11 @@
     setAuthMode("login", message);
     render();
   }
-  async function startSession(user) {
+  async function startSession({ user, session_id }) {
     clearRegistrationChallenge();
     clearChatCredential();
     currentUser = user;
+    currentSessionId = session_id;
     const epoch = ++authEpoch;
     const initialId = conversationIdFromUrl();
     activeId = initialId;
@@ -672,7 +685,7 @@
         }
       }
       const data = await api("/api/auth/login", { identifier: mode === "register" ? username : identifier, password });
-      await startSession(data.user);
+      await startSession(data);
       if (registration && email) {
         openAccount("email");
         formInput($("#email-form"), "email").value = email;
@@ -1852,7 +1865,7 @@
     const response = await fetch(`${apiBase}/api/chat`, {
       method: "POST",
       credentials: "include",
-      headers: { "Content-Type": "application/json", "X-Chat-Request": "1" },
+      headers: apiHeaders(true),
       body: JSON.stringify(credential ? { ...body, chat_credential: credential } : body),
       signal
     });
@@ -1862,7 +1875,7 @@
     if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
     const error = generationError(data, response.status);
     if (requiresChatCredential(error) && chatCredential?.token === credential) chatCredential = void 0;
-    if (error.code === "unauthenticated") signedOut("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
+    handleSessionFailure(error.code);
     return error;
   }
   async function requestReply(conversation, request, retry = false) {
@@ -2200,7 +2213,7 @@
   setAuthMode("login");
   void loadAuthConfig().catch(() => {
   });
-  api("/api/auth/me").then((data) => startSession(data.user)).catch((error) => {
+  api("/api/auth/me").then(startSession).catch((error) => {
     if (errorCode(error) !== "unauthenticated") feedback($("#auth-status"), errorMessage(error) || "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\u3002");
   });
 })();
