@@ -145,7 +145,7 @@ def registration_without_challenge_signs_in(binary, ports, env):
         client = chat_ready(port, process)
         public, _ = client.api("/api/auth/config", 200)
         assert public == {"registration_enabled": True,
-                          "turnstile": {"enabled": False, "chat_enabled": False, "site_key": ""}}, public
+                          "turnstile": {"enabled": False, "site_key": ""}}, public
         assert_signed_in(client, registration(), "not_requested")
 
 
@@ -224,14 +224,14 @@ def closed_and_rate_limited(binary, ports, env, siteverify):
 
 def enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp, model):
     config = enabled_config(ports)
-    config["auth"]["turnstile"]["chat"] = {"enabled": True, "credential_max_generations": 1}
+    config["auth"]["turnstile"]["chat"] = {"credential_max_generations": 1}
     config["email"]["smtp"].update(host=sse.HOST, port=smtp.server_address[1], from_address="sender@example.test")
     config["models"] = [{**sse.model_config("deepseek-flash", model.server_port, 10), "provider": "deepseek"}]
     with sse.server_process(binary, config, env=env) as (port, process, log):
         client = chat_ready(port, process)
         public, _ = client.api("/api/auth/config", 200)
         assert public == {"registration_enabled": True,
-                          "turnstile": {"enabled": True, "chat_enabled": True, "site_key": SITE_KEY}}, public
+                          "turnstile": {"enabled": True, "site_key": SITE_KEY}}, public
         for fields in ({}, {"turnstile_token": 123}, {"turnstile_token": "x" * 2049}):
             rejected = {**registration(), "email": "rejected@example.test", **fields}
             assert_rejected(client, rejected, 403, "turnstile_failed")

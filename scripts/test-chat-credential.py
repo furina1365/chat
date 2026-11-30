@@ -5,6 +5,7 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from hashlib import sha256
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -23,6 +24,7 @@ import uuid
 
 HERE = Path(__file__).parent
 REGISTRATION = runpy.run_path(str(HERE / "test-register-turnstile.py"))
+ADMIN = runpy.run_path(str(HERE / "test-admin-turnstile.py"))
 QUOTA = runpy.run_path(str(HERE / "test-personal-token-quota.py"))
 SITE_QUOTA = runpy.run_path(str(HERE / "test-site-token-quota.py"))
 SSE = REGISTRATION["sse"]
@@ -94,13 +96,11 @@ class RedisAdmissionGate(StreamRequestHandler):
                 relay.join()
 
 
-def configuration(ports, model, *, chat=True, register=False, ttl=30, uses=2):
+def configuration(ports, model, *, enabled=True, ttl=30, uses=2):
     config = REGISTRATION["enabled_config"](ports)
-    config["auth"]["turnstile"].update(enabled=register)
-    if chat:
-        config["auth"]["turnstile"]["chat"] = {
-            "enabled": True, "credential_ttl_seconds": ttl, "credential_max_generations": uses,
-        }
+    config["auth"]["turnstile"].update(enabled=enabled, chat={
+        "credential_ttl_seconds": ttl, "credential_max_generations": uses,
+    })
     config["server"].update(business_threads=4, worker_threads=2)
     config["models"] = [SSE.model_config("deepseek-flash", model.server_port, 10)]
     config["models"][0]["provider"] = "deepseek"
@@ -141,81 +141,118 @@ def assert_chat_rejected(client, body, status=403, code="chat_credential_require
 
 def first_admission(binary, ports, env, model, siteverify):
     config = configuration(ports, model)
+    config["auth"]["turnstile"].pop("chat")
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         public, _ = client.api("/api/auth/config", 200)
-        assert public["turnstile"] == {"enabled": False, "chat_enabled": True, "site_key": REGISTRATION["SITE_KEY"]}, public
+        assert public["turnstile"] == {"enabled": True, "site_key": REGISTRATION["SITE_KEY"]}, public
         issue(client, "without-login", 401, "unauthenticated")
         assert not siteverify.tokens["without-login"]
         sign_in(client)
         request = question(client, "first-admission")
-        assert_chat_rejected(client, request)
-        view, _ = client.api("/api/conversation?id=" + request["conversation_id"], 200)
-        assert view["conversation"]["active_message_id"] is None and not view["messages"], view
-        assert not model.calls["first-admission"], model.calls
-        credential = issue(client)
-        assert credential == {"expires_in": 30, "max_generations": 2}, credential
         tab = SSE.Chat(port, process)
         tab.cookie = client.cookie
         reply, _ = tab.api("/api/chat", 200, request)
         replay, _ = client.api("/api/chat", 200, request)
         assert reply == replay and model.calls["first-admission"] == 1, (reply, replay, model.calls)
+        assert sum(siteverify.tokens.values()) == 2, siteverify.tokens
+        credential = issue(client)
+        assert 1790 <= credential["expires_in"] <= 1800 and credential["max_generations"] == 10, credential
 
 
 def pre_upgrade_session(binary, ports, env, model, siteverify):
-    config = configuration(ports, model, chat=False)
+    config = configuration(ports, model, enabled=False)
+    config["auth"]["admin_password_hash"] = ADMIN["configuration"](ports)["auth"]["admin_password_hash"]
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         sign_in(client)
+        session, _ = client.api("/api/auth/me", 200)
+        admin_cookie = ADMIN["admin_login"](client)
         original = question(client, "pre-upgrade-generation")
         reply, _ = client.api("/api/chat", 200, original)
 
-    config["auth"]["turnstile"]["chat"] = {"enabled": True}
+    # Seed a credential that was stored separately from the ordinary session before the upgrade.
+    legacy_token = "a" * 64
+    legacy_digest = sha256(legacy_token.encode()).hexdigest()
+    legacy_key = f'{config["auth"]["key_namespace"]}:chat-credential:{legacy_digest}'
+    assert REGISTRATION["redis_command"](ports[1], "SET", legacy_key, session["session_id"] + ":5", "EX", "600") == b"+OK"
+    config["auth"]["turnstile"]["enabled"] = True
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         tab = REGISTRATION["chat_ready"](port, process)
-        tab.cookie = client.cookie
-        tab.api("/api/auth/me", 200)
+        tab.cookie = f"{client.cookie}; {admin_cookie}"
+        assert tab.api("/api/auth/me", 200)[0] == session
+        tab.api("/api/admin/me", 200)
         tab.api("/api/conversation?id=" + original["conversation_id"], 200)
         replay, _ = tab.api("/api/chat", 200, original)
         assert replay == reply and model.calls["pre-upgrade-generation"] == 1, (replay, model.calls)
 
         request = question(tab, "post-upgrade-generation")
-        assert_chat_rejected(tab, {**request, "chat_credential": "a" * 64}, 400, "invalid_request")
+        assert_chat_rejected(tab, {**request, "chat_credential": legacy_token}, 400, "invalid_request")
         assert_chat_rejected(tab, request)
+        view, _ = tab.api("/api/conversation?id=" + request["conversation_id"], 200)
+        assert view["conversation"]["active_message_id"] is None and not view["messages"], view
         assert not siteverify.tokens and not model.calls["post-upgrade-generation"], (siteverify.tokens, model.calls)
         issue(tab)
         tab.api("/api/chat", 200, request)
         assert model.calls["post-upgrade-generation"] == 1, model.calls
+        tab.api("/api/admin/logout", 200, {})
+        ADMIN["admin_login"](tab, 403, code="turnstile_failed")
+        assert ADMIN["admin_login"](tab, token="admin_login-after-upgrade") != admin_cookie
+        assert tab.api("/api/auth/me", 200)[0] == session
 
 
 def public_config(binary, ports, env, model, siteverify):
-    for register in (False, True):
-        for chat in (False, True):
-            config = configuration(ports, model, register=register, chat=chat)
-            if not register and not chat:
-                del config["auth"]["turnstile"]
-            elif chat:
-                config["auth"]["turnstile"]["chat"] = {"enabled": True}
-            before = sum(siteverify.tokens.values())
-            with SSE.server_process(binary, config, env=env) as (port, process, _):
-                client = REGISTRATION["chat_ready"](port, process)
-                public, _ = client.api("/api/auth/config", 200)
-                assert public["turnstile"] == {"enabled": register, "chat_enabled": chat,
-                                               "site_key": REGISTRATION["SITE_KEY"] if register or chat else ""}, public
-                if register:
-                    _, status = client.api("/api/auth/register", 403, REGISTRATION["registration"]())
-                sign_in(client)
-                request = question(client, f"switch-{register}-{chat}")
-                if chat:
-                    if not register:
-                        assert_chat_rejected(client, request)
-                    credential = issue(client)
-                    assert credential["expires_in"] == 1800 and credential["max_generations"] == 10, credential
-                else:
-                    issue(client, status=403, code="chat_credential_disabled")
-                client.api("/api/chat", 200, request)
-                assert sum(siteverify.tokens.values()) - before == 2 * register + chat, siteverify.tokens
+    admin_hash = ADMIN["configuration"](ports)["auth"]["admin_password_hash"]
+    for enabled in (False, True):
+        config = configuration(ports, model, enabled=enabled, uses=1)
+        config["auth"]["admin_password_hash"] = admin_hash
+        body = REGISTRATION["registration"]()
+        login = {"identifier": body["username"], "password": body["password"]}
+        before = siteverify.tokens.copy()
+        with SSE.server_process(binary, config, env=env) as (port, process, _):
+            client = REGISTRATION["chat_ready"](port, process)
+            public, _ = client.api("/api/auth/config", 200)
+            assert public == {"registration_enabled": True,
+                              "turnstile": {"enabled": enabled, "site_key": REGISTRATION["SITE_KEY"]}}, public
+            if enabled:
+                REGISTRATION["assert_registration_error"](client, body, 403, "turnstile_failed")
+                body["turnstile_token"] = "register-global-switch"
+            REGISTRATION["assert_signed_in"](client, body, "not_requested")
+            client.api("/api/chat", 200, question(client, f"registration-switch-{enabled}"))
 
+            if enabled:
+                result, _ = client.api("/api/auth/login", 403, login)
+                assert result["code"] == "turnstile_failed", result
+                ADMIN["admin_login"](client, 403, code="turnstile_failed")
+                login["turnstile_token"] = "login-global-switch"
+            _, cookie = client.api("/api/auth/login", 200, login)
+            client.cookie = cookie.split(";", 1)[0]
+            admin_cookie = ADMIN["admin_login"](client, token="admin_login-global-switch" if enabled else None)
+            client.cookie += "; " + admin_cookie
+            client.api("/api/admin/me", 200)
+            client.api("/api/chat", 200, question(client, f"first-login-switch-{enabled}"))
+            request = question(client, f"second-login-switch-{enabled}")
+            if enabled:
+                assert_chat_rejected(client, request)
+                result, _ = client.api("/api/auth/chat-credential", 403, {})
+                assert result["code"] == "turnstile_failed", result
+                credential = issue(client, "chat-global-switch")
+                assert credential == {"expires_in": 30, "max_generations": 1}, credential
+            else:
+                issue(client, status=403, code="chat_credential_disabled")
+            client.api("/api/chat", 200, request)
+            expected = Counter({f"{action}-global-switch": 1 for action in ("register", "login", "admin_login", "chat")})
+            assert siteverify.tokens - before == (expected if enabled else Counter()), siteverify.tokens
+
+        config["auth"]["registration_enabled"] = False
+        with SSE.server_process(binary, config, env=env) as (port, process, _):
+            client = REGISTRATION["chat_ready"](port, process)
+            public, _ = client.api("/api/auth/config", 200)
+            assert not public["registration_enabled"] and public["turnstile"]["enabled"] == enabled, public
+            REGISTRATION["assert_registration_error"](client, REGISTRATION["registration"](), 403, "registration_closed")
+
+
+def invalid_config(binary, ports, env, model, _):
     for field in ("credential_ttl_seconds", "credential_max_generations"):
         for value in (0, -1, 1.5, "1"):
             config = configuration(ports, model)
@@ -231,6 +268,16 @@ def public_config(binary, ports, env, model, siteverify):
             assert process.wait(timeout=5) == 1
             log.seek(0)
             assert f"auth.turnstile.{field}" in log.read()
+
+
+def legacy_config_error(binary, ports, env, model, _):
+    for old_setting in (False, True):
+        config = configuration(ports, model)
+        config["auth"]["turnstile"]["chat"]["enabled"] = old_setting
+        with SSE.server_process(binary, config, env=env) as (_, process, log):
+            assert process.wait(timeout=5) == 1
+            log.seek(0)
+            assert "Remove auth.turnstile.chat.enabled and set auth.turnstile.enabled" in log.read()
 
 
 def post(client, path, request):
@@ -262,6 +309,8 @@ def signing_and_sessions(binary, ports, env, model, siteverify):
         assert sorted(status for status, _ in replies) == [200, 403], replies
         other = SSE.Chat(port, process)
         sign_in(other, username=username)
+        other.api("/api/chat", 200, question(other, "other-session-first"))
+        other.api("/api/chat", 200, question(other, "other-session-second"))
         request = question(other, "bound-to-session")
         assert_chat_rejected(other, request)
         assert model.calls["bound-to-session"] == 0, model.calls
@@ -309,7 +358,7 @@ def signing_and_sessions(binary, ports, env, model, siteverify):
         device, _ = other.api("/api/auth/me", 200)
         replacement.api("/api/auth/sessions/revoke", 200, {"session_id": device["session_id"]})
         assert_chat_rejected(other, revoked, 401, "unauthenticated")
-        assert_chat_rejected(replacement, question(replacement, "new-session-after-revocation"))
+        replacement.api("/api/chat", 200, question(replacement, "new-session-after-revocation"))
         log.seek(0)
         assert REGISTRATION["SECRET"] not in log.read()
 
@@ -523,8 +572,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reactor", type=Path)
     parser.add_argument("--proactor", type=Path)
-    scenarios = (first_admission, pre_upgrade_session, public_config, signing_and_sessions, fixed_expiry, simultaneous_admissions,
-                 queue_and_history, quota_retry, disconnected_during_admission)
+    scenarios = (legacy_config_error, first_admission, pre_upgrade_session, public_config, invalid_config,
+                 signing_and_sessions, fixed_expiry, simultaneous_admissions, queue_and_history,
+                 quota_retry, disconnected_during_admission)
     parser.add_argument("--case", action="append", choices=[scenario.__name__ for scenario in scenarios])
     args = parser.parse_args()
     binaries = [(name, binary.resolve()) for name, binary in

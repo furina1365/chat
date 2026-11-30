@@ -112,18 +112,23 @@
 
 | 字段 | 默认值 | 约束与说明 |
 | --- | --- | --- |
-| `enabled` | `false` | 启用公开注册的人机验证 |
+| `enabled` | `false` | 同时启用注册、普通用户登录、管理后台登录和聊天生成的人机验证 |
 | `site_key` | `""` | 启用时填写 Cloudflare Managed Widget 的公开站点密钥 |
 | `secret_key` | `""` | 启用时填写 Widget 的服务端密钥，仅留在部署配置中 |
 | `expected_hostnames` | `[]` | 启用时至少填写一个实际域名，比如 `["chat.example.com"]`。使用小写域名，逐项精确匹配，支持 ASCII 国际化域名形式 |
 | `timeout_ms` | `10000` | Siteverify 的连接与请求总时限，范围 `1000`–`30000` 毫秒 |
-| `chat.enabled` | `false` | 要求新的模型生成请求携带短期访问凭证 |
 | `chat.credential_ttl_seconds` | `1800` | 短期访问凭证从签发起的有效期，单位为秒，须为正整数 |
 | `chat.credential_max_generations` | `10` | 单张短期访问凭证最多能放行的新生成次数，须为正整数 |
 
 将站点域名添加到 Cloudflare Widget 的域名列表。Turnstile 支持 DNS-only 部署。服务端向 Cloudflare HTTPS Siteverify 发出验证，并在校验通过后核销令牌。
 
-注册和生成校验独立启停。开启任一项时都须配置 `site_key`、`secret_key`、`expected_hostnames`，并校验 `timeout_ms`。开启生成校验后，期限或次数先到的一项使凭证失效。每个网页窗口独立领取凭证，同一账号仍共用个人 Token 额度。
+启用后，注册和普通登录验证通过即为新会话签发短期访问凭证。同一登录会话的所有页面共用有效期和剩余次数。有效期到期或耗尽次数后，下一次新生成前需要重新验证。`auth.registration_enabled` 单独控制注册是否开放，关闭人机验证时仍可配置凭证有效期和次数。
+
+#### Turnstile 配置迁移
+
+1. 从实际部署使用的 JSON 配置中删除 `auth.turnstile.chat.enabled`，无论旧值为 `true` 或 `false`。新版在检测到该字段时会退出，并在启动日志中提示迁移。
+2. 设置 `auth.turnstile.enabled`。设为 `true` 时四个入口同时开启人机验证，并须填写 `site_key`、`secret_key` 和 `expected_hostnames`。设为 `false` 时四个入口均关闭人机验证。保留 `auth.registration_enabled` 和 `auth.turnstile.chat` 下的有效期、次数设置。
+3. 使用修改后的配置启动新版。已有普通会话和管理会话可继续使用。旧版页面持有的短期访问凭证在升级后失效。启用人机验证时，已有普通会话在下一次需要凭证的新生成时验证，管理员在下一次提交登录时验证。
 
 **安全设计要点：**
 - 用户密码采用随机盐 + scrypt 存储（`N=32768, r=8, p=3`，参照 [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)）。

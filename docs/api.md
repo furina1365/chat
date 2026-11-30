@@ -13,7 +13,7 @@
 
 | 接口 | JSON 输入 | 成功结果 |
 | --- | --- | --- |
-| GET /api/auth/config | 无 | registration_enabled、turnstile（enabled、chat_enabled、site_key） |
+| GET /api/auth/config | 无 | registration_enabled、turnstile（enabled、site_key） |
 | POST /api/auth/register | username、password，email 可选，启用 Turnstile 时需传 turnstile_token | 201，user、session_id、email_delivery（sent / failed / not_requested），并设置普通登录 Cookie |
 | POST /api/auth/chat-credential | turnstile_token | 200，expires_in（秒）、max_generations |
 | POST /api/auth/login | identifier、password，启用 Turnstile 时需传 turnstile_token | user、session_id，并设置普通登录 Cookie |
@@ -37,11 +37,13 @@
 
 普通 Cookie 在建立会话时设置，浏览器保留上限为 400 天，有效请求在服务端续期闲置时间。退出、撤销和改密在服务端使相关会话失效，浏览器可能继续携带失效 Cookie，直到重新登录或 Cookie 到期。普通业务与退出响应不改写 Cookie，因此旧会话的响应晚到时，浏览器仍使用新会话。
 
-关闭注册时返回 403 `registration_closed`。启用 Turnstile 后，注册和普通登录每次分别提交新取得的 `register` 和 `login` 动作令牌。缺少有效令牌、动作或域名不匹配及重复令牌返回 403 `turnstile_failed`。验证服务不可用时返回 503 `turnstile_unavailable`，带 `Retry-After: 1`。已有普通会话通过 `/api/auth/me` 恢复，无需新挑战。
+`turnstile.enabled` 同时控制注册、普通登录、管理登录和聊天生成的人机验证。关闭总开关时，注册、登录和聊天生成均可直接进行。注册是否开放由 `registration_enabled` 单独决定，关闭注册时返回 403 `registration_closed`。
 
-账号和聊天验证同时开启时，注册或普通登录成功会随新会话签发初始短期访问凭证。账号已确认创建但自动登录失败时，返回 `503 registration_session_failed`、`user` 和 `email_delivery`，用户可用新账号登录。投递失败仍可自动登录，注册时填写的邮箱需登录后验证并绑定。
+启用 Turnstile 后，注册和普通登录每次分别提交新取得的 `register` 和 `login` 动作令牌。缺少有效令牌、动作或域名不匹配及重复令牌返回 403 `turnstile_failed`。验证服务不可用时返回 503 `turnstile_unavailable`，带 `Retry-After: 1`。已有普通会话通过 `/api/auth/me` 恢复，无需新挑战。
 
-`POST /api/auth/chat-credential` 要求有效登录会话，并验证新取得的 `chat_credential` 动作令牌。服务端将短期访问凭证绑定当前登录会话，有效期从签发起固定计算，同一会话的页面共用剩余次数。已有凭证仍可用时，续签返回该凭证的信息并保留剩余次数和有效期。生成校验关闭时返回 `403 chat_credential_disabled`，挑战失败返回 `403 turnstile_failed`，签发服务不可用返回 `503 turnstile_unavailable`。
+启用 Turnstile 时，注册或普通登录成功会随新会话签发初始短期访问凭证。账号已确认创建但自动登录失败时，返回 `503 registration_session_failed`、`user` 和 `email_delivery`，用户可用新账号登录。投递失败仍可自动登录，注册时填写的邮箱需登录后验证并绑定。
+
+`POST /api/auth/chat-credential` 要求有效登录会话，并验证新取得的 `chat_credential` 动作令牌。服务端将短期访问凭证绑定当前登录会话，有效期从签发起固定计算，同一会话的页面共用剩余次数。已有凭证仍可用时，续签返回该凭证的信息并保留剩余次数和有效期。总开关关闭时返回 `403 chat_credential_disabled`，挑战失败返回 `403 turnstile_failed`，签发服务不可用返回 `503 turnstile_unavailable`。
 
 邮箱管理分两步：先调用 `/api/auth/password/verify` 验证当前密码，再发送验证码、绑定或解绑邮箱。验证记录仅用于当前账号、当前登录会话的邮箱操作，默认有效 300 秒，由 `auth.password_verification_seconds` 配置（1–3600 秒）。后续邮箱接口不再传密码；缺少验证或验证过期时返回 403 `reauthentication_required`，客户端返回密码验证页，登录会话仍然有效。更改密码后旧验证记录失效。前端离开邮箱设置时清空密码及本地验证状态，再次进入从密码验证开始。
 

@@ -38,7 +38,7 @@ class BrowserModel(CREDENTIAL["QUOTA"]["Model"]):
 
 
 def scenarios(binary, name, ports, model, env, chrome, *, protected):
-    config = CREDENTIAL["configuration"](ports, model, chat=protected, register=protected, ttl=TTL, uses=2)
+    config = CREDENTIAL["configuration"](ports, model, enabled=protected, ttl=TTL, uses=2)
     config["auth"]["secure_cookie"] = False
     config["models"][0]["timeout_ms"] = (TTL + 8) * 1000
     config["models"][0]["stream_idle_timeout_ms"] = (TTL + 6) * 1000
@@ -50,7 +50,7 @@ def scenarios(binary, name, ports, model, env, chrome, *, protected):
             # Seed pre-upgrade sessions for scenarios that start without a grant.
             legacy = deepcopy(config)
             legacy["server"]["port"] = REGISTRATION["server_config"](ports)["server"]["port"]
-            legacy["auth"]["turnstile"].update(enabled=False, chat={"enabled": False})
+            legacy["auth"]["turnstile"]["enabled"] = False
             session_port, session_process, _ = servers.enter_context(SSE.server_process(binary, legacy, env=env))
         client = REGISTRATION["chat_ready"](session_port, session_process)
         username = CREDENTIAL["sign_in"](client)

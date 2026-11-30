@@ -256,7 +256,6 @@ def _check_config_sanitization(label: str, cfg: dict, errors: list[str], *, stan
                 "expected_hostnames": [],
                 "timeout_ms": INTEGER_SETTING,
                 "chat": {
-                    "enabled": False,
                     "credential_ttl_seconds": INTEGER_SETTING,
                     "credential_max_generations": INTEGER_SETTING,
                 },

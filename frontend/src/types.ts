@@ -152,7 +152,7 @@ type Ok = { ok: boolean };
 type EmptyBody = Record<string, never>;
 export interface AuthConfig {
   registration_enabled: boolean;
-  turnstile: { enabled: boolean; chat_enabled: boolean; site_key: string };
+  turnstile: { enabled: boolean; site_key: string };
 }
 
 export interface Registration extends AuthenticatedSession {

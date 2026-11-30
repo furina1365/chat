@@ -323,7 +323,7 @@
     const config = await loadAuthConfig(true);
     if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed");
     signal.throwIfAborted();
-    if (!config.turnstile.chat_enabled) return;
+    if (!config.turnstile.enabled) return;
     if (chatVerification) return chatVerification.promise;
     const controller = new AbortController();
     const challengeStatus = $("#chat-turnstile-status");
@@ -1793,7 +1793,7 @@
     const last = messages.at(-1);
     const previousAnswer = last?.role === "assistant" ? last : void 0;
     const previous = matchingPendingReplyAction(conversation);
-    if (authConfig?.turnstile.chat_enabled && previous && "questionId" in previous && previous.previousAssistantId === previousAnswer?.id) return requestReply(conversation, previous, true);
+    if (authConfig?.turnstile.enabled && previous && "questionId" in previous && previous.previousAssistantId === previousAnswer?.id) return requestReply(conversation, previous, true);
     const context = previousAnswer ? messages.slice(0, -1) : messages;
     if (!validateChatContext(context)) return;
     const model = selectedModel(conversation);
@@ -1825,7 +1825,7 @@
   function reconcileUnconfirmedReply(conversation, request, error, refreshed, retry) {
     if (error.code === "chat_request_in_progress") return;
     const { id } = conversation;
-    const queueRejected = !authConfig?.turnstile.chat_enabled && error.status === 503 && error.code === "unavailable" && error.message === "\u6A21\u578B\u4EFB\u52A1\u961F\u5217\u5DF2\u6EE1\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
+    const queueRejected = !authConfig?.turnstile.enabled && error.status === 503 && error.code === "unavailable" && error.message === "\u6A21\u578B\u4EFB\u52A1\u961F\u5217\u5DF2\u6EE1\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
     const existingRequest = retry && error.status === 409 && error.code === "conflict" && error.message === "\u8BE5\u8BF7\u6C42\u5DF2\u5904\u7406\u6216\u6B63\u5728\u751F\u6210\uFF0C\u8BF7\u5237\u65B0\u5386\u53F2\u540E\u91CD\u8BD5\u3002";
     const recorded = queueRejected || existingRequest;
     const rejected = !retry && error.status !== void 0 && error.status >= 400 && error.status < 500;

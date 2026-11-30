@@ -12,12 +12,12 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
     router.Add(method, path, ApiHandler(auth, submit, config, access, std::move(handler)));
   };
   const auto public_config = detail::Json{{"registration_enabled", auth_config.registration_enabled},
-      {"turnstile", {{"enabled", auth_config.turnstile.enabled}, {"chat_enabled", auth_config.turnstile.chat.enabled},
-                     {"site_key", auth_config.turnstile.site_key}}}}.dump();
+      {"turnstile", {{"enabled", auth_config.turnstile.enabled}, {"site_key", auth_config.turnstile.site_key}}}}.dump();
   route("GET", "/api/auth/config", Access::Public, [public_config](const auto &, const auto &, const auto &response) {
     response->Reply("200 OK", public_config);
   });
-  const auto &submit_registration = auth_config.registration_enabled && auth_config.turnstile.enabled ? submit_turnstile : submit;
+  const auto &submit_verification = auth_config.turnstile.enabled ? submit_turnstile : submit;
+  const auto &submit_registration = auth_config.registration_enabled ? submit_verification : submit;
   router.Add("POST", "/api/auth/register", ApiHandler(auth, submit_registration, config, Access::Public, [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"username", "password", "email", "turnstile_token"});
     std::optional<std::string> email;
@@ -40,8 +40,7 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
     detail::OrdinarySessionCookie(response, config, result.session->token);
     response->Reply("201 Created", payload.dump());
   }));
-  const auto &submit_credential = auth_config.turnstile.chat.enabled ? submit_turnstile : submit;
-  router.Add("POST", "/api/auth/chat-credential", ApiHandler(auth, submit_credential, config, Access::Authenticated,
+  router.Add("POST", "/api/auth/chat-credential", ApiHandler(auth, submit_verification, config, Access::Authenticated,
       [&auth](const auto &context, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"turnstile_token"});
     const auto submitted_token = body.find("turnstile_token");
@@ -50,8 +49,7 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
     response->Reply("200 OK", detail::Json{{"expires_in", credential.expires_in.count()},
         {"max_generations", credential.max_generations}}.dump());
   }));
-  const auto &submit_login = auth_config.turnstile.enabled ? submit_turnstile : submit;
-  router.Add("POST", "/api/auth/login", ApiHandler(auth, submit_login, config, Access::Public,
+  router.Add("POST", "/api/auth/login", ApiHandler(auth, submit_verification, config, Access::Public,
       [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"identifier", "password", "turnstile_token"});
     const auto submitted_token = body.find("turnstile_token");

@@ -78,21 +78,22 @@ void LoadTurnstile(const Json &object, auth::TurnstileConfig &config)
 {
   const std::string prefix = "auth.turnstile.";
   CheckFields(object, "auth.turnstile", {"enabled", "site_key", "secret_key", "expected_hostnames", "timeout_ms", "chat"});
-  config.enabled = ReadBool(object, "enabled", config.enabled, prefix);
-  config.site_key = ReadString(object, "site_key", config.site_key, prefix, true);
-  config.secret_key = ReadString(object, "secret_key", config.secret_key, prefix, true);
-  config.timeout = std::chrono::milliseconds(ReadNumber(object, "timeout_ms", config.timeout.count(), 1000, prefix, 30000));
   if (object.contains("chat"))
   {
     const auto &chat = object.at("chat");
     const auto chat_prefix = prefix + "chat.";
-    CheckFields(chat, prefix + "chat", {"enabled", "credential_ttl_seconds", "credential_max_generations"});
-    config.chat.enabled = ReadBool(chat, "enabled", config.chat.enabled, chat_prefix);
+    if (chat.contains("enabled"))
+      throw std::runtime_error("Remove auth.turnstile.chat.enabled and set auth.turnstile.enabled to control Turnstile for registration, user login, admin login, and chat generation");
+    CheckFields(chat, prefix + "chat", {"credential_ttl_seconds", "credential_max_generations"});
     config.chat.credential_ttl = std::chrono::seconds(
         ReadNumber(chat, "credential_ttl_seconds", config.chat.credential_ttl.count(), 1, chat_prefix));
     config.chat.credential_max_generations =
         ReadNumber(chat, "credential_max_generations", config.chat.credential_max_generations, 1, chat_prefix);
   }
+  config.enabled = ReadBool(object, "enabled", config.enabled, prefix);
+  config.site_key = ReadString(object, "site_key", config.site_key, prefix, true);
+  config.secret_key = ReadString(object, "secret_key", config.secret_key, prefix, true);
+  config.timeout = std::chrono::milliseconds(ReadNumber(object, "timeout_ms", config.timeout.count(), 1000, prefix, 30000));
 
   if (object.contains("expected_hostnames"))
   {
@@ -111,7 +112,7 @@ void LoadTurnstile(const Json &object, auth::TurnstileConfig &config)
     }
   }
 
-  if (!config.enabled && !config.chat.enabled) return;
+  if (!config.enabled) return;
   constexpr auto key_characters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
   if (config.site_key.empty() || config.site_key.size() > 2048 || config.site_key.find_first_not_of(key_characters) != config.site_key.npos)
     throw std::runtime_error(prefix + "site_key must be a Turnstile site key");

@@ -98,14 +98,13 @@ namespace auth
       user = detail::ReadUser(row);
       if (user.disabled || db::Text(row, 5) != hash)
         throw Error{ErrorCode::Forbidden, "账号状态已变化。"};
-      const auto &turnstile = impl_->config.turnstile;
-      return detail::Take(impl_->CreateSession(user.id, user_agent, replaced_token, turnstile.enabled && turnstile.chat.enabled));
+      return detail::Take(impl_->CreateSession(user.id, user_agent, replaced_token));
     });
     if (auto *ticket = std::get_if<SessionTicket>(&session))
       return Registration{std::move(user), delivery, std::move(*ticket)};
     return Registration{std::move(user), delivery, std::nullopt}; });
   }
-  bool Auth::ChatCredentialEnabled() const { return impl_->config.turnstile.chat.enabled; }
+  bool Auth::ChatCredentialEnabled() const { return impl_->config.turnstile.enabled; }
   Result<ChatCredential> Auth::IssueChatCredential(const AuthContext &context, const std::string &turnstile_token)
   {
     return detail::Guard<ChatCredential>([&] {
@@ -151,7 +150,7 @@ namespace auth
     auto user = detail::ReadUser(rows.values.front());
     if (user.disabled) throw Error{ErrorCode::Forbidden, "账号已停用。"};
     // 持有用户行锁直到 Redis 完成会话切换，随后由连接析构释放锁。
-    auto ticket = detail::Take(impl_->CreateSession(user.id, user_agent, replaced_token, turnstile.enabled && turnstile.chat.enabled));
+    auto ticket = detail::Take(impl_->CreateSession(user.id, user_agent, replaced_token));
     return LoginResult{user, ticket}; });
   }
   Result<User> Auth::Get(const AuthContext &context)

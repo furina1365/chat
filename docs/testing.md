@@ -409,7 +409,7 @@ python3 scripts/test-register-turnstile.py \
 
 ### 9.7 模型生成短期访问凭证回归
 
-沿用带本地 Siteverify 入口的双后端二进制。用例覆盖开关组合、会话绑定、固定有效期、并发扣次、队列已满、排队后额度拒绝和同一请求重试。
+沿用带本地 Siteverify 入口的双后端二进制。用例覆盖会话绑定、固定有效期、并发扣次、队列已满、排队后额度拒绝和同一请求重试。
 
 ```bash
 python3 scripts/test-chat-credential.py \
@@ -444,6 +444,28 @@ NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-user-login-tu
   --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
   --browser /usr/bin/chromium
 ```
+
+### 9.10 管理登录 Turnstile 回归
+
+HTTP 用例覆盖管理登录动作令牌、验证失败和服务不可用、登录限流、普通与管理会话独立及慢速验证期间的会话和历史读取。浏览器用例覆盖开启与关闭时的登录表单、失败后重试、刷新恢复与退出后重新验证。
+
+```bash
+NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-admin-turnstile.py \
+  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
+  --browser /usr/bin/chromium
+```
+
+### 9.11 Turnstile 总开关与配置迁移回归
+
+真实 HTTP 用例核对同一份公开配置、总开关两种状态下的四个入口、注册开放状态与凭证参数、旧字段的启动提示，以及升级时恢复普通会话和管理会话。升级用例保留旧版签发凭证的 Redis 数据，验证已有历史可回放、新生成需续签，管理会话在下一次登录时才需验证。
+
+```bash
+python3 scripts/test-chat-credential.py \
+  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
+  --case legacy_config_error --case public_config --case pre_upgrade_session
+```
+
+浏览器覆盖使用 9.7、9.9 和 9.10 的命令。在两种总开关状态下验证注册后直接登录、普通登录、管理登录、注册和普通登录后的首次生成，以及开启时聊天续签后恢复原请求。
 
 ## 10. 执行记录模板
 

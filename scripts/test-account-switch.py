@@ -29,14 +29,18 @@ def configure_admin(config):
     config["auth"]["admin_password_hash"] = f"scrypt$32768$8$3${salt}${digest}"
 
 
-def register(client):
+def register(client, *, protected=False):
     username = "switch_" + uuid.uuid4().hex[:16]
-    client.api("/api/auth/register", 201, {"username": username, "password": PASSWORD})
+    body = {"username": username, "password": PASSWORD}
+    if protected:
+        body["turnstile_token"] = "register-" + uuid.uuid4().hex
+    client.api("/api/auth/register", 201, body)
     return username
 
 
 def login(client, username, *, password=PASSWORD, status=200):
-    return client.api("/api/auth/login", status, {"identifier": username, "password": password})
+    return client.api("/api/auth/login", status, {"identifier": username, "password": password,
+                                                  "turnstile_token": "login-" + uuid.uuid4().hex})
 
 
 def cookie_value(set_cookie):
@@ -50,14 +54,13 @@ def check_account(client, username):
 
 def session_isolation(port, process):
     browser = REGISTRATION["chat_ready"](port, process)
-    first, second = register(browser), register(browser)
+    first, second = register(browser, protected=True), register(browser, protected=True)
     backup = SSE.Chat(port, process)
     backup.cookie = cookie_value(login(backup, first)[1])
     original = SSE.Chat(port, process)
     original.cookie = cookie_value(login(original, first)[1])
-    CREDENTIAL["issue"](original)
-    CREDENTIAL["issue"](backup)
-    _, admin_cookie = browser.api("/api/admin/login", 200, {"password": ADMIN_PASSWORD})
+    _, admin_cookie = browser.api("/api/admin/login", 200, {"password": ADMIN_PASSWORD,
+                                                            "turnstile_token": "admin_login-" + uuid.uuid4().hex})
     browser.cookie = f"{original.cookie}; {cookie_value(admin_cookie)}"
 
     failure, cookie = login(browser, second, password="incorrect password", status=401)
@@ -79,7 +82,7 @@ def session_isolation(port, process):
 
 def idle_expiry(port, process):
     client = REGISTRATION["chat_ready"](port, process)
-    username = register(client)
+    username = register(client, protected=True)
     _, session_cookie = login(client, username)
     client.cookie = cookie_value(session_cookie)
     for _ in range(3):
@@ -91,7 +94,7 @@ def idle_expiry(port, process):
 
 
 def browser_scenarios(binary, name, ports, model, env, chromium):
-    config = CREDENTIAL["configuration"](ports, model, chat=False)
+    config = CREDENTIAL["configuration"](ports, model, enabled=False)
     config["auth"]["secure_cookie"] = False
     with SSE.server_process(binary, config, env=env, serve_frontend=True) as (port, process, _):
         ready = REGISTRATION["chat_ready"](port, process)

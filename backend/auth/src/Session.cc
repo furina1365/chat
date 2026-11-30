@@ -20,7 +20,7 @@ namespace auth
     }
   }
   Result<SessionTicket> Auth::Impl::CreateSession(UserId user_id, const std::string &user_agent,
-                                                 const std::string &replaced_token, bool issue_initial_grant)
+                                                 const std::string &replaced_token)
   {
     return detail::Guard<SessionTicket>([&]
                                         {
@@ -60,7 +60,7 @@ namespace auth
     if (!replaced_id.empty()) args.push_back(prefix + ":" + replaced_id);
     const auto &chat = config.turnstile.chat;
     args.insert(args.end(), {user, detail::Random(16), std::to_string(config.session_idle_timeout.count() * 1000),
-        id, UserAgent(user_agent), devices, replaced_id, issue_initial_grant ? detail::Random() : std::string{},
+        id, UserAgent(user_agent), devices, replaced_id, config.turnstile.enabled ? detail::Random() : std::string{},
         std::to_string(chat.credential_ttl.count()), std::to_string(chat.credential_max_generations)});
     db::RedisReply reply;
     try { reply = db::Command(redis, args); }

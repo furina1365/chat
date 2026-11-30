@@ -279,7 +279,7 @@ async function verifyChatForRequest(epoch: number, signal: AbortSignal): Promise
   const config = await loadAuthConfig(true);
   if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed');
   signal.throwIfAborted();
-  if (!config.turnstile.chat_enabled) return;
+  if (!config.turnstile.enabled) return;
   if (chatVerification) return chatVerification.promise;
 
   const controller = new AbortController();
@@ -1687,7 +1687,7 @@ function regenerateReply(conversation: Conversation) {
   const last = messages.at(-1);
   const previousAnswer = last?.role === 'assistant' ? last : undefined;
   const previous = matchingPendingReplyAction(conversation);
-  if (authConfig?.turnstile.chat_enabled && previous && 'questionId' in previous
+  if (authConfig?.turnstile.enabled && previous && 'questionId' in previous
     && previous.previousAssistantId === previousAnswer?.id) return requestReply(conversation, previous, true);
   const context = previousAnswer ? messages.slice(0, -1) : messages;
   if (!validateChatContext(context)) return;
@@ -1719,7 +1719,7 @@ function reconcileUnconfirmedReply(
   if (error.code === 'chat_request_in_progress') return;
   const { id } = conversation;
   // 开启校验时，队列拒绝会撤回历史占位。
-  const queueRejected = !authConfig?.turnstile.chat_enabled && error.status === 503 && error.code === 'unavailable'
+  const queueRejected = !authConfig?.turnstile.enabled && error.status === 503 && error.code === 'unavailable'
     && error.message === '模型任务队列已满，请稍后重试。';
   const existingRequest = retry && error.status === 409 && error.code === 'conflict'
     && error.message === '该请求已处理或正在生成，请刷新历史后重试。';

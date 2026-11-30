@@ -102,6 +102,8 @@ async function registerAndSend(context) {
   await page.locator('#auth-confirm').fill(password);
   if (ttl !== 'off') {
     await page.locator('#auth-turnstile').getByRole('button', { name: '通过测试验证', exact: true }).click();
+  } else {
+    assert.equal(await page.locator('#auth-turnstile').isVisible(), false);
   }
   await page.locator('#auth-submit').click();
   await page.locator('#prompt:enabled').waitFor({ timeout: 5000 });
@@ -279,8 +281,8 @@ async function refreshStaleChatConfig(context) {
   const { page, trace } = await openPage(context, false, (page) => page.route('**/api/auth/config', async (route) => {
     const response = await route.fetch();
     const config = await response.json();
-    assert.equal(config.turnstile.chat_enabled, true);
-    if (++configReads === 1) config.turnstile.chat_enabled = false;
+    assert.deepEqual(config.turnstile, { enabled: true, site_key: 'fixture-site-key' });
+    if (++configReads === 1) config.turnstile.enabled = false;
     await route.fulfill({ response, json: config });
   }));
   await send(page, 'protection enabled after page load');

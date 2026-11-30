@@ -333,6 +333,7 @@ sudo nginx -t && sudo systemctl reload nginx
 ## 5. 升级与多实例部署
 
 - **版本升级**：备份配置与数据库，停止应用并解压新版包，应用所需的数据库迁移后再启动新版。
+- **Turnstile 配置升级**：启动新版前删除旧 `auth.turnstile.chat.enabled`，并设置 `auth.turnstile.enabled`。[Turnstile 配置迁移](configuration.md#turnstile-配置迁移)
 - 已显式配置的 `server.host`（包括 `0.0.0.0`）在升级后继续生效。同机 Nginx 部署若要改为只监听本机，删除该字段或将其设为 `127.0.0.1`，然后重启应用。
 - **水平扩展多实例**：
   - 多个 `server` 实例可部署在不同端口或主机上，前置 Nginx 做负载均衡。

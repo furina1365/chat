@@ -38,7 +38,7 @@ def register(client):
 
 
 def challenge_required(binary, ports, model, siteverify, env):
-    config = CREDENTIAL["configuration"](ports, model, register=True)
+    config = CREDENTIAL["configuration"](ports, model)
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         account = REGISTRATION["chat_ready"](port, process)
         username = register(account)
@@ -50,7 +50,7 @@ def challenge_required(binary, ports, model, siteverify, env):
 
 
 def enabled_login(binary, ports, model, env):
-    config = CREDENTIAL["configuration"](ports, model, register=True, uses=1)
+    config = CREDENTIAL["configuration"](ports, model, uses=1)
     config["server"]["business_threads"] = 1
     config["mysql"]["pool_size"] = 1
     config["auth"]["login_attempts"] = 20
@@ -94,7 +94,7 @@ def enabled_login(binary, ports, model, env):
 
 
 def verification_does_not_block_history(binary, ports, model, siteverify, env):
-    config = CREDENTIAL["configuration"](ports, model, register=True)
+    config = CREDENTIAL["configuration"](ports, model)
     config["server"]["business_threads"] = 1
     config["mysql"]["pool_size"] = 1
     with SSE.server_process(binary, config, env=env) as (port, process, _):
@@ -118,7 +118,7 @@ def verification_does_not_block_history(binary, ports, model, siteverify, env):
 
 
 def rate_limited_and_disabled(binary, ports, model, siteverify, env):
-    config = CREDENTIAL["configuration"](ports, model, register=True)
+    config = CREDENTIAL["configuration"](ports, model)
     config["auth"]["login_attempts"] = 1
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
@@ -127,7 +127,7 @@ def rate_limited_and_disabled(binary, ports, model, siteverify, env):
         login(client, username, 429, token="login-rate-limited", code="rate_limited")
         assert not siteverify.tokens["login-rate-limited"], siteverify.tokens
 
-    config = CREDENTIAL["configuration"](ports, model, chat=False, register=False)
+    config = CREDENTIAL["configuration"](ports, model, enabled=False)
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         username = register(client)
@@ -138,7 +138,7 @@ def rate_limited_and_disabled(binary, ports, model, siteverify, env):
 
 
 def browser_regression(binary, ports, model, env, browser, protected, screenshot):
-    config = CREDENTIAL["configuration"](ports, model, chat=protected, register=protected)
+    config = CREDENTIAL["configuration"](ports, model, enabled=protected)
     config["auth"]["secure_cookie"] = False
     with SSE.server_process(binary, config, env=env, serve_frontend=True) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)

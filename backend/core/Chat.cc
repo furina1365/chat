@@ -263,7 +263,7 @@ int RunChatServer(const ServerConfig &config)
   quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota", config.personal_token_quota,
                       config.site_token_quota);
   ChatWorkers business(config.business_threads, config.business_queue_size);
-  ChatWorkers turnstile(config.auth.turnstile.enabled || config.auth.turnstile.chat.enabled ? 2 : 0, 8);
+  ChatWorkers turnstile(config.auth.turnstile.enabled ? 2 : 0, 8);
   ChatWorkers workers(config.worker_threads, config.model_queue_size, true);
   chat::SubmitTask business_tasks = [&business](auto task) { return business.Submit(std::move(task)); };
   chat::SubmitTask turnstile_tasks = [&turnstile](auto task) { return turnstile.Submit(std::move(task)); };

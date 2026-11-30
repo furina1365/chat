@@ -192,6 +192,8 @@ cmake --build build -j
 
 ### 4. Docker 快速启动
 
+升级到使用 Turnstile 总开关的版本时，从现有配置中删除 `auth.turnstile.chat.enabled` 并设置 `auth.turnstile.enabled`。`true` 同时开启注册、普通登录、管理登录和聊天生成的人机验证，并要求配置站点密钥、服务端密钥和域名。`false` 关闭这四处验证。`auth.turnstile.chat` 下的 `credential_ttl_seconds` 和 `credential_max_generations` 可继续保留。[Turnstile 配置迁移](docs/configuration.md#turnstile-配置迁移)
+
 直接从 [GitHub Releases](https://github.com/furina1365/chat/releases) 下载 `chat-deploy-vX.Y.Z.tar.gz` 与 `SHA256SUMS.txt` 并拉取预构建双架构镜像（`ghcr.io/furina1365/chat`，支持 `linux/amd64` 与 `linux/arm64`）。提供两种开箱即用的运行方式（升级迁移、本地源码构建 `compose.build.yaml`、离线打包与 Nginx HTTPS 见 [生产部署指南](docs/deployment.md)）：
 
 **方式 A：复用宿主机 MySQL 与 Redis（默认，`compose.yaml`）**
