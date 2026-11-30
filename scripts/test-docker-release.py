@@ -110,12 +110,12 @@ class ReleaseBundleTest(unittest.TestCase):
             copy_repo_subset(tmp_root)
             standalone_path = tmp_root / "config.standalone.json.example"
             cfg = json.loads(standalone_path.read_text(encoding="utf-8"))
-            cfg["auth"]["unexpected_extra_key"] = True
+            del cfg["auth"]["registration_enabled"]
             standalone_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
 
             errors = check_repo(tmp_root)
             self.assertTrue(errors)
-            self.assertIn("unexpected_extra_key", "\n".join(errors))
+            self.assertIn("auth.registration_enabled", "\n".join(errors))
 
     def test_check_repo_detects_non_allowed_value_drift(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -140,18 +140,27 @@ class ReleaseBundleTest(unittest.TestCase):
                 "config.json.example",
                 lambda cfg: cfg["server"].__setitem__("enable_test_routes", 0),
             ),
-            "real_api_key": ("config.json.example", lambda cfg: cfg["models"][0].__setitem__("api_key", "sk-live-123")),
+            "unapproved_api_key": (
+                "config.json.example",
+                lambda cfg: cfg["models"][0].__setitem__("api_key", "unapproved-model-key"),
+            ),
             "bare_api_key": (
                 "config.json.example",
                 lambda cfg: cfg["models"][0].__setitem__("api_key", "replace-with-your-"),
             ),
-            "real_model": ("config.json.example", lambda cfg: cfg["models"][0].__setitem__("model", "deepseek-reasoner")),
+            "unapproved_model": (
+                "config.json.example",
+                lambda cfg: cfg["models"][0].__setitem__("model", "unapproved-model"),
+            ),
             "bare_model": ("config.json.example", lambda cfg: cfg["models"][0].__setitem__("model", "example-")),
-            "real_provider": ("config.json.example", lambda cfg: cfg["models"][0].__setitem__("provider", "openai")),
+            "unapproved_provider": (
+                "config.json.example",
+                lambda cfg: cfg["models"][0].__setitem__("provider", "unapproved-provider"),
+            ),
             "bare_provider": ("config.json.example", lambda cfg: cfg["models"][0].__setitem__("provider", "example-")),
             "non_invalid_base_url": (
                 "config.json.example",
-                lambda cfg: cfg["models"][0].__setitem__("base_url", "https://api.openai.com/v1"),
+                lambda cfg: cfg["models"][0].__setitem__("base_url", "https://api.example.com/v1"),
             ),
             "bare_invalid_base_url": (
                 "config.json.example",
@@ -240,6 +249,70 @@ class ReleaseBundleTest(unittest.TestCase):
                         lines.append(line)
                 env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
                 self.assertTrue(check_repo(tmp_root), f"Expected check_repo failure for {env_key}")
+
+    def _assert_template_rejected(self, root: Path, marker: str, diagnostic: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "dist"
+            commands = (
+                ("check",),
+                ("package", "--tag", "v0.1.0", "--output-dir", str(out_dir)),
+            )
+            for command in commands:
+                with self.subTest(command=command[0]):
+                    result = subprocess.run(
+                        [sys.executable, str(SCRIPT), *command, "--root", str(root)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(diagnostic, result.stderr)
+                    self.assertNotIn(marker, result.stdout + result.stderr)
+            self.assertFalse(out_dir.exists())
+
+    def test_release_rejects_unapproved_env_content_without_logging_values(self):
+        marker = "synthetic-review-marker"
+        changes = (
+            ("extra key", "", f"UNAPPROVED_API_KEY={marker}\n"),
+            ("duplicate key", "MYSQL_PASSWORD=", f"MYSQL_PASSWORD={marker}\nMYSQL_PASSWORD="),
+            ("extra comment", "", f"# {marker}\n"),
+            ("database user", "MYSQL_USER=chat", f"MYSQL_USER={marker}"),
+            ("password with placeholder prefix", "your-mysql-password", f"your-{marker}"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            copy_repo_subset(root)
+            path = root / ".env.standalone.example"
+            original = path.read_text(encoding="utf-8")
+            for case, old, new in changes:
+                with self.subTest(case=case):
+                    updated = original.replace(old, new, 1) if old else original + new
+                    path.write_text(updated, encoding="utf-8")
+                    self._assert_template_rejected(root, marker, path.name)
+
+    def test_release_rejects_unsafe_json_placeholders_without_logging_values(self):
+        marker = "synthetic-review-marker"
+        changes = (
+            ("URL query", "https://api.example.invalid/v1", f"https://api.example.invalid/v1?token={marker}", "base_url"),
+            ("model with placeholder prefix", "example-model", f"example-{marker}", "model"),
+            ("key with placeholder prefix", "your-model-api-key", f"your-{marker}", "api_key"),
+            ("namespace with placeholder prefix", "example:auth:account", f"example:{marker}", "key_namespace"),
+            ("database username", '"example_user"', f'"{marker}"', "mysql.username"),
+            ("duplicate key", '"api_key":', f'"api_key": "{marker}",\n      "api_key":', "duplicate"),
+            ("extra shared string field", '"models": [', f'"unapproved": "{marker}",\n  "models": [', "unapproved"),
+            ("marker in unapproved key", '"server": {', f'"server": {{\n    "{marker}": 1,', "server"),
+            ("string in tuning field", '"port": 53411', f'"port": "{marker}"', "server.port"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            copy_repo_subset(root)
+            paths = [root / name for name in ("config.json.example", "config.standalone.json.example")]
+            originals = [path.read_text(encoding="utf-8") for path in paths]
+            for case, old, new, diagnostic in changes:
+                with self.subTest(case=case):
+                    for path, original in zip(paths, originals):
+                        path.write_text(original.replace(old, new, 1), encoding="utf-8")
+                    self._assert_template_rejected(root, marker, diagnostic)
 
     def test_check_repo_rejects_missing_frontend_and_exposed_db_port(self):
         with tempfile.TemporaryDirectory() as tmp:

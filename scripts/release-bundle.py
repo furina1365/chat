@@ -18,7 +18,6 @@ import sys
 import tarfile
 import tempfile
 import time
-import urllib.parse
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +32,22 @@ ALLOWED_STANDALONE_DIFFS = {
     "mysql.username": "chat",
     "redis.host": "redis",
 }
+
+MYSQL_PASSWORD_PLACEHOLDER = "replace-with-your-mysql-password"
+STANDALONE_ENV_TEMPLATE = f"""\
+MYSQL_DATABASE={ALLOWED_STANDALONE_DIFFS["mysql.database"]}
+MYSQL_USER={ALLOWED_STANDALONE_DIFFS["mysql.username"]}
+MYSQL_PASSWORD={MYSQL_PASSWORD_PLACEHOLDER}
+MYSQL_ROOT_PASSWORD=replace-with-your-mysql-root-password
+
+# Optional overrides for compose.standalone.yaml
+# CHAT_IMAGE_TAG=latest
+# CHAT_LISTEN_ADDR=127.0.0.1
+# CHAT_PORT=53411
+"""
+
+INTEGER_SETTING = (int,)
+OPTIONAL_NUMBER_SETTING = (int, float, type(None))
 
 REQUIRED_FRONTEND_FILES = (
     "frontend/index.html",
@@ -101,14 +116,33 @@ def _join_path(prefix: str, key: str) -> str:
     return f"{prefix}.{key}" if prefix else key
 
 
+class DuplicateTemplateKeyError(ValueError):
+    """A JSON object in a release template repeats a key."""
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise DuplicateTemplateKeyError
+        result[key] = value
+    return result
+
+
 def _load_json_dict(path: Path, errors: list[str]) -> dict | None:
     if not path.is_file():
         errors.append(f"Missing required template: {path.name}")
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        errors.append(f"Failed to parse {path.name} as JSON: {exc}")
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_json_object)
+    except DuplicateTemplateKeyError:
+        errors.append(f"{path.name} contains duplicate JSON keys")
+        return None
+    except json.JSONDecodeError as exc:
+        errors.append(f"{path.name} contains invalid JSON at line {exc.lineno}, column {exc.colno}")
+        return None
+    except (OSError, ValueError):
+        errors.append(f"Failed to read {path.name} as JSON")
         return None
     if not isinstance(data, dict):
         errors.append(f"{path.name} must contain a top-level JSON object")
@@ -140,132 +174,154 @@ def _compare_templates(base: object, standalone: object, path: str, errors: list
         for idx, (left, right) in enumerate(zip(base, standalone)):
             _compare_templates(left, right, f"{path}[{idx}]", errors)
         return
-    if path in ALLOWED_STANDALONE_DIFFS:
-        expected = ALLOWED_STANDALONE_DIFFS[path]
-        if standalone != expected:
-            errors.append(f"Standalone config field {path} must be {expected!r}")
-    elif base != standalone:
+    if path not in ALLOWED_STANDALONE_DIFFS and base != standalone:
         errors.append(
             f"Value drift at {path}: config.json.example and config.standalone.json.example must match"
         )
 
 
-def _has_prefix_with_suffix(value: object, prefix: str) -> bool:
-    """Return True if value starts with prefix followed by non-whitespace characters."""
-    return isinstance(value, str) and value.startswith(prefix) and bool(value[len(prefix):].strip())
+def _check_template_fields(value: object, expected: dict, label: str, errors: list[str]) -> None:
+    if not isinstance(value, dict):
+        errors.append(f"{label} must be an object")
+        return
+    if value.keys() - expected.keys():
+        errors.append(f"{label} contains an unapproved field")
+    for key, placeholder in expected.items():
+        field = f"{label}.{key}"
+        actual = value.get(key)
+        if isinstance(placeholder, dict):
+            _check_template_fields(actual, placeholder, field, errors)
+        elif isinstance(placeholder, tuple):
+            if key in value and type(actual) not in placeholder:
+                errors.append(f"{field} must use its approved setting type")
+        elif type(actual) is not type(placeholder) or actual != placeholder:
+            errors.append(f"{field} must match its approved template value")
 
 
-def _check_config_sanitization(label: str, cfg: dict, errors: list[str]) -> None:
-    server = cfg.get("server")
-    if not isinstance(server, dict):
-        errors.append(f"{label}: server must be an object")
-    elif server.get("enable_test_routes") is not False:
-        errors.append(f"{label}: server.enable_test_routes must be false")
+def _check_config_sanitization(label: str, cfg: dict, errors: list[str], *, standalone: bool = False) -> None:
+    host_fields = {
+        "server.host": "127.0.0.1",
+        "mysql.host": "127.0.0.1",
+        "mysql.database": "example_db",
+        "mysql.username": "example_user",
+        "redis.host": "127.0.0.1",
+    }
+    if standalone:
+        host_fields.update(ALLOWED_STANDALONE_DIFFS)
 
-    mysql = cfg.get("mysql")
-    if not isinstance(mysql, dict):
-        errors.append(f"{label}: mysql must be an object")
-    elif not _has_prefix_with_suffix(mysql.get("password"), "replace-with-your-"):
-        errors.append(f"{label}: mysql.password must start with 'replace-with-your-' followed by a non-empty suffix")
-
-    redis = cfg.get("redis")
-    if not isinstance(redis, dict):
-        errors.append(f"{label}: redis must be an object")
-    else:
-        for empty_field in ("username", "password"):
-            if redis.get(empty_field) != "":
-                errors.append(f"{label}: redis.{empty_field} must be empty string")
-
-    auth = cfg.get("auth")
-    if not isinstance(auth, dict):
-        errors.append(f"{label}: auth must be an object")
-    else:
-        if auth.get("admin_password_hash") != "":
-            errors.append(f"{label}: auth.admin_password_hash must be empty string")
-        for field in ("key_namespace", "session_namespace"):
-            if not _has_prefix_with_suffix(auth.get(field), "example:"):
-                errors.append(f"{label}: auth.{field} must start with 'example:' followed by a non-empty suffix")
-        if not _has_prefix_with_suffix(auth.get("cookie_name"), "example_"):
-            errors.append(f"{label}: auth.cookie_name must start with 'example_' followed by a non-empty suffix")
-        if auth.get("secure_cookie") is not True:
-            errors.append(f"{label}: auth.secure_cookie must be true")
-        if auth.get("allowed_origins") != []:
-            errors.append(f"{label}: auth.allowed_origins must be []")
-
-    email = cfg.get("email")
-    if not isinstance(email, dict):
-        errors.append(f"{label}: email must be an object")
-    else:
-        if not _has_prefix_with_suffix(email.get("key_namespace"), "example:"):
-            errors.append(f"{label}: email.key_namespace must start with 'example:' followed by a non-empty suffix")
-        smtp = email.get("smtp")
-        if not isinstance(smtp, dict):
-            errors.append(f"{label}: email.smtp must be an object")
-        else:
-            for empty_field in ("host", "username", "from_address", "from_name", "ca_file", "password"):
-                if smtp.get(empty_field) != "":
-                    errors.append(f"{label}: email.smtp.{empty_field} must be empty string")
+    # Tuning fields may vary within their declared types. String fields use fixed values.
+    sections = {
+        "server": {
+            "host": host_fields["server.host"],
+            "port": INTEGER_SETTING,
+            "enable_test_routes": False,
+            "io_threads": INTEGER_SETTING,
+            "worker_threads": INTEGER_SETTING,
+            "business_threads": INTEGER_SETTING,
+            "business_queue_size": INTEGER_SETTING,
+            "model_queue_size": INTEGER_SETTING,
+            "generation_lease_ms": INTEGER_SETTING,
+            "personal_token_quota": INTEGER_SETTING,
+            "site_token_quota": INTEGER_SETTING,
+        },
+        "mysql": {
+            "host": host_fields["mysql.host"],
+            "port": INTEGER_SETTING,
+            "database": host_fields["mysql.database"],
+            "username": host_fields["mysql.username"],
+            "password": MYSQL_PASSWORD_PLACEHOLDER,
+            "pool_size": INTEGER_SETTING,
+            "acquire_timeout_ms": INTEGER_SETTING,
+            "connect_timeout_seconds": INTEGER_SETTING,
+            "io_timeout_seconds": INTEGER_SETTING,
+        },
+        "redis": {
+            "host": host_fields["redis.host"],
+            "port": INTEGER_SETTING,
+            "username": "",
+            "password": "",
+            "database": INTEGER_SETTING,
+            "pool_size": INTEGER_SETTING,
+            "acquire_timeout_ms": INTEGER_SETTING,
+            "connect_timeout_ms": INTEGER_SETTING,
+            "io_timeout_ms": INTEGER_SETTING,
+        },
+        "auth": {
+            "admin_password_hash": "",
+            "registration_enabled": (bool,),
+            "min_password_length": INTEGER_SETTING,
+            "max_password_length": INTEGER_SETTING,
+            "key_namespace": "example:auth:account",
+            "login_attempts": INTEGER_SETTING,
+            "login_window_seconds": INTEGER_SETTING,
+            "operation_attempts": INTEGER_SETTING,
+            "operation_window_seconds": INTEGER_SETTING,
+            "password_verification_seconds": INTEGER_SETTING,
+            "session_namespace": "example:auth:session",
+            "session_idle_seconds": INTEGER_SETTING,
+            "cookie_name": "example_chat_session",
+            "secure_cookie": True,
+            "allowed_origins": [],
+        },
+        "email": {
+            "key_namespace": "example:auth:email",
+            "code_timeout_seconds": INTEGER_SETTING,
+            "resend_interval_seconds": INTEGER_SETTING,
+            "max_code_attempts": INTEGER_SETTING,
+            "smtp": {
+                "host": "",
+                "port": INTEGER_SETTING,
+                "security": "tls",
+                "username": "",
+                "from_address": "",
+                "from_name": "",
+                "ca_file": "",
+                "timeout_ms": INTEGER_SETTING,
+                "password": "",
+            },
+        },
+    }
+    for section, placeholders in sections.items():
+        _check_template_fields(cfg.get(section), placeholders, f"{label}: {section}", errors)
+    if cfg.keys() - sections.keys() - {"models"}:
+        errors.append(f"{label} contains an unapproved field at the top level")
 
     models = cfg.get("models")
     if not isinstance(models, list) or not models:
         errors.append(f"{label}: models must be a non-empty array")
         return
+    model_placeholders = {
+        "api": "openai-completions",
+        "provider": "example-provider",
+        "model": "example-model",
+        "base_url": "https://api.example.invalid/v1",
+        "api_key": "replace-with-your-model-api-key",
+        "max_output_tokens": INTEGER_SETTING,
+        "temperature": OPTIONAL_NUMBER_SETTING,
+        "top_p": OPTIONAL_NUMBER_SETTING,
+        "timeout_ms": INTEGER_SETTING,
+        "connect_timeout_ms": INTEGER_SETTING,
+        "stream_idle_timeout_ms": INTEGER_SETTING,
+        "max_response_bytes": INTEGER_SETTING,
+        "max_stream_bytes": INTEGER_SETTING,
+        "max_sse_event_bytes": INTEGER_SETTING,
+    }
     for idx, entry in enumerate(models):
-        if not isinstance(entry, dict):
-            errors.append(f"{label}: models[{idx}] must be an object")
-            continue
-        if not _has_prefix_with_suffix(entry.get("provider"), "example-"):
-            errors.append(f"{label}: models[{idx}].provider must start with 'example-' followed by a non-empty suffix")
-        if not _has_prefix_with_suffix(entry.get("model"), "example-"):
-            errors.append(f"{label}: models[{idx}].model must start with 'example-' followed by a non-empty suffix")
-        base_url = entry.get("base_url")
-        if not isinstance(base_url, str):
-            errors.append(f"{label}: models[{idx}].base_url must be a string")
-        else:
-            parsed = urllib.parse.urlparse(base_url)
-            host = parsed.hostname or ""
-            valid_invalid_host = (
-                host.endswith(".invalid")
-                and len(host) > len(".invalid")
-                and all(part for part in host.split("."))
-            )
-            if parsed.scheme not in ("http", "https") or not valid_invalid_host or parsed.username or parsed.password:
-                errors.append(
-                    f"{label}: models[{idx}].base_url must use http(s) with a host ending in '.invalid' "
-                    "and a non-empty label before '.invalid'"
-                )
-        if not _has_prefix_with_suffix(entry.get("api_key"), "replace-with-your-"):
-            errors.append(
-                f"{label}: models[{idx}].api_key must start with 'replace-with-your-' followed by a non-empty suffix"
-            )
+        _check_template_fields(entry, model_placeholders, f"{label}: models[{idx}]", errors)
 
 
 def _check_env_template(path: Path, errors: list[str]) -> None:
     if not path.is_file():
         errors.append(f"Missing required template: {path.name}")
         return
-    values: dict[str, str] = {}
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError) as exc:
-        errors.append(f"Failed to read {path.name}: {exc}")
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        errors.append(f"Failed to read {path.name}")
         return
-    for lineno, raw in enumerate(lines, start=1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if "=" not in line:
-            errors.append(f"{path.name}:{lineno}: expected KEY=VALUE line")
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip()] = value.strip()
-
-    for key in ("MYSQL_DATABASE", "MYSQL_USER"):
-        if not values.get(key):
-            errors.append(f"{path.name}: {key} must be defined and non-empty")
-    for key in ("MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD"):
-        if not _has_prefix_with_suffix(values.get(key, ""), "replace-with-your-"):
-            errors.append(f"{path.name}: {key} must start with 'replace-with-your-' followed by a non-empty suffix")
+    # The archive copies the original file, including comments and duplicate assignments.
+    if text != STANDALONE_ENV_TEMPLATE:
+        errors.append(f"{path.name} must match the approved assignments and comments")
 
 
 def _check_frontend_assets(root: Path, errors: list[str]) -> None:
@@ -319,12 +375,12 @@ def check_repo(root: Path) -> list[str]:
 
     base_cfg = _load_json_dict(root_path / "config.json.example", errors)
     standalone_cfg = _load_json_dict(root_path / "config.standalone.json.example", errors)
-    if base_cfg is not None and standalone_cfg is not None:
-        _compare_templates(base_cfg, standalone_cfg, "", errors)
     if base_cfg is not None:
         _check_config_sanitization("config.json.example", base_cfg, errors)
     if standalone_cfg is not None:
-        _check_config_sanitization("config.standalone.json.example", standalone_cfg, errors)
+        _check_config_sanitization("config.standalone.json.example", standalone_cfg, errors, standalone=True)
+    if not errors and base_cfg is not None and standalone_cfg is not None:
+        _compare_templates(base_cfg, standalone_cfg, "", errors)
 
     _check_env_template(root_path / ".env.standalone.example", errors)
     _check_frontend_assets(root_path, errors)
