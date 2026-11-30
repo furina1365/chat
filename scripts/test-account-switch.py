@@ -55,8 +55,8 @@ def session_isolation(port, process):
     backup.cookie = cookie_value(login(backup, first)[1])
     original = SSE.Chat(port, process)
     original.cookie = cookie_value(login(original, first)[1])
-    credential = CREDENTIAL["issue"](original)["chat_credential"]
-    backup_credential = CREDENTIAL["issue"](backup)["chat_credential"]
+    CREDENTIAL["issue"](original)
+    CREDENTIAL["issue"](backup)
     _, admin_cookie = browser.api("/api/admin/login", 200, {"password": ADMIN_PASSWORD})
     browser.cookie = f"{original.cookie}; {cookie_value(admin_cookie)}"
 
@@ -64,16 +64,16 @@ def session_isolation(port, process):
     assert failure["code"] == "invalid_credentials" and cookie is None, failure
     check_account(browser, first)
     request = CREDENTIAL["question"](browser, "first session survives failed switch")
-    browser.api("/api/chat", 200, {**request, "chat_credential": credential})
+    browser.api("/api/chat", 200, request)
 
     _, replacement = login(browser, second)
     browser.cookie = f"{cookie_value(replacement)}; {cookie_value(admin_cookie)}"
     check_account(browser, second)
     original.api("/api/auth/me", 401)
-    original.api("/api/chat", 401, {**request, "chat_credential": credential})
+    original.api("/api/chat", 401, request)
     check_account(backup, first)
     request = CREDENTIAL["question"](backup, "other device survives successful switch")
-    backup.api("/api/chat", 200, {**request, "chat_credential": backup_credential})
+    backup.api("/api/chat", 200, request)
     browser.api("/api/admin/me", 200)
 
 

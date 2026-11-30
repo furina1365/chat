@@ -34,7 +34,7 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
     const auto submitted_token = body.find("turnstile_token");
     const auto token = submitted_token != body.end() && submitted_token->is_string() ? submitted_token->get<std::string>() : "";
     auto credential = detail::Take(auth.IssueChatCredential(context, token));
-    response->Reply("200 OK", detail::Json{{"chat_credential", credential.token}, {"expires_in", credential.lifetime.count()},
+    response->Reply("200 OK", detail::Json{{"expires_in", credential.expires_in.count()},
         {"max_generations", credential.max_generations}}.dump());
   }));
   route("POST", "/api/auth/login", Access::Public, [&auth, config](const auto &, const HttpRequest &request, const auto &response) {

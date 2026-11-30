@@ -78,8 +78,7 @@ namespace auth
 
   struct ChatCredential
   {
-    std::string token;
-    std::chrono::seconds lifetime;
+    std::chrono::seconds expires_in;
     int max_generations;
   };
 

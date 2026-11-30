@@ -100,17 +100,17 @@ namespace auth
       return impl_->turnstile.Issue(context, turnstile_token);
     });
   }
-  Status Auth::CheckChatCredential(const AuthContext &context, const std::string &token, const ChatAdmission &admission)
+  Status Auth::CheckChatCredential(const AuthContext &context, const ChatAdmission &admission)
   {
     return detail::Guard<std::monostate>([&] {
-      if (ChatCredentialEnabled()) impl_->turnstile.Authorize(context, token, admission, false);
+      if (ChatCredentialEnabled()) impl_->turnstile.Authorize(context, admission, false);
       return std::monostate{};
     });
   }
-  Status Auth::AdmitChat(const AuthContext &context, const std::string &token, const ChatAdmission &admission)
+  Status Auth::AdmitChat(const AuthContext &context, const ChatAdmission &admission)
   {
     return detail::Guard<std::monostate>([&] {
-      if (ChatCredentialEnabled()) impl_->turnstile.Authorize(context, token, admission, true);
+      if (ChatCredentialEnabled()) impl_->turnstile.Authorize(context, admission, true);
       return std::monostate{};
     });
   }

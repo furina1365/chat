@@ -1,4 +1,5 @@
 #include "Turnstile.hpp"
+#include "ChatGrant.hpp"
 #include "auth/Config.hpp"
 #include "auth/Types.hpp"
 #include "common/Crypto.hpp"
@@ -23,6 +24,8 @@ namespace auth::detail
       local stamp=redis.call('GET',KEYS[2])
       if not stamp or redis.call('HGET',KEYS[1],'uid')~=ARGV[1] or
           redis.call('HGET',KEYS[1],'security_stamp')~=stamp then return -1 end
+      local time=redis.call('TIME')
+      local now=tonumber(time[1])*1000+math.floor(tonumber(time[2])/1000)
     )";
 
     Error Failed()
@@ -112,7 +115,6 @@ namespace auth::detail
 
   Turnstile::Turnstile(db::Redis &redis, const Config &config)
       : redis_(redis), config_(config), challenge_prefix_(config.key_namespace + ":turnstile:"),
-        credential_prefix_(config.key_namespace + ":chat-credential:"),
         admission_prefix_(config.key_namespace + ":chat-admission:"), url_(VerificationUrl()) {}
 
   std::string Turnstile::VerifyToken(const std::string &token, const std::string &action) const
@@ -156,59 +158,62 @@ namespace auth::detail
   {
     const auto challenge = VerifyToken(turnstile_token, "chat_credential");
     const auto &chat = config_.turnstile.chat;
-    ChatCredential credential{crypto::Random(), chat.credential_ttl, chat.credential_max_generations};
-    static const std::string script = check_session + R"(
-      if redis.call('EXISTS',KEYS[4])==1 then return -2 end
+    static const std::string script = check_session + write_chat_grant + R"(
       if not redis.call('SET',KEYS[3],'1','NX','EX',ARGV[2]) then return 0 end
-      redis.call('SET',KEYS[4],ARGV[3],'EX',ARGV[4])
-      return 1
+      local expires,remaining,maximum=unpack(redis.call('HMGET',KEYS[1],'chat_expires','chat_remaining','chat_max_generations'))
+      expires,remaining=tonumber(expires),tonumber(remaining)
+      if expires and expires>now and remaining and remaining>0 then
+        return {math.ceil((expires-now)/1000),tonumber(maximum)}
+      end
+      write_chat_grant(KEYS[1],ARGV[3],now+tonumber(ARGV[4])*1000,ARGV[5])
+      return {tonumber(ARGV[4]),tonumber(ARGV[5])}
     )";
     db::RedisReply issued;
     const auto user = std::to_string(context.user_id);
     try {
-      issued = db::Command(redis_, {"EVAL", script, "4", config_.session_namespace + ":" + context.session_id,
-          config_.session_namespace + ":user:" + user, challenge, credential_prefix_ + crypto::Hash(credential.token),
-          user, std::to_string(challenge_lifetime_seconds), context.session_id + ":" + std::to_string(credential.max_generations),
-          std::to_string(credential.lifetime.count())});
+      issued = db::Command(redis_, {"EVAL", script, "3", config_.session_namespace + ":" + context.session_id,
+          config_.session_namespace + ":user:" + user, challenge, user, std::to_string(challenge_lifetime_seconds),
+          crypto::Random(), std::to_string(chat.credential_ttl.count()), std::to_string(chat.credential_max_generations)});
     }
     catch (const db::Error &) { throw Unavailable(); }
-    if (issued.type != db::RedisReply::Type::Integer) throw Unavailable();
-    if (issued.integer == -1) throw LoggedOut();
-    if (issued.integer == 0) throw Failed();
-    if (issued.integer != 1) throw Unavailable();
-    return credential;
+    if (issued.type == db::RedisReply::Type::Integer)
+    {
+      if (issued.integer == -1) throw LoggedOut();
+      if (issued.integer == 0) throw Failed();
+    }
+    using Type = db::RedisReply::Type;
+    if (issued.type != Type::Array || issued.elements.size() != 2 ||
+        issued.elements[0].type != Type::Integer || issued.elements[1].type != Type::Integer) throw Unavailable();
+    return {std::chrono::seconds(issued.elements[0].integer), static_cast<int>(issued.elements[1].integer)};
   }
 
-  void Turnstile::Authorize(const AuthContext &context, const std::string &token, const ChatAdmission &admission, bool debit) const
+  void Turnstile::Authorize(const AuthContext &context, const ChatAdmission &admission, bool debit) const
   {
-    if (token.size() != 64 || token.find_first_not_of("0123456789abcdef") != token.npos) throw CredentialRequired();
-    const auto digest = crypto::Hash(token);
     static const std::string script = check_session + R"(
-      local value=redis.call('GET',KEYS[3])
-      local prefix=ARGV[2]..':'
-      if not value or string.sub(value,1,#prefix)~=prefix then return 0 end
-      local remaining=tonumber(string.sub(value,#prefix+1))
+      local grant,expires,remaining=unpack(redis.call('HMGET',KEYS[1],'chat_grant','chat_expires','chat_remaining'))
+      if not grant then return 0 end
+      expires,remaining=tonumber(expires),tonumber(remaining)
+      if not expires then return -3 end
+      if expires<=now then return 0 end
       if not remaining or remaining<0 then return -3 end
-      local previous=redis.call('GET',KEYS[4])
+      local previous=redis.call('GET',KEYS[3])
       if previous then
-        if string.sub(previous,1,64)~=ARGV[3] then return -2 end
-        if remaining>0 or string.sub(previous,66)==ARGV[4] then return 1 end
+        if string.sub(previous,1,64)~=ARGV[2] then return -2 end
+        if remaining>0 or string.sub(previous,66)==grant then return 1 end
         return 0
       end
       if remaining==0 then return 0 end
-      if ARGV[5]=='1' then
-        redis.call('SET',KEYS[4],ARGV[3]..':'..ARGV[4],'EX',ARGV[6])
-        redis.call('SET',KEYS[3],prefix..tostring(remaining-1),'KEEPTTL')
+      if ARGV[3]=='1' then
+        redis.call('SET',KEYS[3],ARGV[2]..':'..grant,'EX',ARGV[4])
+        redis.call('HINCRBY',KEYS[1],'chat_remaining',-1)
       end
       return 1
     )";
     const auto user = std::to_string(context.user_id);
-    // The SQL rollback records a paid continuation. The receipt also identifies its original credential.
+    // The SQL rollback records a paid continuation. The receipt also identifies its original grant.
     const auto receipt_lifetime = std::max<std::int64_t>(config_.turnstile.chat.credential_ttl.count(), 2 * 24 * 60 * 60);
-    const std::vector<std::string> args{"EVAL", script, "4", config_.session_namespace + ":" + context.session_id,
-        config_.session_namespace + ":user:" + user, credential_prefix_ + digest,
-        AdmissionKey(context.user_id, admission),
-        user, context.session_id, admission.action_digest, digest,
+    const std::vector<std::string> args{"EVAL", script, "3", config_.session_namespace + ":" + context.session_id,
+        config_.session_namespace + ":user:" + user, AdmissionKey(context.user_id, admission), user, admission.action_digest,
         debit && !admission.already_admitted ? "1" : "0", std::to_string(receipt_lifetime)};
     db::RedisReply authorized;
     try {

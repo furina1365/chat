@@ -247,19 +247,14 @@
   var authConfigRequest;
   var registrationChallenge;
   var chatTurnstile = $("#chat-turnstile");
-  var chatCredential;
-  var chatCredentialRequest;
+  var chatVerification;
   function cancelChatVerification() {
-    chatCredentialRequest?.controller.abort(new Error("\u5DF2\u53D6\u6D88\u4EBA\u673A\u9A8C\u8BC1\u3002"));
+    chatVerification?.controller.abort(new Error("\u5DF2\u53D6\u6D88\u4EBA\u673A\u9A8C\u8BC1\u3002"));
   }
-  function clearChatCredential() {
+  function clearChatVerification() {
     cancelChatVerification();
-    chatCredentialRequest = void 0;
-    chatCredential = void 0;
+    chatVerification = void 0;
     if (chatTurnstile.open) chatTurnstile.close();
-  }
-  function cachedChatCredential() {
-    return chatCredential && chatCredential.expiresAt > Date.now() ? chatCredential.token : void 0;
   }
   $("#chat-turnstile-cancel").addEventListener("click", cancelChatVerification);
   chatTurnstile.addEventListener("cancel", (event) => {
@@ -323,33 +318,29 @@
       if (widgetId !== void 0) turnstile?.remove(widgetId);
     }
   }
-  async function chatCredentialForRequest(epoch, signal, renew = false) {
-    const config = await loadAuthConfig(renew);
+  async function verifyChatForRequest(epoch, signal) {
+    const config = await loadAuthConfig(true);
     if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed");
     signal.throwIfAborted();
     if (!config.turnstile.chat_enabled) return;
-    const cached = cachedChatCredential();
-    if (cached) return cached;
-    if (chatCredentialRequest) return chatCredentialRequest.promise;
+    if (chatVerification) return chatVerification.promise;
     const controller = new AbortController();
     const challengeStatus = $("#chat-turnstile-status");
-    const hint = renew || chatCredential ? "\u8BF7\u91CD\u65B0\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002" : "";
+    const hint = "\u8BF7\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002";
     challengeStatus.textContent = "\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026";
     chatTurnstile.showModal();
     const promise = (async () => {
       const token = await chatTurnstileToken(config.turnstile.site_key, hint, controller.signal);
       controller.signal.throwIfAborted();
       challengeStatus.textContent = "\u6B63\u5728\u6821\u9A8C\u2026";
-      const credential = await api("/api/auth/chat-credential", { turnstile_token: token }, controller.signal);
+      await api("/api/auth/chat-credential", { turnstile_token: token }, controller.signal);
       controller.signal.throwIfAborted();
-      chatCredential = { token: credential.chat_credential, expiresAt: Date.now() + credential.expires_in * 1e3 };
-      return chatCredential.token;
     })().finally(() => {
-      if (chatCredentialRequest?.controller !== controller) return;
-      chatCredentialRequest = void 0;
+      if (chatVerification?.controller !== controller) return;
+      chatVerification = void 0;
       chatTurnstile.close();
     });
-    chatCredentialRequest = { controller, promise };
+    chatVerification = { controller, promise };
     return promise;
   }
   function registrationChallengeStatus(message, retry = false) {
@@ -469,7 +460,7 @@
     currentUser = null;
     currentSessionId = void 0;
     ++authEpoch;
-    clearChatCredential();
+    clearChatVerification();
     renderTokenUsage(void 0, "\u6B63\u5728\u8BFB\u53D6\u2026");
     for (const flight of pending.values()) flight.controller.abort();
     for (const timer of polling.values()) clearTimeout(timer);
@@ -507,7 +498,7 @@
   }
   async function startSession({ user, session_id }) {
     clearRegistrationChallenge();
-    clearChatCredential();
+    clearChatVerification();
     currentUser = user;
     currentSessionId = session_id;
     const epoch = ++authEpoch;
@@ -1860,13 +1851,14 @@
       }
     }
   }
-  async function postChatRequest(body, credential, epoch, signal) {
+  async function postChatRequest(body, epoch, signal) {
+    if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed");
     signal.throwIfAborted();
     const response = await fetch(`${apiBase}/api/chat`, {
       method: "POST",
       credentials: "include",
       headers: apiHeaders(true),
-      body: JSON.stringify(credential ? { ...body, chat_credential: credential } : body),
+      body: JSON.stringify(body),
       signal
     });
     if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
@@ -1874,7 +1866,6 @@
     const data = await response.json().catch(() => null);
     if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
     const error = generationError(data, response.status);
-    if (requiresChatCredential(error) && chatCredential?.token === credential) chatCredential = void 0;
     handleSessionFailure(error.code);
     return error;
   }
@@ -1924,11 +1915,10 @@
     let responseError;
     try {
       const { signal } = flight.controller;
-      const credential = retry ? cachedChatCredential() : await chatCredentialForRequest(epoch, signal);
-      let response = await postChatRequest(requestBody, credential, epoch, signal);
+      let response = await postChatRequest(requestBody, epoch, signal);
       if (response instanceof ApiError && requiresChatCredential(response) && !flight.stopped) {
-        const renewed = await chatCredentialForRequest(epoch, signal, true);
-        response = await postChatRequest(requestBody, renewed, epoch, signal);
+        await verifyChatForRequest(epoch, signal);
+        response = await postChatRequest(requestBody, epoch, signal);
       }
       if (response instanceof ApiError) {
         responseError = response;

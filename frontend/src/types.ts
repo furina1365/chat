@@ -33,7 +33,6 @@ export type ChatRequest = {
   conversation_id: string;
   request_id: string;
   stream: boolean;
-  chat_credential?: string;
 } & (
   | (Pick<Model, 'provider' | 'model'> & { reasoning_effort?: ReasoningEffort } & (
     | { content: string; regenerate_message_id?: never }
@@ -162,7 +161,6 @@ export interface Registration {
 }
 
 export interface ChatCredential {
-  chat_credential: string;
   expires_in: number;
   max_generations: number;
 }

@@ -76,7 +76,7 @@ class RedisAdmissionGate(StreamRequestHandler):
                         argument = self.rfile.read(int(size[1:]) + 2)
                         arguments.append(argument[:-2])
                         wire.extend((size, argument))
-                    if (arguments[0] == b"EVAL" and len(arguments) > 7 and b":chat-admission:" in arguments[6]
+                    if (arguments[0] == b"EVAL" and len(arguments) > 7 and b":chat-admission:" in arguments[5]
                             and arguments[-2] == b"1" and not self.server.blocked.is_set()):
                         self.server.blocked.set()
                         self.server.release.wait(5)
@@ -148,10 +148,38 @@ def first_admission(binary, ports, env, model, siteverify):
         assert view["conversation"]["active_message_id"] is None and not view["messages"], view
         assert not model.calls["first-admission"], model.calls
         credential = issue(client)
-        assert credential["expires_in"] == 30 and credential["max_generations"] == 2, credential
-        reply, _ = client.api("/api/chat", 200, {**request, "chat_credential": credential["chat_credential"]})
+        assert credential == {"expires_in": 30, "max_generations": 2}, credential
+        tab = SSE.Chat(port, process)
+        tab.cookie = client.cookie
+        reply, _ = tab.api("/api/chat", 200, request)
         replay, _ = client.api("/api/chat", 200, request)
         assert reply == replay and model.calls["first-admission"] == 1, (reply, replay, model.calls)
+
+
+def pre_upgrade_session(binary, ports, env, model, siteverify):
+    config = configuration(ports, model, chat=False)
+    with SSE.server_process(binary, config, env=env) as (port, process, _):
+        client = REGISTRATION["chat_ready"](port, process)
+        sign_in(client)
+        original = question(client, "pre-upgrade-generation")
+        reply, _ = client.api("/api/chat", 200, original)
+
+    config["auth"]["turnstile"]["chat"] = {"enabled": True}
+    with SSE.server_process(binary, config, env=env) as (port, process, _):
+        tab = REGISTRATION["chat_ready"](port, process)
+        tab.cookie = client.cookie
+        tab.api("/api/auth/me", 200)
+        tab.api("/api/conversation?id=" + original["conversation_id"], 200)
+        replay, _ = tab.api("/api/chat", 200, original)
+        assert replay == reply and model.calls["pre-upgrade-generation"] == 1, (replay, model.calls)
+
+        request = question(tab, "post-upgrade-generation")
+        assert_chat_rejected(tab, {**request, "chat_credential": "a" * 64}, 400, "invalid_request")
+        assert_chat_rejected(tab, request)
+        assert not siteverify.tokens and not model.calls["post-upgrade-generation"], (siteverify.tokens, model.calls)
+        issue(tab)
+        tab.api("/api/chat", 200, request)
+        assert model.calls["post-upgrade-generation"] == 1, model.calls
 
 
 def public_config(binary, ports, env, model, siteverify):
@@ -176,7 +204,6 @@ def public_config(binary, ports, env, model, siteverify):
                     assert_chat_rejected(client, request)
                     credential = issue(client)
                     assert credential["expires_in"] == 1800 and credential["max_generations"] == 10, credential
-                    request["chat_credential"] = credential["chat_credential"]
                 else:
                     issue(client, status=403, code="chat_credential_disabled")
                 client.api("/api/chat", 200, request)
@@ -226,17 +253,22 @@ def signing_and_sessions(binary, ports, env, model, siteverify):
         with ThreadPoolExecutor(2) as callers:
             replies = list(callers.map(lambda _: post(client, "/api/auth/chat-credential", {"turnstile_token": token}), range(2)))
         assert sorted(status for status, _ in replies) == [200, 403], replies
-        first = next(value["chat_credential"] for status, value in replies if status == 200)
-        second = issue(client)["chat_credential"]
-        assert first != second
-
         other = SSE.Chat(port, process)
         sign_in(other, username=username)
         request = question(other, "bound-to-session")
-        for token in (first, "a" * 64, 42):
-            assert_chat_rejected(other, {**request, "chat_credential": token})
+        assert_chat_rejected(other, request)
         assert model.calls["bound-to-session"] == 0, model.calls
-        client.api("/api/chat", 200, {**request, "chat_credential": first})
+        client.api("/api/chat", 200, request)
+
+        another_tab = SSE.Chat(port, process)
+        another_tab.cookie = client.cookie
+        with ThreadPoolExecutor(2) as callers:
+            renewals = list(callers.map(issue, (client, another_tab)))
+        assert all(set(renewal) == {"expires_in", "max_generations"} for renewal in renewals), renewals
+        another_tab.api("/api/chat", 200, question(another_tab, "last-shared-generation"))
+        assert_chat_rejected(client, question(client, "shared-exhaustion"))
+        issue(client)
+        issue(other)
 
         with ThreadPoolExecutor(1) as caller:
             waiting = caller.submit(issue, client, "slow-independent")
@@ -245,7 +277,7 @@ def signing_and_sessions(binary, ports, env, model, siteverify):
                 other.api("/api/auth/me", 200)
                 client.api("/api/conversations", 200)
                 request = question(client, "credential-while-siteverify-busy")
-                client.api("/api/chat", 200, {**request, "chat_credential": second})
+                client.api("/api/chat", 200, request)
                 assert not waiting.done(), "generation waited for Siteverify"
             finally:
                 siteverify.release.set()
@@ -261,13 +293,18 @@ def signing_and_sessions(binary, ports, env, model, siteverify):
             finally:
                 siteverify.release.set()
             waiting.result(timeout=5)
-        revoked = question(other, "revoked"); revoked["chat_credential"] = first
+        revoked = question(other, "revoked")
         assert_chat_rejected(client, revoked, 401, "unauthenticated")
-        assert_chat_rejected(other, revoked)
-        assert not model.calls["revoked"], model.calls
+        other.api("/api/chat", 200, revoked)
+        assert model.calls["revoked"] == 1, model.calls
+        replacement = SSE.Chat(port, process)
+        sign_in(replacement, username=username)
+        device, _ = other.api("/api/auth/me", 200)
+        replacement.api("/api/auth/sessions/revoke", 200, {"session_id": device["session_id"]})
+        assert_chat_rejected(other, revoked, 401, "unauthenticated")
+        assert_chat_rejected(replacement, question(replacement, "new-session-after-revocation"))
         log.seek(0)
-        output = log.read()
-        assert first not in output and second not in output and REGISTRATION["SECRET"] not in output
+        assert REGISTRATION["SECRET"] not in log.read()
 
 
 def fixed_expiry(binary, ports, env, model, _):
@@ -275,16 +312,40 @@ def fixed_expiry(binary, ports, env, model, _):
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         sign_in(client)
-        credential = issue(client)["chat_credential"]
+        issue(client)
         issued_at = time.monotonic()
-        time.sleep(1.5)
-        request = {**question(client, "before-expiry"), "chat_credential": credential}
-        client.api("/api/chat", 200, request)
-        time.sleep(max(issued_at + 3.2 - time.monotonic(), 0))
-        expired = {**question(client, "after-expiry"), "chat_credential": credential}
-        assert_chat_rejected(client, expired)
-        client.api("/api/chat", 200, request)
-        assert model.calls["before-expiry"] == 1 and model.calls["after-expiry"] == 0, model.calls
+        original = question(client, "capped")
+        reply, _ = client.api("/api/chat", 200, original)
+        active = {**question(client, "worker-first"), "stream": True}
+        with QUOTA["stream"](client, active) as events:
+            try:
+                assert [next(events)[0] for _ in range(2)] == ["meta", "delta"]
+                time.sleep(max(issued_at + 1.5 - time.monotonic(), 0))
+                renewed = issue(client)
+                assert renewed["expires_in"] <= 2, renewed
+                time.sleep(max(issued_at + 3.2 - time.monotonic(), 0))
+                expired = question(client, "after-expiry")
+                assert_chat_rejected(client, expired)
+                replay, _ = client.api("/api/chat", 200, original)
+                assert replay == reply and model.calls["capped"] == 1, (replay, model.calls)
+                client.api("/api/chat/stop", 200, {"conversation_id": active["conversation_id"], "request_id": active["request_id"]})
+                assert list(events) == [("error", {"code": "generation_failed", "error": "生成已停止。"})]
+            finally:
+                model.gates["worker-first"].set()
+
+        regenerate = {key: value for key, value in original.items() if key != "content"}
+        regenerate.update(request_id=uuid.uuid4().hex, regenerate_message_id=reply["user_message_id"])
+        continuation = {"conversation_id": original["conversation_id"], "request_id": uuid.uuid4().hex,
+                        "stream": False, "continue_message_id": reply["assistant_message_id"],
+                        "continue_from": original["request_id"]}
+        assert_chat_rejected(client, continuation)
+        assert_chat_rejected(client, regenerate)
+        assert not model.calls["after-expiry"] and not model.calls["continued-capped"], model.calls
+        issue(client)
+        client.api("/api/chat", 200, expired)
+        client.api("/api/chat", 200, continuation)
+        client.api("/api/chat", 200, regenerate)
+        assert model.calls["after-expiry"] == 1 and model.calls["continued-capped"] == 1 and model.calls["capped"] == 2, model.calls
 
 
 def simultaneous_admissions(binary, ports, env, model, _):
@@ -292,8 +353,9 @@ def simultaneous_admissions(binary, ports, env, model, _):
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         sign_in(client)
-        credential = issue(client)["chat_credential"]
-        requests = [{**question(client, f"concurrent-{i}"), "chat_credential": credential} for i in range(6)]
+        with ThreadPoolExecutor(2) as callers:
+            list(callers.map(issue, (client, client)))
+        requests = [question(client, f"concurrent-{i}") for i in range(6)]
         ready = threading.Barrier(len(requests))
 
         def send(request):
@@ -306,45 +368,49 @@ def simultaneous_admissions(binary, ports, env, model, _):
         assert all(status == 200 or value["code"] == "chat_credential_required" for status, value in replies), replies
         assert sum(model.calls.values()) == 1, model.calls
 
-        credential = issue(client)["chat_credential"]
-        body = {**question(client, "worker-first"), "stream": True, "chat_credential": credential}
+        issue(client)
+        body = {**question(client, "worker-first"), "stream": True}
         with QUOTA["stream"](client, body) as events:
             try:
                 assert model.started["worker-first"].wait(3)
-                duplicate = {k: v for k, v in body.items() if k != "chat_credential"}
-                assert_chat_rejected(client, duplicate, 409, "chat_request_in_progress")
+                assert_chat_rejected(client, body, 409, "chat_request_in_progress")
                 assert model.calls["worker-first"] == 1, model.calls
             finally:
                 model.gates["worker-first"].set()
             assert list(events)[-1][0] == "done"
-        client.api("/api/chat", 200, {**duplicate, "stream": False})
+        issue(client)
+        client.api("/api/chat", 200, {**body, "stream": False})
+        client.api("/api/chat", 200, question(client, "retained-renewal-balance"))
+        assert_chat_rejected(client, question(client, "renewal-exhausted"))
 
 
 def queue_and_history(binary, ports, env, model, _):
-    config = configuration(ports, model, uses=3)
+    config = configuration(ports, model, uses=4)
     config["server"].update(worker_threads=1, model_queue_size=1)
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
-        sign_in(client)
-        fill = issue(client)["chat_credential"]
-        credential = issue(client)["chat_credential"]
-        original = {**question(client, "capped"), "chat_credential": fill}
+        username = sign_in(client)
+        issue(client)
+        original = question(client, "capped")
         reply, _ = client.api("/api/chat", 200, original)
         history_path = "/api/conversation?id=" + original["conversation_id"]
         before, _ = client.api(history_path, 200)
         regenerate = {k: v for k, v in original.items() if k != "content"}
-        regenerate.update(request_id=uuid.uuid4().hex, regenerate_message_id=reply["user_message_id"], chat_credential=credential)
+        regenerate.update(request_id=uuid.uuid4().hex, regenerate_message_id=reply["user_message_id"])
         continuation = {"conversation_id": original["conversation_id"], "request_id": uuid.uuid4().hex,
                         "stream": False, "continue_message_id": reply["assistant_message_id"],
-                        "continue_from": original["request_id"], "chat_credential": credential}
-        blocked = {**question(client, "queue-full"), "stream": True, "chat_credential": credential}
+                        "continue_from": original["request_id"]}
+        blocked = {**question(client, "queue-full"), "stream": True}
         assert_chat_rejected(client, {**blocked, "content": " "}, 400, "invalid_request")
         assert_chat_rejected(client, {**regenerate, "regenerate_message_id": reply["assistant_message_id"]}, 400, "invalid_request")
-        running = {**question(client, "worker-first"), "stream": True, "chat_credential": fill}
-        queued = {**question(client, "worker-queued"), "stream": True, "chat_credential": fill}
-        with QUOTA["stream"](client, running) as active:
+        fill = SSE.Chat(port, process)
+        sign_in(fill, username=username)
+        issue(fill)
+        running = {**question(fill, "worker-first"), "stream": True}
+        queued = {**question(fill, "worker-queued"), "stream": True}
+        with QUOTA["stream"](fill, running) as active:
             assert model.started["worker-first"].wait(3)
-            with QUOTA["stream"](client, queued) as waiting:
+            with QUOTA["stream"](fill, queued) as waiting:
                 try:
                     for request in (blocked, regenerate, continuation):
                         assert_chat_rejected(client, request, 503, "unavailable")
@@ -356,15 +422,13 @@ def queue_and_history(binary, ports, env, model, _):
                     model.gates["worker-first"].set()
                 assert list(active)[-1][0] == "done"
                 assert list(waiting)[-1][0] == "done"
-        for request in (continuation, regenerate):
-            assert_chat_rejected(client, {k: v for k, v in request.items() if k != "chat_credential"})
         continued, _ = client.api("/api/chat", 200, continuation)
         assert continued["assistant_message_id"] == reply["assistant_message_id"] and continued["reply"] == "answeranswer", continued
         regenerated, _ = client.api("/api/chat", 200, regenerate)
         assert regenerated["user_message_id"] == reply["user_message_id"] and regenerated["assistant_message_id"] != reply["assistant_message_id"], regenerated
         with QUOTA["stream"](client, blocked) as events:
             assert list(events)[-1][0] == "done"
-        assert_chat_rejected(client, {**question(client, "exhausted"), "chat_credential": credential})
+        assert_chat_rejected(client, question(client, "exhausted"))
         assert model.calls["queue-full"] == 1 and model.calls["continued-capped"] == 1 and not model.calls["exhausted"], model.calls
 
 
@@ -374,16 +438,19 @@ def quota_retry(binary, ports, env, model, _):
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         sign_in(client)
-        original = {**question(client, "capped"), "chat_credential": issue(client)["chat_credential"]}
+        issue(client)
+        original = question(client, "capped")
         reply, _ = client.api("/api/chat", 200, original)
         history_path = "/api/conversation?id=" + original["conversation_id"]
         before, _ = client.api(history_path, 200)
-        running = {**question(client, "worker-first"), "stream": True, "chat_credential": issue(client)["chat_credential"]}
+        issue(client)
+        running = {**question(client, "worker-first"), "stream": True}
         continuation = {"conversation_id": original["conversation_id"], "request_id": uuid.uuid4().hex,
                         "stream": True, "continue_message_id": reply["assistant_message_id"],
-                        "continue_from": original["request_id"], "chat_credential": issue(client)["chat_credential"]}
+                        "continue_from": original["request_id"]}
         with QUOTA["stream"](client, running) as active:
             assert model.started["worker-first"].wait(3)
+            issue(client)
             with QUOTA["stream"](client, continuation) as waiting:
                 model.gates["worker-first"].set()
                 assert list(active)[-1][0] == "done"
@@ -392,8 +459,8 @@ def quota_retry(binary, ports, env, model, _):
         after, _ = client.api(history_path, 200)
         assert before == after and not model.calls["continued-capped"], (before, after, model.calls)
         assert_chat_rejected(client, continuation, 429, "site_token_quota_exceeded")
-        fresh = issue(client)["chat_credential"]
-        held = {**question(client, "held-by-quota"), "chat_credential": fresh}
+        issue(client)
+        held = question(client, "held-by-quota")
         assert_chat_rejected(client, held, 429, "site_token_quota_exceeded")
         assert not model.calls["held-by-quota"], model.calls
         scope = f'{config["auth"]["key_namespace"]}:token-quota:site'
@@ -403,10 +470,9 @@ def quota_retry(binary, ports, env, model, _):
         receipt = (f'{config["auth"]["key_namespace"]}:chat-admission:{user["user"]["id"]}:'
                    f'{continuation["conversation_id"]}:{continuation["request_id"]}')
         assert redis(ports[1], "DEL", receipt) == b":1"
-        changed = {**original, "request_id": continuation["request_id"], "chat_credential": fresh}
+        changed = {**original, "request_id": continuation["request_id"]}
         assert_chat_rejected(client, changed, 409, "conflict")
-        assert_chat_rejected(client, {k: v for k, v in continuation.items() if k != "chat_credential"})
-        continued, _ = client.api("/api/chat", 200, {**continuation, "stream": False, "chat_credential": fresh})
+        continued, _ = client.api("/api/chat", 200, {**continuation, "stream": False})
         assert continued["assistant_message_id"] == reply["assistant_message_id"] and continued["reply"] == "answeranswer", continued
         client.api("/api/chat", 200, held)
         assert model.calls["continued-capped"] == 1 and model.calls["held-by-quota"] == 1, model.calls
@@ -422,7 +488,8 @@ def disconnected_during_admission(binary, ports, env, model, _):
         with SSE.server_process(binary, config, env=env) as (port, process, _):
             client = REGISTRATION["chat_ready"](port, process)
             sign_in(client)
-            request = {**question(client, "interrupted-admission"), "chat_credential": issue(client)["chat_credential"]}
+            issue(client)
+            request = question(client, "interrupted-admission")
             history_path = "/api/conversation?id=" + request["conversation_id"]
             connection = HTTPConnection(HOST, port, timeout=5)
             try:
@@ -449,7 +516,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reactor", type=Path)
     parser.add_argument("--proactor", type=Path)
-    scenarios = (first_admission, public_config, signing_and_sessions, fixed_expiry, simultaneous_admissions,
+    scenarios = (first_admission, pre_upgrade_session, public_config, signing_and_sessions, fixed_expiry, simultaneous_admissions,
                  queue_and_history, quota_retry, disconnected_during_admission)
     parser.add_argument("--case", action="append", choices=[scenario.__name__ for scenario in scenarios])
     args = parser.parse_args()
