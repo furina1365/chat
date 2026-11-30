@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 const { chromium } = require('playwright-core');
 
-const [url, executablePath, ttl] = process.argv.slice(2);
+const [url, executablePath, ttl, sessionUrl] = process.argv.slice(2);
 const SDK = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 
 function installTurnstileFixture() {
@@ -19,7 +19,7 @@ function installTurnstileFixture() {
       const widget = document.createElement('div');
       widget.id = crypto.randomUUID();
       for (const [label, action] of [
-        ['通过测试验证', () => options.callback(`${options.action === 'register' ? 'register-' : ''}${crypto.randomUUID()}`)],
+        ['通过测试验证', () => options.callback(`${options.action === 'chat_credential' ? '' : options.action + '-'}${crypto.randomUUID()}`)],
         ['模拟验证超时', options['timeout-callback']],
         ['模拟验证服务不可用', () => options.callback('unavailable')],
       ]) {
@@ -349,7 +349,7 @@ async function main() {
     async function run(scenario) {
       const context = await browser.newContext();
       try {
-        const login = await context.request.post(`${url}api/auth/login`, {
+        const login = await context.request.post(new URL('api/auth/login', sessionUrl).href, {
           headers: { 'X-Chat-Request': '1' },
           data: { identifier: process.env.CHAT_BROWSER_TEST_USERNAME, password: process.env.CHAT_BROWSER_TEST_PASSWORD },
         });

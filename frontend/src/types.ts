@@ -167,7 +167,7 @@ export interface ChatCredential {
 export interface PostContracts {
   '/api/auth/register': { body: { username: string; password: string; email?: string; turnstile_token?: string }; response: Registration };
   '/api/auth/chat-credential': { body: { turnstile_token: string }; response: ChatCredential };
-  '/api/auth/login': { body: { identifier: string; password: string }; response: AuthenticatedSession };
+  '/api/auth/login': { body: { identifier: string; password: string; turnstile_token?: string }; response: AuthenticatedSession };
   '/api/auth/logout': { body: EmptyBody; response: Ok };
   '/api/auth/logout/all': { body: EmptyBody; response: Ok };
   '/api/auth/sessions/revoke': { body: { session_id: string }; response: Ok };

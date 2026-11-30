@@ -43,14 +43,18 @@ class Siteverify(BaseHTTPRequestHandler):
         if token.startswith("slow"):
             self.server.started.set()
             self.server.release.wait(5)
+        if token.startswith("login-slow-"):
+            self.server.login_waiting.wait(4)
+            self.server.login_release.wait(5)
         if token.startswith("duplicate"):
             self.server.duplicate.wait(5)
+        action = token.split("-", 1)[0]
         data = {
-            "success": token != "invalid",
-            "hostname": REGISTRATION["HOSTNAME"],
-            "action": "register" if token.startswith("register") else "chat_credential",
+            "success": token not in ("invalid", "login-invalid"),
+            "hostname": "nested." + REGISTRATION["HOSTNAME"] if token == "login-wrong-host" else REGISTRATION["HOSTNAME"],
+            "action": action if action in ("register", "login", "admin_login") else "chat_credential",
         }
-        self.send_response(503 if token == "unavailable" else 200)
+        self.send_response(503 if token in ("unavailable", "login-unavailable") else 200)
         self.end_headers()
         self.wfile.write(json.dumps(data).encode())
 
@@ -110,7 +114,9 @@ def sign_in(client, *, username=None):
         client.api("/api/auth/register", 201, {
             "username": username, "password": password, "turnstile_token": "register-" + uuid.uuid4().hex,
         })
-    _, cookie = client.api("/api/auth/login", 200, {"identifier": username, "password": password})
+    _, cookie = client.api("/api/auth/login", 200, {
+        "identifier": username, "password": password, "turnstile_token": "login-" + uuid.uuid4().hex,
+    })
     client.cookie = cookie.split(";", 1)[0]
     return username
 
@@ -201,13 +207,14 @@ def public_config(binary, ports, env, model, siteverify):
                 sign_in(client)
                 request = question(client, f"switch-{register}-{chat}")
                 if chat:
-                    assert_chat_rejected(client, request)
+                    if not register:
+                        assert_chat_rejected(client, request)
                     credential = issue(client)
                     assert credential["expires_in"] == 1800 and credential["max_generations"] == 10, credential
                 else:
                     issue(client, status=403, code="chat_credential_disabled")
                 client.api("/api/chat", 200, request)
-                assert sum(siteverify.tokens.values()) - before == register + chat, siteverify.tokens
+                assert sum(siteverify.tokens.values()) - before == 2 * register + chat, siteverify.tokens
 
     for field in ("credential_ttl_seconds", "credential_max_generations"):
         for value in (0, -1, 1.5, "1"):

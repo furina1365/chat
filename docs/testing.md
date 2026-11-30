@@ -435,6 +435,16 @@ NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-account-switc
   --chromium /usr/bin/chromium
 ```
 
+### 9.9 普通登录 Turnstile 回归
+
+HTTP 用例覆盖登录动作令牌、失败后保留现有会话、退出后重新验证、限流先于 Siteverify、登录时签发初始短期访问凭证，以及慢速验证期间读取历史和会话。浏览器用例覆盖验证组件加载与重试、密码错误、首条消息、刷新与新标签页恢复登录和退出后重新登录。
+
+```bash
+NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-user-login-turnstile.py \
+  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
+  --browser /usr/bin/chromium
+```
+
 ## 10. 执行记录模板
 
 | 项目 | 填写内容 |

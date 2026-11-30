@@ -37,7 +37,8 @@ namespace auth
     Status CheckChatCredential(const AuthContext &context, const ChatAdmission &admission);
     Status AdmitChat(const AuthContext &context, const ChatAdmission &admission);
     Result<LoginResult> Login(const std::string &identifier, const std::string &password,
-                              const std::string &user_agent = {}, const std::string &replaced_token = {});
+                              const std::string &turnstile_token, const std::string &user_agent,
+                              const std::string &replaced_token);
 
     // 校验会话并原子续期；受保护操作的身份均来自此接口。
     Result<AuthContext> Authenticate(const std::string &token, const std::string &user_agent = {});

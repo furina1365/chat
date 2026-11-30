@@ -128,13 +128,16 @@ namespace auth
     });
   }
   Result<LoginResult> Auth::Login(const std::string &input, const std::string &password,
-                                  const std::string &user_agent, const std::string &replaced_token)
+                                  const std::string &turnstile_token, const std::string &user_agent,
+                                  const std::string &replaced_token)
   {
     return detail::Guard<LoginResult>([&]
                                       {
     if (input.size() > 254 || password.size() > 512) throw Error{ErrorCode::InvalidCredentials, "账号或密码不正确。"};
     auto identifier = detail::Lower(input);
     impl_->Limit("login", identifier, true);
+    const auto &turnstile = impl_->config.turnstile;
+    if (turnstile.enabled) impl_->turnstile.Verify(turnstile_token, "login");
     auto connection = db::Take(impl_->mysql.Acquire());
     db::Take(connection.Begin());
     const auto column = identifier.find('@') == identifier.npos ? "username" : "email";
@@ -148,7 +151,7 @@ namespace auth
     auto user = detail::ReadUser(rows.values.front());
     if (user.disabled) throw Error{ErrorCode::Forbidden, "账号已停用。"};
     // 持有用户行锁直到 Redis 完成会话切换，随后由连接析构释放锁。
-    auto ticket = detail::Take(impl_->CreateSession(user.id, user_agent, replaced_token));
+    auto ticket = detail::Take(impl_->CreateSession(user.id, user_agent, replaced_token, turnstile.enabled && turnstile.chat.enabled));
     return LoginResult{user, ticket}; });
   }
   Result<User> Auth::Get(const AuthContext &context)

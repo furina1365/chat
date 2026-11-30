@@ -245,7 +245,7 @@
   }
   var authConfig;
   var authConfigRequest;
-  var registrationChallenge;
+  var authChallenge;
   var chatTurnstile = $("#chat-turnstile");
   var chatVerification;
   function cancelChatVerification() {
@@ -272,6 +272,7 @@
       authConfig = config;
       if (!config.registration_enabled && authMode === "register") setAuthMode("login");
       else updateRegistrationAvailability();
+      updateAuthSubmit();
       return config;
     }).finally(() => {
       authConfigRequest = void 0;
@@ -343,83 +344,86 @@
     chatVerification = { controller, promise };
     return promise;
   }
-  function registrationChallengeStatus(message, retry = false) {
+  function updateAuthSubmit() {
+    const challengeApplies = authMode === "login" || authMode === "register";
+    $("#auth-submit").disabled = Boolean($("#auth-form").dataset.busy) || challengeApplies && (!authConfig || authConfig.turnstile.enabled && !authChallenge?.token);
+  }
+  function authChallengeStatus(message, retry = false) {
+    updateAuthSubmit();
     $("#auth-turnstile-status").textContent = message;
     $("#auth-turnstile-retry").hidden = !retry;
   }
-  function clearRegistrationChallenge() {
-    const challenge = registrationChallenge;
-    registrationChallenge = void 0;
+  function clearAuthChallenge() {
+    const challenge = authChallenge;
+    authChallenge = void 0;
     if (challenge?.widgetId !== void 0) challenge.api?.remove(challenge.widgetId);
     $("#auth-turnstile").hidden = true;
-    registrationChallengeStatus("");
+    authChallengeStatus("");
   }
-  function resetRegistrationChallenge(message) {
-    const challenge = registrationChallenge;
+  function resetAuthChallenge(message) {
+    const challenge = authChallenge;
     if (!challenge?.api || challenge.widgetId === void 0) return;
     challenge.token = "";
-    registrationChallengeStatus(message);
+    authChallengeStatus(message);
     try {
       challenge.api.reset(challenge.widgetId);
     } catch {
-      registrationChallengeStatus("\u65E0\u6CD5\u91CD\u8BD5\u4EBA\u673A\u9A8C\u8BC1\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D\u9A8C\u8BC1\u3002", true);
+      authChallengeStatus("\u65E0\u6CD5\u91CD\u8BD5\u4EBA\u673A\u9A8C\u8BC1\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D\u9A8C\u8BC1\u3002", true);
     }
   }
-  async function mountRegistrationChallenge() {
-    clearRegistrationChallenge();
-    if (authMode !== "register") return;
+  async function mountAuthChallenge(action) {
+    clearAuthChallenge();
     const challenge = { token: "" };
-    registrationChallenge = challenge;
+    authChallenge = challenge;
     try {
       const config = await loadAuthConfig();
-      if (registrationChallenge !== challenge || !config.turnstile.enabled) return;
+      if (authChallenge !== challenge || !config.turnstile.enabled) return;
       $("#auth-turnstile").hidden = false;
-      registrationChallengeStatus("\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026");
+      authChallengeStatus("\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026");
       const turnstile = await loadTurnstile();
-      if (registrationChallenge !== challenge) return;
+      if (authChallenge !== challenge) return;
       challenge.api = turnstile;
       challenge.widgetId = turnstile.render($("#auth-turnstile-widget"), {
         sitekey: config.turnstile.site_key,
-        action: "register",
+        action,
         size: "flexible",
         retry: "never",
         "refresh-expired": "manual",
         "refresh-timeout": "manual",
         "response-field": false,
         callback: (token) => {
-          if (registrationChallenge !== challenge) return;
+          if (authChallenge !== challenge) return;
           challenge.token = token;
-          registrationChallengeStatus("");
+          authChallengeStatus("");
           const status2 = $("#auth-status");
           if (status2.textContent === "\u8BF7\u5148\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002") feedback(status2, "");
         },
         "expired-callback": () => {
-          if (registrationChallenge !== challenge) return;
+          if (authChallenge !== challenge) return;
           challenge.token = "";
-          if (!$("#auth-form").dataset.busy) resetRegistrationChallenge("\u9A8C\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u6B63\u5728\u91CD\u65B0\u9A8C\u8BC1\u2026");
+          if (!$("#auth-form").dataset.busy) resetAuthChallenge("\u9A8C\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u6B63\u5728\u91CD\u65B0\u9A8C\u8BC1\u2026");
         },
         "timeout-callback": () => {
-          if (registrationChallenge !== challenge) return;
+          if (authChallenge !== challenge) return;
           challenge.token = "";
-          registrationChallengeStatus("\u4EBA\u673A\u9A8C\u8BC1\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
+          authChallengeStatus("\u4EBA\u673A\u9A8C\u8BC1\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
         },
         "error-callback": () => {
-          if (registrationChallenge === challenge) {
+          if (authChallenge === challenge) {
             challenge.token = "";
-            registrationChallengeStatus("\u4EBA\u673A\u9A8C\u8BC1\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
+            authChallengeStatus("\u4EBA\u673A\u9A8C\u8BC1\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
           }
           return true;
         }
       });
-      if (!challenge.token && $("#auth-turnstile-retry").hidden) registrationChallengeStatus("");
+      if (!challenge.token && $("#auth-turnstile-retry").hidden) authChallengeStatus("");
     } catch (error) {
-      if (registrationChallenge !== challenge) return;
+      if (authChallenge !== challenge) return;
       $("#auth-turnstile").hidden = false;
-      registrationChallengeStatus(authConfig ? errorMessage(error) : "\u65E0\u6CD5\u8BFB\u53D6\u6CE8\u518C\u8BBE\u7F6E\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
+      authChallengeStatus(authConfig ? errorMessage(error) : "\u65E0\u6CD5\u8BFB\u53D6\u767B\u5F55\u548C\u6CE8\u518C\u8BBE\u7F6E\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
     }
   }
   function setAuthMode(mode, message = "") {
-    clearRegistrationChallenge();
     authMode = mode;
     const labels = {
       username: mode === "register",
@@ -454,7 +458,8 @@
     $("#auth-forgot").hidden = mode !== "login";
     $("#auth-reset").hidden = mode !== "forgot";
     feedback($("#auth-status"), message);
-    if (mode === "register") void mountRegistrationChallenge();
+    if (mode === "login" || mode === "register") void mountAuthChallenge(mode);
+    else clearAuthChallenge();
   }
   function signedOut(message = "") {
     currentUser = null;
@@ -497,7 +502,7 @@
     render();
   }
   async function startSession({ user, session_id }) {
-    clearRegistrationChallenge();
+    clearAuthChallenge();
     clearChatVerification();
     currentUser = user;
     currentSessionId = session_id;
@@ -619,6 +624,7 @@
       controls.forEach((element) => {
         element.disabled = false;
       });
+      if (form.id === "auth-form") updateAuthSubmit();
       if (reauthenticate) focusAccountView("email");
     }
   }
@@ -635,17 +641,17 @@
     const username = $("#auth-username").value.trim();
     const email = $("#auth-email").value.trim();
     const code = $("#auth-code").value.trim();
-    const token = registrationChallenge?.token;
-    if (mode === "register") {
+    const token = authChallenge?.token;
+    if (mode === "login" || mode === "register") {
       if (!authConfig) {
-        feedback($("#auth-status"), "\u8BF7\u5148\u8BFB\u53D6\u6CE8\u518C\u8BBE\u7F6E\u3002");
+        feedback($("#auth-status"), "\u8BF7\u5148\u8BFB\u53D6\u767B\u5F55\u548C\u6CE8\u518C\u8BBE\u7F6E\u3002");
         return;
       }
       if (authConfig.turnstile.enabled && !token) {
         feedback($("#auth-status"), "\u8BF7\u5148\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002");
         return;
       }
-      if (registrationChallenge) registrationChallenge.token = "";
+      if (authChallenge) authChallenge.token = "";
     }
     await withForm($("#auth-form"), $("#auth-status"), async () => {
       if (mode === "forgot") {
@@ -659,7 +665,7 @@
         return;
       }
       if (mode === "login") {
-        await startSession(await api("/api/auth/login", { identifier, password }));
+        await startSession(await api("/api/auth/login", { identifier, password, ...token ? { turnstile_token: token } : {} }));
         return;
       }
       let registration;
@@ -689,14 +695,16 @@
         feedback($("#account-status"), registration.email_delivery === "sent" ? "\u8D26\u53F7\u5DF2\u521B\u5EFA\uFF0C\u9A8C\u8BC1\u7801\u5DF2\u53D1\u9001\u3002\u8BF7\u5148\u9A8C\u8BC1\u5F53\u524D\u5BC6\u7801\uFF0C\u518D\u586B\u5199\u90AE\u7BB1\u9A8C\u8BC1\u7801\u3002" : "\u8D26\u53F7\u5DF2\u521B\u5EFA\u3002\u8BF7\u5148\u9A8C\u8BC1\u5F53\u524D\u5BC6\u7801\uFF0C\u518D\u53D1\u9001\u90AE\u7BB1\u9A8C\u8BC1\u7801\u3002", registration.email_delivery === "sent");
       }
     });
-    if (mode === "register" && authMode === "register" && !currentUser) resetRegistrationChallenge("");
+    if ((mode === "login" || mode === "register") && mode === authMode && !currentUser) void mountAuthChallenge(mode);
     for (const label of $("#auth-form").querySelectorAll("label")) {
       const input = label.querySelector("input");
       if (label.hidden && input) input.disabled = true;
     }
   });
   $("#auth-switch").addEventListener("click", () => setAuthMode(authMode === "login" ? "register" : "login"));
-  $("#auth-turnstile-retry").addEventListener("click", () => void mountRegistrationChallenge());
+  $("#auth-turnstile-retry").addEventListener("click", () => {
+    if (authMode === "login" || authMode === "register") void mountAuthChallenge(authMode);
+  });
   $("#auth-forgot").addEventListener("click", () => setAuthMode("forgot"));
   $("#auth-reset").addEventListener("click", () => setAuthMode("reset"));
   function deviceName(agent) {
@@ -2206,10 +2214,11 @@
   closeSidebar();
   render();
   resizePrompt();
-  setAuthMode("login");
   void loadAuthConfig().catch(() => {
   });
   api("/api/auth/me").then(startSession).catch((error) => {
-    if (errorCode(error) !== "unauthenticated") feedback($("#auth-status"), errorMessage(error) || "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\u3002");
+    if (currentUser) return;
+    $("#auth-screen").hidden = false;
+    setAuthMode("login", errorCode(error) === "unauthenticated" ? "" : errorMessage(error) || "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\u3002");
   });
 })();

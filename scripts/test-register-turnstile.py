@@ -71,7 +71,7 @@ class Siteverify(BaseHTTPRequestHandler):
         elif token == "invalid-json":
             reply = b"{not valid JSON"
         else:
-            reply = VALID
+            reply = {**VALID, "action": "login"} if token.startswith("login-") else VALID
         self.send_response(status)
         self.end_headers()
         try:
@@ -219,7 +219,7 @@ def closed_and_rate_limited(binary, ports, env, siteverify):
         client = chat_ready(port, process)
         assert_rejected(client, registration(), 403, "turnstile_failed")
         assert_rejected(client, {**registration(), "turnstile_token": "rate-limited"}, 429, "rate_limited")
-    assert not siteverify.tokens, siteverify.tokens
+    assert all(token.startswith("login-") for token in siteverify.tokens), siteverify.tokens
 
 
 def enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp, model):
@@ -237,7 +237,7 @@ def enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp
             assert_rejected(client, rejected, 403, "turnstile_failed")
         invalid = {**registration(), "username": "invalid username", "turnstile_token": "invalid-fields"}
         client.api("/api/auth/register", 400, invalid)
-        assert not siteverify.tokens, siteverify.tokens
+        assert all(token.startswith("login-") for token in siteverify.tokens), siteverify.tokens
 
         for token, status, code in (
             ("invalid-token", 403, "turnstile_failed"), ("wrong-action", 403, "turnstile_failed"),
@@ -256,7 +256,7 @@ def enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp
         old_session.cookie = client.cookie
         other_device = sse.Chat(port, process)
         _, cookie = other_device.api("/api/auth/login", 200,
-                                     {"identifier": accepted["username"], "password": PASSWORD})
+                                     login_body(accepted["username"]))
         other_device.cookie = cookie.split(";", 1)[0]
 
         question = quota["question"](client, "first-generation-from-registration")
@@ -270,11 +270,11 @@ def enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp
             outcomes = list(callers.map(lambda body: registration_outcome(port, process, body), duplicate))
         assert sorted(outcomes) == [201, 403], outcomes
         rejected = duplicate[outcomes.index(403)]
-        client.api("/api/auth/login", 401, {"identifier": rejected["username"], "password": PASSWORD})
+        client.api("/api/auth/login", 401, login_body(rejected["username"]))
 
         slow = [{**registration(), "turnstile_token": token} for token in ("slow-first", "slow-second")]
         with ThreadPoolExecutor(max_workers=2) as callers:
-            results = [callers.submit(assert_rejected, sse.Chat(port, process), body, 503, "turnstile_unavailable") for body in slow]
+            results = [callers.submit(assert_registration_error, sse.Chat(port, process), body, 503, "turnstile_unavailable") for body in slow]
             try:
                 siteverify.slow.wait(4)
                 client.api("/api/conversations", 200)
@@ -283,6 +283,8 @@ def enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp
                     result.result(timeout=6)
             finally:
                 siteverify.release.set()
+        for body in slow:
+            client.api("/api/auth/login", 401, login_body(body["username"]))
         log.seek(0)
         output = log.read()
         assert SECRET not in output and accepted["turnstile_token"] not in output, "verification secret or token in logs"
@@ -298,7 +300,7 @@ def enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp
         assert cookie is None, cookie
         client.api("/api/auth/me", 200)
         recovered = sse.Chat(port, process)
-        _, cookie = recovered.api("/api/auth/login", 200, {"identifier": partial["username"], "password": PASSWORD})
+        _, cookie = recovered.api("/api/auth/login", 200, login_body(partial["username"]))
         recovered.cookie = cookie.split(";", 1)[0]
         account, _ = recovered.api("/api/auth/me", 200)
         assert account["user"] == result["user"], account
@@ -321,10 +323,18 @@ def assert_signed_in(client, body, email_delivery):
     assert session == {"user": data["user"], "session_id": data["session_id"]}, session
 
 
-def assert_rejected(client, body, status, code):
+def login_body(username):
+    return {"identifier": username, "password": PASSWORD, "turnstile_token": "login-" + uuid.uuid4().hex}
+
+
+def assert_registration_error(client, body, status, code):
     data, _ = client.api("/api/auth/register", status, body)
     assert data["code"] == code, data
-    client.api("/api/auth/login", 401, {"identifier": body["username"], "password": PASSWORD})
+
+
+def assert_rejected(client, body, status, code):
+    assert_registration_error(client, body, status, code)
+    client.api("/api/auth/login", 401, login_body(body["username"]))
 
 
 def registration_outcome(port, process, body):

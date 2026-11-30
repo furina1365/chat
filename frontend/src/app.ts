@@ -197,12 +197,14 @@ function feedback(target: HTMLElement, message: string, success = false) {
 
 let authConfig: AuthConfig | undefined;
 let authConfigRequest: Promise<AuthConfig> | undefined;
-interface RegistrationChallenge {
+type AuthChallengeAction = Extract<AuthMode, 'login' | 'register'>;
+
+interface AuthChallenge {
   api?: TurnstileApi;
   widgetId?: string;
   token: string;
 }
-let registrationChallenge: RegistrationChallenge | undefined;
+let authChallenge: AuthChallenge | undefined;
 const chatTurnstile = $<HTMLDialogElement>('#chat-turnstile');
 let chatVerification: { controller: AbortController; promise: Promise<void> } | undefined;
 
@@ -234,6 +236,7 @@ function loadAuthConfig(refresh = false): Promise<AuthConfig> {
     authConfig = config;
     if (!config.registration_enabled && authMode === 'register') setAuthMode('login');
     else updateRegistrationAvailability();
+    updateAuthSubmit();
     return config;
   }).finally(() => { authConfigRequest = undefined; });
   return authConfigRequest;
@@ -299,79 +302,84 @@ async function verifyChatForRequest(epoch: number, signal: AbortSignal): Promise
   return promise;
 }
 
-function registrationChallengeStatus(message: string, retry = false) {
+function updateAuthSubmit() {
+  const challengeApplies = authMode === 'login' || authMode === 'register';
+  $('#auth-submit').disabled = Boolean($('#auth-form').dataset.busy) ||
+    (challengeApplies && (!authConfig || (authConfig.turnstile.enabled && !authChallenge?.token)));
+}
+
+function authChallengeStatus(message: string, retry = false) {
+  updateAuthSubmit();
   $('#auth-turnstile-status').textContent = message;
   $('#auth-turnstile-retry').hidden = !retry;
 }
 
-function clearRegistrationChallenge() {
-  const challenge = registrationChallenge;
-  registrationChallenge = undefined;
+function clearAuthChallenge() {
+  const challenge = authChallenge;
+  authChallenge = undefined;
   if (challenge?.widgetId !== undefined) challenge.api?.remove(challenge.widgetId);
   $('#auth-turnstile').hidden = true;
-  registrationChallengeStatus('');
+  authChallengeStatus('');
 }
 
-function resetRegistrationChallenge(message: string) {
-  const challenge = registrationChallenge;
+function resetAuthChallenge(message: string) {
+  const challenge = authChallenge;
   if (!challenge?.api || challenge.widgetId === undefined) return;
   challenge.token = '';
-  registrationChallengeStatus(message);
+  authChallengeStatus(message);
   try { challenge.api.reset(challenge.widgetId); }
-  catch { registrationChallengeStatus('无法重试人机验证，请重新加载验证。', true); }
+  catch { authChallengeStatus('无法重试人机验证，请重新加载验证。', true); }
 }
 
-async function mountRegistrationChallenge() {
-  clearRegistrationChallenge();
-  if (authMode !== 'register') return;
-  const challenge: RegistrationChallenge = { token: '' };
-  registrationChallenge = challenge;
+async function mountAuthChallenge(action: AuthChallengeAction) {
+  clearAuthChallenge();
+  const challenge: AuthChallenge = { token: '' };
+  authChallenge = challenge;
   try {
     const config = await loadAuthConfig();
-    if (registrationChallenge !== challenge || !config.turnstile.enabled) return;
+    if (authChallenge !== challenge || !config.turnstile.enabled) return;
     $('#auth-turnstile').hidden = false;
-    registrationChallengeStatus('正在加载人机验证…');
+    authChallengeStatus('正在加载人机验证…');
     const turnstile = await loadTurnstile();
-    if (registrationChallenge !== challenge) return;
+    if (authChallenge !== challenge) return;
     challenge.api = turnstile;
     challenge.widgetId = turnstile.render($('#auth-turnstile-widget'), {
-      sitekey: config.turnstile.site_key, action: 'register', size: 'flexible', retry: 'never',
+      sitekey: config.turnstile.site_key, action, size: 'flexible', retry: 'never',
       'refresh-expired': 'manual', 'refresh-timeout': 'manual', 'response-field': false,
       callback: (token) => {
-        if (registrationChallenge !== challenge) return;
+        if (authChallenge !== challenge) return;
         challenge.token = token;
-        registrationChallengeStatus('');
+        authChallengeStatus('');
         const status = $('#auth-status');
         if (status.textContent === '请先完成人机验证。') feedback(status, '');
       },
       'expired-callback': () => {
-        if (registrationChallenge !== challenge) return;
+        if (authChallenge !== challenge) return;
         challenge.token = '';
-        if (!$('#auth-form').dataset.busy) resetRegistrationChallenge('验证已过期，正在重新验证…');
+        if (!$('#auth-form').dataset.busy) resetAuthChallenge('验证已过期，正在重新验证…');
       },
       'timeout-callback': () => {
-        if (registrationChallenge !== challenge) return;
+        if (authChallenge !== challenge) return;
         challenge.token = '';
-        registrationChallengeStatus('人机验证超时，请重试。', true);
+        authChallengeStatus('人机验证超时，请重试。', true);
       },
       'error-callback': () => {
-        if (registrationChallenge === challenge) {
+        if (authChallenge === challenge) {
           challenge.token = '';
-          registrationChallengeStatus('人机验证失败，请重试。', true);
+          authChallengeStatus('人机验证失败，请重试。', true);
         }
         return true;
       },
     });
-    if (!challenge.token && $('#auth-turnstile-retry').hidden) registrationChallengeStatus('');
+    if (!challenge.token && $('#auth-turnstile-retry').hidden) authChallengeStatus('');
   } catch (error) {
-    if (registrationChallenge !== challenge) return;
+    if (authChallenge !== challenge) return;
     $('#auth-turnstile').hidden = false;
-    registrationChallengeStatus(authConfig ? errorMessage(error) : '无法读取注册设置，请重试。', true);
+    authChallengeStatus(authConfig ? errorMessage(error) : '无法读取登录和注册设置，请重试。', true);
   }
 }
 
 function setAuthMode(mode: AuthMode, message = '') {
-  clearRegistrationChallenge();
   authMode = mode;
   const labels = {
     username: mode === 'register', identifier: mode === 'login',
@@ -401,7 +409,8 @@ function setAuthMode(mode: AuthMode, message = '') {
   $('#auth-forgot').hidden = mode !== 'login';
   $('#auth-reset').hidden = mode !== 'forgot';
   feedback($('#auth-status'), message);
-  if (mode === 'register') void mountRegistrationChallenge();
+  if (mode === 'login' || mode === 'register') void mountAuthChallenge(mode);
+  else clearAuthChallenge();
 }
 function signedOut(message = '') {
   currentUser = null;
@@ -424,7 +433,7 @@ function signedOut(message = '') {
   render();
 }
 async function startSession({ user, session_id }: AuthenticatedSession) {
-  clearRegistrationChallenge();
+  clearAuthChallenge();
   clearChatVerification();
   currentUser = user;
   currentSessionId = session_id;
@@ -546,6 +555,7 @@ async function withForm(form: HTMLFormElement, target: HTMLElement, action: () =
   }
   finally {
     delete owner.dataset.busy; controls.forEach((element) => { element.disabled = false; });
+    if (form.id === 'auth-form') updateAuthSubmit();
     if (reauthenticate) focusAccountView('email');
   }
 }
@@ -559,11 +569,11 @@ $('#auth-form').addEventListener('submit', async (event) => {
   const username = $('#auth-username').value.trim();
   const email = $('#auth-email').value.trim();
   const code = $('#auth-code').value.trim();
-  const token = registrationChallenge?.token;
-  if (mode === 'register') {
-    if (!authConfig) { feedback($('#auth-status'), '请先读取注册设置。'); return; }
+  const token = authChallenge?.token;
+  if (mode === 'login' || mode === 'register') {
+    if (!authConfig) { feedback($('#auth-status'), '请先读取登录和注册设置。'); return; }
     if (authConfig.turnstile.enabled && !token) { feedback($('#auth-status'), '请先完成人机验证。'); return; }
-    if (registrationChallenge) registrationChallenge.token = '';
+    if (authChallenge) authChallenge.token = '';
   }
   await withForm($('#auth-form'), $('#auth-status'), async () => {
     if (mode === 'forgot') {
@@ -577,7 +587,7 @@ $('#auth-form').addEventListener('submit', async (event) => {
       return;
     }
     if (mode === 'login') {
-      await startSession(await api('/api/auth/login', { identifier, password }));
+      await startSession(await api('/api/auth/login', { identifier, password, ...(token ? { turnstile_token: token } : {}) }));
       return;
     }
     let registration: Registration;
@@ -603,7 +613,7 @@ $('#auth-form').addEventListener('submit', async (event) => {
       feedback($('#account-status'), registration.email_delivery === 'sent' ? '账号已创建，验证码已发送。请先验证当前密码，再填写邮箱验证码。' : '账号已创建。请先验证当前密码，再发送邮箱验证码。', registration.email_delivery === 'sent');
     }
   });
-  if (mode === 'register' && authMode === 'register' && !currentUser) resetRegistrationChallenge('');
+  if ((mode === 'login' || mode === 'register') && mode === authMode && !currentUser) void mountAuthChallenge(mode);
   // 模式切换后重新应用隐藏字段的 disabled / required。
   for (const label of $('#auth-form').querySelectorAll('label')) {
     const input = label.querySelector('input');
@@ -611,7 +621,9 @@ $('#auth-form').addEventListener('submit', async (event) => {
   }
 });
 $('#auth-switch').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'register' : 'login'));
-$('#auth-turnstile-retry').addEventListener('click', () => void mountRegistrationChallenge());
+$('#auth-turnstile-retry').addEventListener('click', () => {
+  if (authMode === 'login' || authMode === 'register') void mountAuthChallenge(authMode);
+});
 $('#auth-forgot').addEventListener('click', () => setAuthMode('forgot'));
 $('#auth-reset').addEventListener('click', () => setAuthMode('reset'));
 function deviceName(agent: string) {
@@ -2074,8 +2086,9 @@ window.addEventListener('resize', () => { closeModelMenu(); closeSidebar(); resi
 closeSidebar();
 render();
 resizePrompt();
-setAuthMode('login');
 void loadAuthConfig().catch(() => {});
 api('/api/auth/me').then(startSession).catch((error) => {
-  if (errorCode(error) !== 'unauthenticated') feedback($('#auth-status'), errorMessage(error) || '无法连接服务。');
+  if (currentUser) return;
+  $('#auth-screen').hidden = false;
+  setAuthMode('login', errorCode(error) === 'unauthenticated' ? '' : errorMessage(error) || '无法连接服务。');
 });

@@ -50,13 +50,17 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
     response->Reply("200 OK", detail::Json{{"expires_in", credential.expires_in.count()},
         {"max_generations", credential.max_generations}}.dump());
   }));
-  route("POST", "/api/auth/login", Access::Public, [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
-    auto body = detail::Body(request, {"identifier", "password"});
-    auto result = detail::Take(auth.Login(detail::String(body, "identifier"), detail::String(body, "password"),
+  const auto &submit_login = auth_config.turnstile.enabled ? submit_turnstile : submit;
+  router.Add("POST", "/api/auth/login", ApiHandler(auth, submit_login, config, Access::Public,
+      [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
+    auto body = detail::Body(request, {"identifier", "password", "turnstile_token"});
+    const auto submitted_token = body.find("turnstile_token");
+    const auto token = submitted_token != body.end() && submitted_token->is_string() ? submitted_token->get<std::string>() : "";
+    auto result = detail::Take(auth.Login(detail::String(body, "identifier"), detail::String(body, "password"), token,
         detail::Header(request, "user-agent"), detail::SessionToken(request, config)));
     detail::OrdinarySessionCookie(response, config, result.session.token);
     response->Reply("200 OK", detail::Json{{"user", detail::User(result.user)}, {"session_id", result.session.context.session_id}}.dump());
-  });
+  }));
   // 先响应统一的受理结果，再在同一业务任务中查账号、投递邮件。
   route("POST", "/api/auth/password/forgot", Access::Public, [&auth](const auto &, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"email"});
