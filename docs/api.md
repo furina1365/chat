@@ -53,7 +53,7 @@
 
 | 接口 | 输入 | 成功结果 |
 | --- | --- | --- |
-| POST /api/admin/login | password | ok，并设置管理 Cookie |
+| POST /api/admin/login | password，启用 Turnstile 时需传 turnstile_token | ok，并设置管理 Cookie |
 | GET /api/admin/me | 无 | ok |
 | POST /api/admin/logout | {} | ok，撤销当前管理会话并清除 Cookie |
 | GET /api/admin/users | 可选 search、before_id | items、next_before_id，按 ID 降序，每页最多 50 条 |
@@ -61,6 +61,8 @@
 | POST /api/admin/users/logout | user_id | ok，撤销该用户全部设备的会话 |
 
 除管理登录外均需管理会话，所有 POST 沿用来源和 CSRF 校验。用户列表包含 id、username、email、disabled、created_at、updated_at，时间为 Unix 毫秒。search 按用户名、邮箱包含匹配或 ID 完全匹配；next_before_id 为 null 时结束。管理密码未配置返回 403，错误密码返回 401，登录尝试受限流控制。停用账号后普通登录返回 403，已有会话鉴权返回 401；启用后须重新登录。
+
+管理登录读取 `/api/auth/config` 的 `turnstile.enabled` 和 `turnstile.site_key`。启用时每次提交都需要新取得的 `admin_login` 动作令牌。挑战无效返回 403 `turnstile_failed`，验证服务不可用返回 503 `turnstile_unavailable` 并带 `Retry-After: 1`。已有管理会话可通过 `/api/admin/me` 恢复。管理登录只签发管理会话，普通登录会话及其短期访问凭证独立有效。
 
 ## 历史与聊天
 

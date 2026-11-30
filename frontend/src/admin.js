@@ -17,8 +17,47 @@
     return input;
   }
 
+  // src/turnstile.ts
+  var loading;
+  function loadTurnstile() {
+    loading ?? (loading = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      const failed = () => {
+        clearTimeout(timeout);
+        script.remove();
+        reject(new Error("\u65E0\u6CD5\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\uFF0C\u8BF7\u91CD\u8BD5\u3002"));
+      };
+      const timeout = window.setTimeout(failed, 1e4);
+      const ready = () => {
+        const api = window.turnstile;
+        if (!api || typeof api.render !== "function") {
+          failed();
+          return;
+        }
+        clearTimeout(timeout);
+        resolve(api);
+      };
+      if (window.turnstile && typeof window.turnstile.render === "function") {
+        ready();
+        return;
+      }
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.async = true;
+      script.onload = ready;
+      script.onerror = failed;
+      document.head.append(script);
+    }).catch((error) => {
+      loading = void 0;
+      throw error;
+    }));
+    return loading;
+  }
+
   // src/admin.ts
   var loginForm = $("#admin-login-form");
+  var loginSubmit = $("#admin-login-submit");
+  var challengeSection = $("#admin-turnstile");
+  var challengeRetry = $("#admin-turnstile-retry");
   var searchForm = $("#admin-search");
   var actionForm = $("#admin-action-form");
   var dialog = $("#admin-dialog");
@@ -26,9 +65,11 @@
   var users = [];
   var nextId = null;
   var search = "";
-  var loading = false;
+  var loading2 = false;
   var selected = null;
   var actionBusy = false;
+  var loginBusy = false;
+  var loginChallenge;
   var epoch = 0;
   var RequestError = class extends Error {
     constructor(message2, status2) {
@@ -52,7 +93,7 @@
     });
     const data = await response.json();
     if (!response.ok) {
-      if (response.status === 401 && path !== "/api/admin/login") showLogin();
+      if (response.status === 401 && path.startsWith("/api/admin/") && path !== "/api/admin/login") showLogin();
       throw new RequestError(typeof data.error === "string" ? data.error : "\u8BF7\u6C42\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", response.status);
     }
     return data;
@@ -62,7 +103,74 @@
       control.disabled = value;
     });
   }
+  function updateLoginSubmit() {
+    loginSubmit.disabled = loginBusy || !loginChallenge?.ready;
+  }
+  function challengeStatus(text = "", retry = false) {
+    $("#admin-turnstile-status").textContent = text;
+    challengeRetry.hidden = !retry;
+  }
+  function clearLoginChallenge() {
+    const challenge = loginChallenge;
+    loginChallenge = void 0;
+    if (challenge?.widgetId !== void 0) challenge.api?.remove(challenge.widgetId);
+    challengeSection.hidden = true;
+    challengeStatus();
+    updateLoginSubmit();
+  }
+  async function mountLoginChallenge() {
+    clearLoginChallenge();
+    const challenge = { ready: false };
+    loginChallenge = challenge;
+    const fail = (text) => {
+      if (loginChallenge !== challenge) return;
+      challenge.token = void 0;
+      challenge.ready = false;
+      challengeSection.hidden = false;
+      challengeStatus(text, true);
+      updateLoginSubmit();
+    };
+    try {
+      const { turnstile } = await request("/api/auth/config");
+      if (loginChallenge !== challenge) return;
+      if (!turnstile.enabled) {
+        challenge.ready = true;
+        updateLoginSubmit();
+        return;
+      }
+      challengeSection.hidden = false;
+      challengeStatus("\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026");
+      challenge.api = await loadTurnstile();
+      if (loginChallenge !== challenge) return;
+      challengeStatus("\u8BF7\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002");
+      challenge.widgetId = challenge.api.render($("#admin-turnstile-widget"), {
+        sitekey: turnstile.site_key,
+        action: "admin_login",
+        size: "flexible",
+        retry: "never",
+        "refresh-expired": "manual",
+        "refresh-timeout": "manual",
+        "response-field": false,
+        callback: (token) => {
+          if (loginChallenge !== challenge) return;
+          challenge.token = token;
+          challenge.ready = true;
+          challengeStatus();
+          updateLoginSubmit();
+        },
+        "expired-callback": () => fail("\u4EBA\u673A\u9A8C\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5\u3002"),
+        "timeout-callback": () => fail("\u4EBA\u673A\u9A8C\u8BC1\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002"),
+        "error-callback": () => {
+          fail("\u4EBA\u673A\u9A8C\u8BC1\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+          return true;
+        }
+      });
+    } catch (error) {
+      fail(challengeSection.hidden ? "\u65E0\u6CD5\u8BFB\u53D6\u767B\u5F55\u8BBE\u7F6E\uFF0C\u8BF7\u91CD\u8BD5\u3002" : message(error));
+    }
+  }
   function showLogin() {
+    if (!$("#admin-login").hidden) return;
     ++epoch;
     users = [];
     nextId = null;
@@ -73,11 +181,13 @@
     $("#admin-login").hidden = false;
     dialog.close();
     formInput(loginForm, "password").focus();
+    void mountLoginChallenge();
   }
   async function showPanel() {
     ++epoch;
     $("#admin-initial").hidden = true;
     $("#admin-login").hidden = true;
+    clearLoginChallenge();
     $("#admin-panel").hidden = false;
     loginForm.reset();
     search = "";
@@ -124,14 +234,14 @@
       fragment.append(row);
     }
     $("#admin-users").replaceChildren(fragment);
-    $("#admin-empty").hidden = users.length > 0 || loading;
+    $("#admin-empty").hidden = users.length > 0 || loading2;
     $("#admin-count").textContent = `\u5DF2\u663E\u793A ${users.length} \u4F4D\u7528\u6237`;
     $("#admin-more").hidden = !nextId;
   }
   async function loadUsers(more = false) {
-    if (loading) return;
+    if (loading2) return;
     const version = epoch;
-    loading = true;
+    loading2 = true;
     busy(searchForm, true);
     $("#admin-more").disabled = true;
     status("\u6B63\u5728\u52A0\u8F7D\u2026");
@@ -152,7 +262,7 @@
       if (version === epoch) status(message(error));
       else if (error instanceof RequestError && error.status === 401) $("#login-status").textContent = error.message;
     } finally {
-      loading = false;
+      loading2 = false;
       busy(searchForm, false);
       $("#admin-more").disabled = false;
       if (version === epoch) renderUsers();
@@ -181,18 +291,29 @@
   }
   loginForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    busy(loginForm, true);
+    if (loginBusy || !loginChallenge?.ready) return;
+    const token = loginChallenge.token;
+    const password = formInput(loginForm, "password");
+    loginBusy = true;
+    password.disabled = true;
+    challengeRetry.disabled = true;
+    updateLoginSubmit();
     $("#login-status").textContent = "\u6B63\u5728\u767B\u5F55\u2026";
     try {
-      await request("/api/admin/login", { password: formInput(loginForm, "password").value });
+      await request("/api/admin/login", { password: password.value, ...token ? { turnstile_token: token } : {} });
       $("#login-status").textContent = "";
       await showPanel();
     } catch (error) {
       $("#login-status").textContent = message(error);
+      void mountLoginChallenge();
     } finally {
-      busy(loginForm, false);
+      loginBusy = false;
+      password.disabled = false;
+      challengeRetry.disabled = false;
+      updateLoginSubmit();
     }
   });
+  challengeRetry.addEventListener("click", () => void mountLoginChallenge());
   searchForm.addEventListener("submit", (event) => {
     event.preventDefault();
     search = searchInput.value.trim();

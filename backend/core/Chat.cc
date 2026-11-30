@@ -272,7 +272,7 @@ int RunChatServer(const ServerConfig &config)
   chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins, config.auth.session_idle_timeout};
   HttpRouter router;
   chat::RegisterAuthRoutes(router, auth, business_tasks, turnstile_tasks, http, config.auth);
-  chat::RegisterAdminRoutes(router, auth, business_tasks, http);
+  chat::RegisterAdminRoutes(router, auth, business_tasks, turnstile_tasks, http, config.auth.turnstile.enabled);
   chat::RegisterChatRoutes(router, auth, history, models, quota, business_tasks, model_tasks, http);
   if (config.enable_test_routes)
   {
