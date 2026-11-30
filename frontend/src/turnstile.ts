@@ -13,7 +13,6 @@ interface WidgetOptions {
 }
 
 export interface TurnstileApi {
-  ready: (callback: () => void) => void;
   render: (container: HTMLElement, options: WidgetOptions) => string;
   reset: (widgetId: string) => void;
   remove: (widgetId: string) => void;
@@ -36,13 +35,11 @@ export function loadTurnstile(): Promise<TurnstileApi> {
     const timeout = window.setTimeout(failed, 10000);
     const ready = () => {
       const api = window.turnstile;
-      if (!api) { failed(); return; }
-      api.ready(() => {
-        clearTimeout(timeout);
-        resolve(api);
-      });
+      if (!api || typeof api.render !== 'function') { failed(); return; }
+      clearTimeout(timeout);
+      resolve(api);
     };
-    if (window.turnstile) { ready(); return; }
+    if (window.turnstile && typeof window.turnstile.render === 'function') { ready(); return; }
     script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
     script.async = true;
     script.onload = ready;
