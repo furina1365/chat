@@ -3,5 +3,6 @@
 
 namespace chat
 {
-void RegisterAdminRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit, AuthHttpConfig config);
+void RegisterAdminRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit, SubmitTask submit_turnstile,
+                         AuthHttpConfig config, bool turnstile_enabled);
 }

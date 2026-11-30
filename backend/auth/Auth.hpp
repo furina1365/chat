@@ -42,7 +42,7 @@ namespace auth
     // 校验会话并原子续期；受保护操作的身份均来自此接口。
     Result<AuthContext> Authenticate(const std::string &token, const std::string &user_agent = {});
     Result<User> Get(const AuthContext &context);
-    Result<SessionTicket> LoginAdmin(const std::string &password);
+    Result<SessionTicket> LoginAdmin(const std::string &password, const std::string &turnstile_token = {});
     Result<AuthContext> AuthenticateAdmin(const std::string &token);
     Status LogoutAdmin(const AuthContext &context);
     Result<UserPage> ListUsers(const AuthContext &context, const std::string &search = {}, UserId before_id = 0);

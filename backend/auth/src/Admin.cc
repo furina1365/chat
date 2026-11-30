@@ -29,12 +29,13 @@ namespace auth
     if (reply.integer != 1) throw Error{ErrorCode::Unauthenticated, "管理登录已过期，请重新输入密码。"};
   }
 
-  Result<SessionTicket> Auth::LoginAdmin(const std::string &password)
+  Result<SessionTicket> Auth::LoginAdmin(const std::string &password, const std::string &turnstile_token)
   {
     return detail::Guard<SessionTicket>([&] {
       impl_->Limit("admin_login", "global", true);
       if (impl_->config.admin_password_hash.empty())
         throw Error{ErrorCode::Forbidden, "请先设置管理密码。"};
+      if (impl_->config.turnstile.enabled) impl_->turnstile.Verify(turnstile_token, "admin_login");
       if (!detail::VerifyPassword(password, impl_->config.admin_password_hash))
         throw Error{ErrorCode::InvalidCredentials, "管理密码不正确。"};
       auto token = detail::Random();
