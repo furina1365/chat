@@ -296,6 +296,7 @@ class ReleaseBundleTest(unittest.TestCase):
             ("URL query", "https://api.example.invalid/v1", f"https://api.example.invalid/v1?token={marker}", "base_url"),
             ("model with placeholder prefix", "example-model", f"example-{marker}", "model"),
             ("key with placeholder prefix", "your-model-api-key", f"your-{marker}", "api_key"),
+            ("Turnstile secret", '"secret_key": ""', f'"secret_key": "{marker}"', "auth.turnstile.secret_key"),
             ("namespace with placeholder prefix", "example:auth:account", f"example:{marker}", "key_namespace"),
             ("database username", '"example_user"', f'"{marker}"', "mysql.username"),
             ("duplicate key", '"api_key":', f'"api_key": "{marker}",\n      "api_key":', "duplicate"),

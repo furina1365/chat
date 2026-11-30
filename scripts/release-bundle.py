@@ -249,6 +249,18 @@ def _check_config_sanitization(label: str, cfg: dict, errors: list[str], *, stan
         "auth": {
             "admin_password_hash": "",
             "registration_enabled": (bool,),
+            "turnstile": {
+                "enabled": False,
+                "site_key": "",
+                "secret_key": "",
+                "expected_hostnames": [],
+                "timeout_ms": INTEGER_SETTING,
+                "chat": {
+                    "enabled": False,
+                    "credential_ttl_seconds": INTEGER_SETTING,
+                    "credential_max_generations": INTEGER_SETTING,
+                },
+            },
             "min_password_length": INTEGER_SETTING,
             "max_password_length": INTEGER_SETTING,
             "key_namespace": "example:auth:account",
