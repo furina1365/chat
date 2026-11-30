@@ -28,7 +28,7 @@ function installTurnstileFixture() {
   };
 }
 
-async function openPage(context, sdkBlocked = false) {
+async function openPage(context, sdkBlocked = false, configure) {
   const page = await context.newPage();
   const trace = { signed: 0, chat: [], stop: [], sdkBlocked };
   await page.route(SDK, (route) => trace.sdkBlocked
@@ -43,6 +43,7 @@ async function openPage(context, sdkBlocked = false) {
     }
     if (path === '/api/chat/stop') trace.stop.push(request.postDataJSON());
   });
+  await configure?.(page);
   await page.goto(url);
   await page.locator('#prompt:enabled').waitFor();
   return { page, trace };
@@ -233,6 +234,43 @@ async function retryWithExhaustedCredential(context) {
   await page.close();
 }
 
+async function refreshStaleChatConfig(context) {
+  let configReads = 0;
+  const { page, trace } = await openPage(context, false, (page) => page.route('**/api/auth/config', async (route) => {
+    const response = await route.fetch();
+    const config = await response.json();
+    assert.equal(config.turnstile.chat_enabled, true);
+    if (++configReads === 1) config.turnstile.chat_enabled = false;
+    await route.fulfill({ response, json: config });
+  }));
+  await send(page, 'protection enabled after page load');
+  await challenge(page);
+  await reply(page);
+  assert.equal(configReads, 2);
+  assertSameRequest(trace.chat);
+  assert.deepEqual(trace.chat.map(({ hasCredential }) => hasCredential), [false, true]);
+  assert.equal(trace.signed, 1);
+  await page.close();
+}
+
+async function retryAfterAdmissionRollback(context) {
+  const { page, trace } = await openPage(context);
+  await page.route('**/api/chat', (route) => route.abort(), { times: 1 });
+  await send(page, 'retry after admission rollback');
+  await challenge(page);
+  await status(page, /连接已断开/);
+  await page.route('**/api/chat', (route) => route.fulfill({
+    status: 409, json: { code: 'chat_request_in_progress', error: '原请求仍在处理，请稍后重试。' },
+  }), { times: 1 });
+  await page.locator('#retry').click();
+  await status(page, /原请求仍在处理/);
+  await page.locator('#retry').click();
+  await reply(page);
+  assert.equal(trace.chat.length, 3);
+  assertSameRequest(trace.chat);
+  await page.close();
+}
+
 async function expiryDuringStream(context, stop) {
   const { page, trace } = await openPage(context);
   const started = Date.now();
@@ -277,6 +315,8 @@ async function main() {
     }
     await continuationAfterLostTerminalEvent(context);
     await retryWithExhaustedCredential(context);
+    await refreshStaleChatConfig(context);
+    await retryAfterAdmissionRollback(context);
     await windowsAndDraft(context);
     await replyActions(context);
     await replayAfterLostResponse(context);

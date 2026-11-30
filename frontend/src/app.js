@@ -262,8 +262,8 @@
     $("#auth-switch").hidden = authMode === "login" && closed;
     $("#auth-registration-closed").hidden = authMode !== "login" || !closed;
   }
-  function loadAuthConfig() {
-    if (authConfig) return Promise.resolve(authConfig);
+  function loadAuthConfig(refresh = false) {
+    if (authConfig && !refresh && !authConfigRequest) return Promise.resolve(authConfig);
     authConfigRequest ?? (authConfigRequest = api("/api/auth/config").then((config) => {
       authConfig = config;
       if (!config.registration_enabled && authMode === "register") setAuthMode("login");
@@ -315,7 +315,7 @@
     }
   }
   async function chatCredentialForRequest(epoch, signal, renew = false) {
-    const config = await loadAuthConfig();
+    const config = await loadAuthConfig(renew);
     if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed");
     signal.throwIfAborted();
     if (!config.turnstile.chat_enabled) return;
@@ -1807,6 +1807,7 @@
     });
   }
   function reconcileUnconfirmedReply(conversation, request, error, refreshed, retry) {
+    if (error.code === "chat_request_in_progress") return;
     const { id } = conversation;
     const queueRejected = !authConfig?.turnstile.chat_enabled && error.status === 503 && error.code === "unavailable" && error.message === "\u6A21\u578B\u4EFB\u52A1\u961F\u5217\u5DF2\u6EE1\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
     const existingRequest = retry && error.status === 409 && error.code === "conflict" && error.message === "\u8BE5\u8BF7\u6C42\u5DF2\u5904\u7406\u6216\u6B63\u5728\u751F\u6210\uFF0C\u8BF7\u5237\u65B0\u5386\u53F2\u540E\u91CD\u8BD5\u3002";
@@ -1916,7 +1917,7 @@
       let response = await postChatRequest(requestBody, credential, epoch, signal);
       if (response instanceof ApiError && requiresChatCredential(response) && !flight.stopped) {
         const renewed = await chatCredentialForRequest(epoch, signal, true);
-        if (renewed) response = await postChatRequest(requestBody, renewed, epoch, signal);
+        response = await postChatRequest(requestBody, renewed, epoch, signal);
       }
       if (response instanceof ApiError) {
         responseError = response;

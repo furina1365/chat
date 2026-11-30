@@ -695,6 +695,11 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     auto turn = detail::HistoryTake(std::move(result));
     if (!turn.created)
     {
+      if (credential_enabled && turn.assistant_message.state == history::MessageState::Generating)
+      {
+        detail::ReplyError(response, "409 Conflict", "chat_request_in_progress", "原请求仍在处理，请稍后重试。");
+        return;
+      }
       if (turn.assistant_message.state != history::MessageState::Completed)
       { detail::ReplyError(response, "409 Conflict", "conflict", "该请求已处理或正在生成，请刷新历史后重试。"); return; }
       auto meta = Meta(conversation, turn);

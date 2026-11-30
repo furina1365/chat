@@ -223,8 +223,8 @@ function updateRegistrationAvailability() {
   $('#auth-registration-closed').hidden = authMode !== 'login' || !closed;
 }
 
-function loadAuthConfig(): Promise<AuthConfig> {
-  if (authConfig) return Promise.resolve(authConfig);
+function loadAuthConfig(refresh = false): Promise<AuthConfig> {
+  if (authConfig && !refresh && !authConfigRequest) return Promise.resolve(authConfig);
   authConfigRequest ??= api('/api/auth/config').then((config) => {
     authConfig = config;
     if (!config.registration_enabled && authMode === 'register') setAuthMode('login');
@@ -268,7 +268,7 @@ async function chatTurnstileToken(siteKey: string, hint: string, signal: AbortSi
 }
 
 async function chatCredentialForRequest(epoch: number, signal: AbortSignal, renew = false): Promise<string | undefined> {
-  const config = await loadAuthConfig();
+  const config = await loadAuthConfig(renew);
   if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed');
   signal.throwIfAborted();
   if (!config.turnstile.chat_enabled) return;
@@ -1695,6 +1695,7 @@ function reconcileUnconfirmedReply(
   conversation: Conversation, request: PendingSend | PendingRegenerate | PendingContinue, error: ApiError,
   refreshed: boolean, retry: boolean,
 ) {
+  if (error.code === 'chat_request_in_progress') return;
   const { id } = conversation;
   // 开启校验时，队列拒绝会撤回历史占位。
   const queueRejected = !authConfig?.turnstile.chat_enabled && error.status === 503 && error.code === 'unavailable'
@@ -1809,7 +1810,7 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
     let response = await postChatRequest(requestBody, credential, epoch, signal);
     if (response instanceof ApiError && requiresChatCredential(response) && !flight.stopped) {
       const renewed = await chatCredentialForRequest(epoch, signal, true);
-      if (renewed) response = await postChatRequest(requestBody, renewed, epoch, signal);
+      response = await postChatRequest(requestBody, renewed, epoch, signal);
     }
     if (response instanceof ApiError) { responseError = response; throw response; }
     await readEvents(response, (event, data) => {

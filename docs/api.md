@@ -87,7 +87,9 @@
 
 新发送、重新生成和继续生成在入队前以及调用上游前检查两项额度。全站额度耗尽时返回 `429 site_token_quota_exceeded`，仅个人额度耗尽时返回 `429 personal_token_quota_exceeded`，用量服务暂不可用时返回 `503 token_usage_unavailable`。若已返回 `200` 并建立 SSE，额度错误通过终止 `error` 事件返回。429 响应附上可估算的 `recover_at`。队列中的继续生成遇到额度错误时保留原回复版本，可以重试同一请求标识。已调用上游的生成可继续，历史回放不产生新用量。
 
-开启生成校验时，须同时提交登录 Cookie 和 `chat_credential`。每次新生成成功入队计 1 次，同一已受理请求的幂等重试只计一次。凭证过期、用尽或与当前登录会话不符时返回 `403 chat_credential_required`，Redis 无法确认时返回 `503 chat_credential_unavailable`。历史回放、历史读取、停止生成和已开始的输出沿用原有行为。
+开启生成校验时，须同时提交登录 Cookie 和 `chat_credential`。每次新生成成功入队计 1 次，同一已受理请求的幂等重试只计一次。凭证过期、用尽或与当前登录会话不符时返回 `403 chat_credential_required`，Redis 无法确认时返回 `503 chat_credential_unavailable`。原请求仍在准入或生成时，同一请求标识返回 `409 chat_request_in_progress`，客户端可保留原请求标识并稍后重试。历史回放、历史读取、停止生成和已开始的输出沿用原有行为。
+
+如果 Redis 已扣次但服务端未能确认回执，服务端返回 503 并拒绝入队，凭证次数可能已减少。Redis 回执仍有效时，沿用原请求标识可避免重复扣次。
 
 发送和重新生成需要 `provider`、`model`，可以指定 `reasoning_effort`。继续生成发送 `continue_message_id`（当前助手回复 ID）和 `continue_from`（历史返回的回复版本标识），服务端沿用原模型和思考强度。
 

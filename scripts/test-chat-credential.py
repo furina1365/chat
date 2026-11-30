@@ -312,7 +312,7 @@ def simultaneous_admissions(binary, ports, env, model, _):
             try:
                 assert model.started["worker-first"].wait(3)
                 duplicate = {k: v for k, v in body.items() if k != "chat_credential"}
-                assert_chat_rejected(client, duplicate, 409, "conflict")
+                assert_chat_rejected(client, duplicate, 409, "chat_request_in_progress")
                 assert model.calls["worker-first"] == 1, model.calls
             finally:
                 model.gates["worker-first"].set()
@@ -435,6 +435,7 @@ def disconnected_during_admission(binary, ports, env, model, _):
                 time.sleep(1.5)
                 history, _ = client.api(history_path, 200)
                 assert history["conversation"]["active_message_id"] is not None, history
+                assert_chat_rejected(client, request, 409, "chat_request_in_progress")
             finally:
                 connection.close()
                 redis.release.set()
