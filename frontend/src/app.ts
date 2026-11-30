@@ -1,5 +1,7 @@
 import { $, formInput } from './dom';
-import type { AccountView, AuthMode, ChatRequest, Conversation, DeviceSession, GetResponses, HistoryCursor, Message, Model, PendingContinue, PendingRegenerate, PendingReply, PendingSend, PostContracts, ReasoningEffort, ReasoningView, Registration, TokenUsage, User } from './types';
+import { loadTurnstile } from './turnstile';
+import type { TurnstileApi } from './turnstile';
+import type { AccountView, AuthConfig, AuthMode, ChatRequest, Conversation, DeviceSession, GetResponses, HistoryCursor, Message, Model, PendingContinue, PendingRegenerate, PendingReply, PendingSend, PostContracts, ReasoningEffort, ReasoningView, Registration, TokenUsage, User } from './types';
 import type * as MarkdownRenderer from './markdown';
 
 declare global {
@@ -110,6 +112,9 @@ function generationError(data: unknown, status?: number) {
   if (isQuotaRejection(code) && recoverAt !== undefined) message += quotaRecovery(recoverAt) + '。';
   return new ApiError(message, code || 'generation_failed', status);
 }
+function requiresChatCredential(error: ApiError) {
+  return error.status === 403 && error.code === 'chat_credential_required';
+}
 function renderTokenUsage(snapshot: GetResponses['/api/token-usage'] | undefined, placeholder: string) {
   for (const scope of ['personal', 'site'] as const) {
     const usage: TokenUsage | undefined = snapshot?.[scope];
@@ -166,7 +171,7 @@ async function api(path: string, body?: object, signal?: AbortSignal): Promise<u
     signal,
   });
   const data: unknown = await response.json().catch(() => ({}));
-  if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
+  if (path !== '/api/auth/config' && epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
   if (!response.ok) {
     const failure = errorPayload(data);
     if (failure.code === 'unauthenticated' && currentUser) signedOut('登录已过期，请重新登录。');
@@ -178,7 +183,194 @@ function feedback(target: HTMLElement, message: string, success = false) {
   target.textContent = message;
   target.classList.toggle('success', success);
 }
+
+let authConfig: AuthConfig | undefined;
+let authConfigRequest: Promise<AuthConfig> | undefined;
+interface RegistrationChallenge {
+  api?: TurnstileApi;
+  widgetId?: string;
+  token: string;
+}
+let registrationChallenge: RegistrationChallenge | undefined;
+const chatTurnstile = $<HTMLDialogElement>('#chat-turnstile');
+let chatCredential: { token: string; expiresAt: number } | undefined;
+let chatCredentialRequest: { controller: AbortController; promise: Promise<string> } | undefined;
+
+function cancelChatVerification() {
+  chatCredentialRequest?.controller.abort(new Error('已取消人机验证。'));
+}
+
+function clearChatCredential() {
+  cancelChatVerification();
+  chatCredentialRequest = undefined;
+  chatCredential = undefined;
+  if (chatTurnstile.open) chatTurnstile.close();
+}
+
+function cachedChatCredential() {
+  return chatCredential && chatCredential.expiresAt > Date.now() ? chatCredential.token : undefined;
+}
+
+$('#chat-turnstile-cancel').addEventListener('click', cancelChatVerification);
+chatTurnstile.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  cancelChatVerification();
+});
+
+function updateRegistrationAvailability() {
+  const closed = authConfig?.registration_enabled === false;
+  $('#auth-switch').hidden = authMode === 'login' && closed;
+  $('#auth-registration-closed').hidden = authMode !== 'login' || !closed;
+}
+
+function loadAuthConfig(refresh = false): Promise<AuthConfig> {
+  if (authConfig && !refresh && !authConfigRequest) return Promise.resolve(authConfig);
+  authConfigRequest ??= api('/api/auth/config').then((config) => {
+    authConfig = config;
+    if (!config.registration_enabled && authMode === 'register') setAuthMode('login');
+    else updateRegistrationAvailability();
+    return config;
+  }).finally(() => { authConfigRequest = undefined; });
+  return authConfigRequest;
+}
+
+async function chatTurnstileToken(siteKey: string, hint: string, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted();
+  let turnstile: TurnstileApi | undefined;
+  let widgetId: string | undefined;
+  let timeout: number | undefined;
+  let cancel: (() => void) | undefined;
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      cancel = () => reject(signal.reason);
+      signal.addEventListener('abort', cancel, { once: true });
+      const timedOut = () => reject(new Error('人机验证超时，请重试。'));
+      timeout = window.setTimeout(timedOut, 120000);
+      void loadTurnstile().then((widget) => {
+        signal.throwIfAborted();
+        turnstile = widget;
+        widgetId = widget.render($('#chat-turnstile-widget'), {
+          sitekey: siteKey, action: 'chat_credential', size: 'flexible', retry: 'never',
+          'refresh-expired': 'manual', 'refresh-timeout': 'manual', 'response-field': false,
+          callback: resolve,
+          'error-callback': () => { reject(new Error('人机验证失败，请重试。')); return true; },
+          'expired-callback': () => reject(new Error('人机验证已过期，请重试。')),
+          'timeout-callback': timedOut,
+        });
+        $('#chat-turnstile-status').textContent = hint;
+      }).catch(reject);
+    });
+  } finally {
+    clearTimeout(timeout);
+    if (cancel) signal.removeEventListener('abort', cancel);
+    if (widgetId !== undefined) turnstile?.remove(widgetId);
+  }
+}
+
+async function chatCredentialForRequest(epoch: number, signal: AbortSignal, renew = false): Promise<string | undefined> {
+  const config = await loadAuthConfig(renew);
+  if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed');
+  signal.throwIfAborted();
+  if (!config.turnstile.chat_enabled) return;
+  const cached = cachedChatCredential();
+  if (cached) return cached;
+  if (chatCredentialRequest) return chatCredentialRequest.promise;
+
+  const controller = new AbortController();
+  const challengeStatus = $('#chat-turnstile-status');
+  const hint = renew || chatCredential ? '请重新完成人机验证。' : '';
+  challengeStatus.textContent = '正在加载人机验证…';
+  chatTurnstile.showModal();
+  const promise = (async () => {
+    const token = await chatTurnstileToken(config.turnstile.site_key, hint, controller.signal);
+    controller.signal.throwIfAborted();
+    challengeStatus.textContent = '正在校验…';
+    const credential = await api('/api/auth/chat-credential', { turnstile_token: token }, controller.signal);
+    controller.signal.throwIfAborted();
+    chatCredential = { token: credential.chat_credential, expiresAt: Date.now() + credential.expires_in * 1000 };
+    return chatCredential.token;
+  })().finally(() => {
+    if (chatCredentialRequest?.controller !== controller) return;
+    chatCredentialRequest = undefined;
+    chatTurnstile.close();
+  });
+  chatCredentialRequest = { controller, promise };
+  return promise;
+}
+
+function registrationChallengeStatus(message: string, retry = false) {
+  $('#auth-turnstile-status').textContent = message;
+  $('#auth-turnstile-retry').hidden = !retry;
+}
+
+function clearRegistrationChallenge() {
+  const challenge = registrationChallenge;
+  registrationChallenge = undefined;
+  if (challenge?.widgetId !== undefined) challenge.api?.remove(challenge.widgetId);
+  $('#auth-turnstile').hidden = true;
+  registrationChallengeStatus('');
+}
+
+function resetRegistrationChallenge(message: string) {
+  const challenge = registrationChallenge;
+  if (!challenge?.api || challenge.widgetId === undefined) return;
+  challenge.token = '';
+  registrationChallengeStatus(message);
+  try { challenge.api.reset(challenge.widgetId); }
+  catch { registrationChallengeStatus('无法重试人机验证，请重新加载验证。', true); }
+}
+
+async function mountRegistrationChallenge() {
+  clearRegistrationChallenge();
+  if (authMode !== 'register') return;
+  const challenge: RegistrationChallenge = { token: '' };
+  registrationChallenge = challenge;
+  try {
+    const config = await loadAuthConfig();
+    if (registrationChallenge !== challenge || !config.turnstile.enabled) return;
+    $('#auth-turnstile').hidden = false;
+    registrationChallengeStatus('正在加载人机验证…');
+    const turnstile = await loadTurnstile();
+    if (registrationChallenge !== challenge) return;
+    challenge.api = turnstile;
+    challenge.widgetId = turnstile.render($('#auth-turnstile-widget'), {
+      sitekey: config.turnstile.site_key, action: 'register', size: 'flexible', retry: 'never',
+      'refresh-expired': 'manual', 'refresh-timeout': 'manual', 'response-field': false,
+      callback: (token) => {
+        if (registrationChallenge !== challenge) return;
+        challenge.token = token;
+        registrationChallengeStatus('');
+        const status = $('#auth-status');
+        if (status.textContent === '请先完成人机验证。') feedback(status, '');
+      },
+      'expired-callback': () => {
+        if (registrationChallenge !== challenge) return;
+        challenge.token = '';
+        if (!$('#auth-form').dataset.busy) resetRegistrationChallenge('验证已过期，正在重新验证…');
+      },
+      'timeout-callback': () => {
+        if (registrationChallenge !== challenge) return;
+        challenge.token = '';
+        registrationChallengeStatus('人机验证超时，请重试。', true);
+      },
+      'error-callback': () => {
+        if (registrationChallenge === challenge) {
+          challenge.token = '';
+          registrationChallengeStatus('人机验证失败，请重试。', true);
+        }
+        return true;
+      },
+    });
+    if (!challenge.token && $('#auth-turnstile-retry').hidden) registrationChallengeStatus('');
+  } catch (error) {
+    if (registrationChallenge !== challenge) return;
+    $('#auth-turnstile').hidden = false;
+    registrationChallengeStatus(authConfig ? errorMessage(error) : '无法读取注册设置，请重试。', true);
+  }
+}
+
 function setAuthMode(mode: AuthMode, message = '') {
+  clearRegistrationChallenge();
   authMode = mode;
   const labels = {
     username: mode === 'register', identifier: mode === 'login',
@@ -204,13 +396,16 @@ function setAuthMode(mode: AuthMode, message = '') {
   }[mode];
   $('#auth-submit').textContent = { login: '登录', register: '创建账号', forgot: '发送找回验证码', reset: '重置密码' }[mode];
   $('#auth-switch').textContent = mode === 'login' ? '创建账号' : '返回登录';
+  updateRegistrationAvailability();
   $('#auth-forgot').hidden = mode !== 'login';
   $('#auth-reset').hidden = mode !== 'forgot';
   feedback($('#auth-status'), message);
+  if (mode === 'register') void mountRegistrationChallenge();
 }
 function signedOut(message = '') {
   currentUser = null;
   ++authEpoch;
+  clearChatCredential();
   renderTokenUsage(undefined, '正在读取…');
   for (const flight of pending.values()) flight.controller.abort();
   for (const timer of polling.values()) clearTimeout(timer);
@@ -227,6 +422,8 @@ function signedOut(message = '') {
   render();
 }
 async function startSession(user: User) {
+  clearRegistrationChallenge();
+  clearChatCredential();
   currentUser = user;
   const epoch = ++authEpoch;
   const initialId = conversationIdFromUrl();
@@ -289,7 +486,8 @@ function applyConversation(conversation: Conversation, data: GetResponses[`/api/
   Object.assign(conversation, data.conversation, { loaded: true });
   updateConversationMessages(conversation, data.messages);
   const action = pendingReplyActions.get(conversation.id);
-  if (action && 'answerId' in action && !pending.has(conversation.id) && !matchingPendingReplyAction(conversation)) {
+  if (action && 'answerId' in action && !pending.has(conversation.id) && !isGenerating(conversation)
+    && !matchingPendingReplyAction(conversation)) {
     pendingReplyActions.delete(conversation.id);
   }
   failures.delete(conversation.id);
@@ -350,6 +548,7 @@ async function withForm(form: HTMLFormElement, target: HTMLElement, action: () =
 }
 $('#auth-form').addEventListener('submit', async (event) => {
   event.preventDefault();
+  if ($('#auth-form').dataset.busy) return;
   const mode = authMode;
   const password = $('#auth-password').value;
   if (['register', 'reset'].includes(mode) && password !== $('#auth-confirm').value) { feedback($('#auth-status'), '两次输入的密码不一致。'); return; }
@@ -357,6 +556,12 @@ $('#auth-form').addEventListener('submit', async (event) => {
   const username = $('#auth-username').value.trim();
   const email = $('#auth-email').value.trim();
   const code = $('#auth-code').value.trim();
+  const token = registrationChallenge?.token;
+  if (mode === 'register') {
+    if (!authConfig) { feedback($('#auth-status'), '请先读取注册设置。'); return; }
+    if (authConfig.turnstile.enabled && !token) { feedback($('#auth-status'), '请先完成人机验证。'); return; }
+    if (registrationChallenge) registrationChallenge.token = '';
+  }
   await withForm($('#auth-form'), $('#auth-status'), async () => {
     if (mode === 'forgot') {
       const data = await api('/api/auth/password/forgot', { email });
@@ -369,7 +574,18 @@ $('#auth-form').addEventListener('submit', async (event) => {
       return;
     }
     let registration: Registration | undefined;
-    if (mode === 'register') registration = await api('/api/auth/register', { username, password, ...(email ? { email } : {}) });
+    if (mode === 'register') {
+      try {
+        registration = await api('/api/auth/register', { username, password,
+          ...(email ? { email } : {}), ...(token ? { turnstile_token: token } : {}) });
+      } catch (error) {
+        if (errorCode(error) === 'registration_closed' && authConfig) {
+          authConfig.registration_enabled = false;
+          setAuthMode('login');
+        }
+        throw error;
+      }
+    }
     const data = await api('/api/auth/login', { identifier: mode === 'register' ? username : identifier, password });
     await startSession(data.user);
     if (registration && email) {
@@ -378,6 +594,7 @@ $('#auth-form').addEventListener('submit', async (event) => {
       feedback($('#account-status'), registration.email_delivery === 'sent' ? '账号已创建，验证码已发送。请先验证当前密码，再填写邮箱验证码。' : '账号已创建。请先验证当前密码，再发送邮箱验证码。', registration.email_delivery === 'sent');
     }
   });
+  if (mode === 'register' && authMode === 'register' && !currentUser) resetRegistrationChallenge('');
   // 模式切换后重新应用隐藏字段的 disabled / required。
   for (const label of $('#auth-form').querySelectorAll('label')) {
     const input = label.querySelector('input');
@@ -385,6 +602,7 @@ $('#auth-form').addEventListener('submit', async (event) => {
   }
 });
 $('#auth-switch').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'register' : 'login'));
+$('#auth-turnstile-retry').addEventListener('click', () => void mountRegistrationChallenge());
 $('#auth-forgot').addEventListener('click', () => setAuthMode('forgot'));
 $('#auth-reset').addEventListener('click', () => setAuthMode('reset'));
 function deviceName(agent: string) {
@@ -1447,6 +1665,9 @@ function regenerateReply(conversation: Conversation) {
   const messages = conversation.messages;
   const last = messages.at(-1);
   const previousAnswer = last?.role === 'assistant' ? last : undefined;
+  const previous = matchingPendingReplyAction(conversation);
+  if (authConfig?.turnstile.chat_enabled && previous && 'questionId' in previous
+    && previous.previousAssistantId === previousAnswer?.id) return requestReply(conversation, previous, true);
   const context = previousAnswer ? messages.slice(0, -1) : messages;
   if (!validateChatContext(context)) return;
   const model = selectedModel(conversation);
@@ -1474,15 +1695,16 @@ function reconcileUnconfirmedReply(
   conversation: Conversation, request: PendingSend | PendingRegenerate | PendingContinue, error: ApiError,
   refreshed: boolean, retry: boolean,
 ) {
+  if (error.code === 'chat_request_in_progress') return;
   const { id } = conversation;
-  // 现有接口共用 unavailable 和 conflict，只有这两种响应指向已登记的请求。
-  const queueRejected = error.status === 503 && error.code === 'unavailable'
+  // 开启校验时，队列拒绝会撤回历史占位。
+  const queueRejected = !authConfig?.turnstile.chat_enabled && error.status === 503 && error.code === 'unavailable'
     && error.message === '模型任务队列已满，请稍后重试。';
   const existingRequest = retry && error.status === 409 && error.code === 'conflict'
     && error.message === '该请求已处理或正在生成，请刷新历史后重试。';
   const recorded = queueRejected || existingRequest;
   const rejected = !retry && error.status !== undefined && error.status >= 400 && error.status < 500;
-  if ('answerId' in request && ((refreshed && matchingPendingReplyAction(conversation) !== request)
+  if ('answerId' in request && ((refreshed && !isGenerating(conversation) && matchingPendingReplyAction(conversation) !== request)
     || (error.status === 409 && error.message === '当前回复已变化，请刷新历史后继续生成。')
     || (error.status === 400 && error.message === '此回复无法继续生成。'))) {
     pendingReplyActions.delete(id); return;
@@ -1522,6 +1744,24 @@ function reconcileUnconfirmedReply(
       failures.set(id, existingRequest ? '生成已结束，请重新生成。' : request.error);
     }
   }
+}
+
+async function postChatRequest(body: ChatRequest, credential: string | undefined, epoch: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const response = await fetch(`${apiBase}/api/chat`, {
+    method: 'POST', credentials: 'include',
+    headers: { 'Content-Type': 'application/json', 'X-Chat-Request': '1' },
+    body: JSON.stringify(credential ? { ...body, chat_credential: credential } : body),
+    signal,
+  });
+  if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
+  if (response.ok) return response;
+  const data: unknown = await response.json().catch(() => null);
+  if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
+  const error = generationError(data, response.status);
+  if (requiresChatCredential(error) && chatCredential?.token === credential) chatCredential = undefined;
+  if (error.code === 'unauthenticated') signedOut('登录已过期，请重新登录。');
+  return error;
 }
 
 async function requestReply(conversation: Conversation, request: PendingSend | PendingRegenerate | PendingContinue, retry = false) {
@@ -1564,21 +1804,15 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
   let quotaError = '';
   let responseError: ApiError | undefined;
   try {
-    const response = await fetch(`${apiBase}/api/chat`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', 'X-Chat-Request': '1' },
-      body: JSON.stringify(requestBody),
-      signal: flight.controller.signal,
-    });
-    if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
-    if (!response.ok) {
-      const data: unknown = await response.json().catch(() => null);
-      if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
-      responseError = generationError(data, response.status);
-      if (responseError.code === 'unauthenticated') signedOut('登录已过期，请重新登录。');
-      throw responseError;
+    const { signal } = flight.controller;
+    // 重试先查找原请求，有缓存凭证时也允许服务器直接接收新生成。
+    const credential = retry ? cachedChatCredential() : await chatCredentialForRequest(epoch, signal);
+    let response = await postChatRequest(requestBody, credential, epoch, signal);
+    if (response instanceof ApiError && requiresChatCredential(response) && !flight.stopped) {
+      const renewed = await chatCredentialForRequest(epoch, signal, true);
+      response = await postChatRequest(requestBody, renewed, epoch, signal);
     }
+    if (response instanceof ApiError) { responseError = response; throw response; }
     await readEvents(response, (event, data) => {
       if (epoch !== authEpoch || !conversations.includes(conversation)) return true;
       if (event === 'meta') {
@@ -1590,7 +1824,7 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
           if (!retry && !conversation.messages.some((message) => message.id === data.user_message_id)) {
             conversation.messages.push({ id: data.user_message_id, role: 'user', state: 'completed', content: request.content });
           }
-        } else if (pendingReplyActions.get(id) === request) {
+        } else if (!continuing && pendingReplyActions.get(id) === request) {
           pendingReplyActions.delete(id);
         }
         if (continuing && data.snapshot === true) {
@@ -1662,6 +1896,13 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
     }
     if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
     if (pending.get(id) === flight) pending.delete(id);
+    if (continuing && pendingReplyActions.get(id) === request) {
+      if (flight.finished || (refreshed && !isGenerating(conversation) && !matchingPendingReplyAction(conversation))) {
+        pendingReplyActions.delete(id);
+      } else if (savedFlightError) {
+        request.error = savedFlightError;
+      }
+    }
     if (quotaError) {
       if ('content' in request && !flight.assistantId) request.rejected = true;
       if (continuing) {
@@ -1670,7 +1911,7 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
         else pendingReplyActions.delete(id);
       } else if (!('content' in request) && pendingReplyActions.get(id) === request) pendingReplyActions.delete(id);
       failures.set(id, quotaError);
-    } else if (responseError && !flight.stopped) {
+    } else if (responseError && !flight.stopped && !requiresChatCredential(responseError)) {
       reconcileUnconfirmedReply(conversation, request, responseError, refreshed, retry);
     }
     if (!isGenerating(conversation)) void refreshTokenUsage();
@@ -1827,6 +2068,7 @@ closeSidebar();
 render();
 resizePrompt();
 setAuthMode('login');
+void loadAuthConfig().catch(() => {});
 api('/api/auth/me').then((data) => startSession(data.user)).catch((error) => {
   if (errorCode(error) !== 'unauthenticated') feedback($('#auth-status'), errorMessage(error) || '无法连接服务。');
 });

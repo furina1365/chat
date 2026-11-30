@@ -24,6 +24,11 @@ namespace auth
     NotFound,
     Conflict,
     RegistrationClosed,
+    TurnstileFailed,
+    TurnstileUnavailable,
+    ChatCredentialDisabled,
+    ChatCredentialRequired,
+    ChatCredentialUnavailable,
     RateLimited,
     Unavailable,
     Timeout,
@@ -69,6 +74,21 @@ namespace auth
     AuthContext context;
     std::string token;      // 仅创建时交付，供 HTTP 层设置 Cookie，不记日志。
     TimePoint expires_at{}; // 本次闲置到期时间；有效请求会续期。
+  };
+
+  struct ChatCredential
+  {
+    std::string token;
+    std::chrono::seconds lifetime;
+    int max_generations;
+  };
+
+  struct ChatAdmission
+  {
+    std::uint64_t conversation_id;
+    std::string request_id;
+    std::string action_digest;
+    bool already_admitted = false;
   };
 
   struct DeviceSession

@@ -13,9 +13,9 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <condition_variable>
-#include <deque>
 #include <fstream>
 #include <iostream>
+#include <list>
 #include <stdexcept>
 #include <thread>
 
@@ -50,8 +50,8 @@ namespace
     }
     ~ChatWorkers() { Stop(); }
 
-    bool Submit(std::function<void()> run, const std::function<void()> &on_admitted = {},
-                const std::shared_ptr<HttpResponse> &response = {})
+    bool Submit(std::function<void()> run, const std::function<void()> &authorize = {},
+                const std::shared_ptr<HttpResponse> &response = {}, bool stream = false)
     {
       auto cancel = std::make_shared<std::atomic<bool>>(false);
       auto response_cancel = response ? response->cancelToken() : nullptr;
@@ -63,26 +63,32 @@ namespace
       std::unique_lock<std::mutex> lock(mutex_);
       if (stopping_ || jobs_.size() + reserved_ >= capacity_)
         return false;
-      if (on_admitted)
-      {
-        // 保留队列名额，解锁建立 SSE，准备好之后再让 worker 看到任务。
-        ++reserved_;
-        lock.unlock();
-        try { on_admitted(); }
-        catch (...)
-        {
-          lock.lock();
-          --reserved_;
-          throw;
-        }
-        lock.lock();
-        --reserved_;
-        if (stopping_) return false;
-      }
+      std::list<Job> prepared;
+      prepared.emplace_back(Job{cancel, std::move(run), response_cancel});
       tokens_.erase(std::remove_if(tokens_.begin(), tokens_.end(), [](const auto &token)
                                   { return token.expired(); }), tokens_.end());
       tokens_.push_back(cancel);
-      jobs_.push_back({std::move(cancel), std::move(run), response_cancel});
+      if (authorize || stream)
+      {
+        // 预留名额并准备好节点，解锁授权。授权成功后即承诺接收任务。
+        ++reserved_;
+        lock.unlock();
+        try { if (authorize) authorize(); }
+        catch (...)
+        {
+          lock.lock();
+          if (--reserved_ == 0) reservations_drained_.notify_all();
+          throw;
+        }
+        if (stream)
+        {
+          try { response->StartStream(); }
+          catch (...) { response_cancel->store(true); }
+        }
+        lock.lock();
+        if (--reserved_ == 0) reservations_drained_.notify_all();
+      }
+      jobs_.splice(jobs_.end(), prepared);
       ready_.notify_one();
       if (response_cancel && response_cancel->load())
         cancelled_.notify_one();
@@ -99,8 +105,9 @@ namespace
     void Stop()
     {
       {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         stopping_ = true;
+        reservations_drained_.wait(lock, [this] { return reserved_ == 0; });
         for (const auto &weak : tokens_)
           if (auto token = weak.lock())
             token->store(true);
@@ -167,8 +174,8 @@ namespace
     }
 
     std::mutex mutex_;
-    std::condition_variable ready_, cancelled_;
-    std::deque<Job> jobs_;
+    std::condition_variable ready_, cancelled_, reservations_drained_;
+    std::list<Job> jobs_;
     std::vector<std::weak_ptr<std::atomic<bool>>> tokens_;
     std::vector<std::thread> threads_;
     bool stopping_ = false;
@@ -256,13 +263,15 @@ int RunChatServer(const ServerConfig &config)
   quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota", config.personal_token_quota,
                       config.site_token_quota);
   ChatWorkers business(config.business_threads, config.business_queue_size);
+  ChatWorkers turnstile(config.auth.turnstile.enabled || config.auth.turnstile.chat.enabled ? 2 : 0, 8);
   ChatWorkers workers(config.worker_threads, config.model_queue_size, true);
   chat::SubmitTask business_tasks = [&business](auto task) { return business.Submit(std::move(task)); };
-  chat::SubmitModelTask model_tasks = [&workers](auto task, auto on_admitted, const auto &response)
-  { return workers.Submit(std::move(task), on_admitted, response); };
+  chat::SubmitTask turnstile_tasks = [&turnstile](auto task) { return turnstile.Submit(std::move(task)); };
+  chat::SubmitModelTask model_tasks = [&workers](auto task, auto authorize, const auto &response, bool stream)
+  { return workers.Submit(std::move(task), authorize, response, stream); };
   chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins, config.auth.session_idle_timeout};
   HttpRouter router;
-  chat::RegisterAuthRoutes(router, auth, business_tasks, http);
+  chat::RegisterAuthRoutes(router, auth, business_tasks, turnstile_tasks, http, config.auth);
   chat::RegisterAdminRoutes(router, auth, business_tasks, http);
   chat::RegisterChatRoutes(router, auth, history, models, quota, business_tasks, model_tasks, http);
   if (config.enable_test_routes)
@@ -298,6 +307,7 @@ int RunChatServer(const ServerConfig &config)
             << " models, worker threads: " << config.worker_threads << ")" << std::endl;
   int result = server.Run();
   workers.Stop();
+  turnstile.Stop();
   business.Stop();
   return result;
 }

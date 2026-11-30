@@ -93,6 +93,7 @@
 | --- | --- | --- |
 | `admin_password_hash` | `""` | `/admin` 独立管理密码的 scrypt 哈希；留空关闭管理后台登录，使用 `python3 scripts/set-admin-password.py` 生成 |
 | `registration_enabled` | `true` | 是否开放新用户注册 |
+| `turnstile` | 见下表 | 可选的注册和模型生成人机验证 |
 | `min_password_length` | `8` | `8`–`128`（Unicode 字符数） |
 | `max_password_length` | `128` | `min_password_length`–`128` |
 | `key_namespace` | `"example:auth:account"` | 账号与限流键前缀 |
@@ -106,6 +107,23 @@
 | `cookie_name` | `"example_chat_session"` | `1`–`64` 位 `[A-Za-z0-9_-]`；管理后台 Cookie 名自动追加 `_admin`（闲置 1 小时过期） |
 | `secure_cookie` | `true` | 是否设置 Cookie `Secure` 属性；**本机 HTTP 调试请设为 `false`**，HTTPS 生产环境保持 `true` |
 | `allowed_origins` | `[]` | 跨域白名单数组，填写完整来源（如 `"http://localhost:8000"`），不含路径或通配符；同源部署保持 `[]` |
+
+### `auth.turnstile`
+
+| 字段 | 默认值 | 约束与说明 |
+| --- | --- | --- |
+| `enabled` | `false` | 启用公开注册的人机验证 |
+| `site_key` | `""` | 启用时填写 Cloudflare Managed Widget 的公开站点密钥 |
+| `secret_key` | `""` | 启用时填写 Widget 的服务端密钥，仅留在部署配置中 |
+| `expected_hostnames` | `[]` | 启用时至少填写一个实际域名，比如 `["chat.example.com"]`。使用小写域名，逐项精确匹配，支持 ASCII 国际化域名形式 |
+| `timeout_ms` | `10000` | Siteverify 的连接与请求总时限，范围 `1000`–`30000` 毫秒 |
+| `chat.enabled` | `false` | 要求新的模型生成请求携带短期访问凭证 |
+| `chat.credential_ttl_seconds` | `1800` | 短期访问凭证从签发起的有效期，单位为秒，须为正整数 |
+| `chat.credential_max_generations` | `10` | 单张短期访问凭证最多能放行的新生成次数，须为正整数 |
+
+将站点域名添加到 Cloudflare Widget 的域名列表。Turnstile 支持 DNS-only 部署。服务端向 Cloudflare HTTPS Siteverify 发出验证，并在校验通过后核销令牌。
+
+注册和生成校验独立启停。开启任一项时都须配置 `site_key`、`secret_key`、`expected_hostnames`，并校验 `timeout_ms`。开启生成校验后，期限或次数先到的一项使凭证失效。每个网页窗口独立领取凭证，同一账号仍共用个人 Token 额度。
 
 **安全设计要点：**
 - 用户密码采用随机盐 + scrypt 存储（`N=32768, r=8, p=3`，参照 [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)）。

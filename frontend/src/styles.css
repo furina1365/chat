@@ -1262,9 +1262,23 @@ textarea::placeholder {
 .secondary-button { color: var(--accent); background: transparent; border-color: var(--line); }
 .secondary-button:hover { background: var(--icon-surface); }
 .auth-links { display: flex; justify-content: space-between; gap: 15px; margin-top: 22px; }
-#auth-status, #account-status { font-size: 13px; line-height: 1.7; margin: 0; color: #8a3c2b; white-space: pre-line; }
-#auth-status:empty, #account-status:empty { display: none; }
+#auth-status, #auth-turnstile-status, #account-status { font-size: 13px; line-height: 1.7; margin: 0; color: #8a3c2b; white-space: pre-line; }
+#auth-status:empty, #auth-turnstile-status:empty, #account-status:empty { display: none; }
+#auth-registration-closed { font-size: 13px; color: var(--muted); }
 #auth-status.success, #account-status.success { color: #4d6b4b; }
+.chat-turnstile-dialog {
+  width: min(calc(100% - 32px), 370px);
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fcfcfb;
+  color: inherit;
+}
+.chat-turnstile-dialog::backdrop { background: rgb(38 43 40 / .32); }
+.chat-turnstile-dialog h2 { margin: 0 0 16px; font-size: 18px; }
+#chat-turnstile-status { margin: 8px 0; }
+#chat-turnstile-status:empty { display: none; }
+.chat-turnstile-dialog button { display: block; margin: 16px 0 0 auto; }
 .sidebar-account {
   margin-top: auto;
   padding: 6px 0 8px;

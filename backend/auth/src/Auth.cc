@@ -21,7 +21,8 @@ namespace auth
     }
   }
   Auth::Impl::Impl(db::MySql &mysql, db::Redis &redis, const Config &config)
-      : mysql(mysql), redis(redis), config(config), mailer(config.smtp), dummy_hash(detail::PasswordHash(detail::Random()))
+      : mysql(mysql), redis(redis), config(config), turnstile(redis, this->config),
+        mailer(config.smtp), dummy_hash(detail::PasswordHash(detail::Random()))
   {
     if (!config.min_password_length || config.max_password_length < config.min_password_length || config.max_password_length > 128)
       throw std::invalid_argument("Invalid password length configuration");
@@ -67,7 +68,8 @@ namespace auth
   Auth::Auth(db::MySql &mysql, db::Redis &redis, const Config &config)
       : impl_(std::make_unique<Impl>(mysql, redis, config)) {}
   Auth::~Auth() = default;
-  Result<Registration> Auth::Register(const std::string &input, const std::string &password, const std::optional<std::string> &input_email)
+  Result<Registration> Auth::Register(const std::string &input, const std::string &password,
+                                      const std::optional<std::string> &input_email, const std::string &turnstile_token)
   {
     return detail::Guard<Registration>([&]
                                        {
@@ -77,6 +79,7 @@ namespace auth
     std::optional<std::string> email;
     if (input_email && !input_email->empty()) email = detail::EmailAddress(*input_email);
     impl_->Limit("register", "global");
+    if (impl_->config.turnstile.enabled) impl_->turnstile.Verify(turnstile_token, "register");
     auto hash = detail::PasswordHash(password);
     auto now = db::NowMs();
     User user;
@@ -88,6 +91,28 @@ namespace auth
     auto delivery = EmailDelivery::NotRequested;
     if (email) delivery = std::holds_alternative<Error>(impl_->SendCode(user.id, *email, EmailPurpose::Bind)) ? EmailDelivery::Failed : EmailDelivery::Sent;
     return Registration{user, delivery}; });
+  }
+  bool Auth::ChatCredentialEnabled() const { return impl_->config.turnstile.chat.enabled; }
+  Result<ChatCredential> Auth::IssueChatCredential(const AuthContext &context, const std::string &turnstile_token)
+  {
+    return detail::Guard<ChatCredential>([&] {
+      if (!ChatCredentialEnabled()) throw Error{ErrorCode::ChatCredentialDisabled, "聊天人机验证未启用。"};
+      return impl_->turnstile.Issue(context, turnstile_token);
+    });
+  }
+  Status Auth::CheckChatCredential(const AuthContext &context, const std::string &token, const ChatAdmission &admission)
+  {
+    return detail::Guard<std::monostate>([&] {
+      if (ChatCredentialEnabled()) impl_->turnstile.Authorize(context, token, admission, false);
+      return std::monostate{};
+    });
+  }
+  Status Auth::AdmitChat(const AuthContext &context, const std::string &token, const ChatAdmission &admission)
+  {
+    return detail::Guard<std::monostate>([&] {
+      if (ChatCredentialEnabled()) impl_->turnstile.Authorize(context, token, admission, true);
+      return std::monostate{};
+    });
   }
   Result<LoginResult> Auth::Login(const std::string &input, const std::string &password, const std::string &user_agent)
   {

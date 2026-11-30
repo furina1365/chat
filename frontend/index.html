@@ -80,11 +80,17 @@
         <label id="auth-code-label" hidden>邮箱验证码<input id="auth-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
         <label id="auth-password-label">密码<input id="auth-password" type="password" autocomplete="current-password" maxlength="128" required></label>
         <label id="auth-confirm-label" hidden>确认密码<input id="auth-confirm" type="password" autocomplete="new-password" maxlength="128"></label>
+        <div id="auth-turnstile" hidden>
+          <div id="auth-turnstile-widget"></div>
+          <p id="auth-turnstile-status" role="status" aria-live="polite"></p>
+          <button class="text-button" id="auth-turnstile-retry" type="button" hidden>重新验证</button>
+        </div>
         <p id="auth-status" role="status" aria-live="polite"></p>
         <button class="primary-button" id="auth-submit" type="submit">登录</button>
       </form>
       <div class="auth-links">
         <button class="text-button" id="auth-switch" type="button">创建账号</button>
+        <span id="auth-registration-closed" hidden>暂未开放注册</span>
         <button class="text-button" id="auth-forgot" type="button">忘记密码</button>
         <button class="text-button" id="auth-reset" type="button" hidden>已有验证码</button>
       </div>
@@ -302,6 +308,12 @@
       </div>
     </main>
   </div>
+  <dialog id="chat-turnstile" class="chat-turnstile-dialog" aria-labelledby="chat-turnstile-title">
+    <h2 id="chat-turnstile-title">完成人机验证</h2>
+    <div id="chat-turnstile-widget"></div>
+    <p id="chat-turnstile-status" class="field-hint" role="status"></p>
+    <button id="chat-turnstile-cancel" class="secondary-button" type="button">取消</button>
+  </dialog>
   <script src="/vendor/markdown.js"></script>
   <script src="/src/app.js"></script>
 </body>

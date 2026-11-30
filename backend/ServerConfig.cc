@@ -4,6 +4,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <limits>
+#include <regex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -73,14 +74,61 @@ void LoadServer(const Json &object, ServerConfig &config)
   config.site_token_quota = ReadNumber(object, "site_token_quota", config.site_token_quota, 1, "server.");
 }
 
+void LoadTurnstile(const Json &object, auth::TurnstileConfig &config)
+{
+  const std::string prefix = "auth.turnstile.";
+  CheckFields(object, "auth.turnstile", {"enabled", "site_key", "secret_key", "expected_hostnames", "timeout_ms", "chat"});
+  config.enabled = ReadBool(object, "enabled", config.enabled, prefix);
+  config.site_key = ReadString(object, "site_key", config.site_key, prefix, true);
+  config.secret_key = ReadString(object, "secret_key", config.secret_key, prefix, true);
+  config.timeout = std::chrono::milliseconds(ReadNumber(object, "timeout_ms", config.timeout.count(), 1000, prefix, 30000));
+  if (object.contains("chat"))
+  {
+    const auto &chat = object.at("chat");
+    const auto chat_prefix = prefix + "chat.";
+    CheckFields(chat, prefix + "chat", {"enabled", "credential_ttl_seconds", "credential_max_generations"});
+    config.chat.enabled = ReadBool(chat, "enabled", config.chat.enabled, chat_prefix);
+    config.chat.credential_ttl = std::chrono::seconds(
+        ReadNumber(chat, "credential_ttl_seconds", config.chat.credential_ttl.count(), 1, chat_prefix));
+    config.chat.credential_max_generations =
+        ReadNumber(chat, "credential_max_generations", config.chat.credential_max_generations, 1, chat_prefix);
+  }
+
+  if (object.contains("expected_hostnames"))
+  {
+    const auto &hostnames = object.at("expected_hostnames");
+    if (!hostnames.is_array()) throw std::runtime_error(prefix + "expected_hostnames must be an array");
+    static const std::regex hostname_format(R"(([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)");
+    for (const auto &entry : hostnames)
+    {
+      if (!entry.is_string()) throw std::runtime_error(prefix + "expected_hostnames must contain domain names");
+      auto hostname = entry.get<std::string>();
+      if (hostname.size() > 253 || !std::regex_match(hostname, hostname_format) ||
+          hostname.find_first_not_of("0123456789.") == hostname.npos ||
+          (hostname.size() >= 10 && hostname.compare(hostname.size() - 10, 10, ".localhost") == 0))
+        throw std::runtime_error(prefix + "expected_hostnames must contain exact lower-case domain names");
+      config.expected_hostnames.push_back(std::move(hostname));
+    }
+  }
+
+  if (!config.enabled && !config.chat.enabled) return;
+  constexpr auto key_characters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+  if (config.site_key.empty() || config.site_key.size() > 2048 || config.site_key.find_first_not_of(key_characters) != config.site_key.npos)
+    throw std::runtime_error(prefix + "site_key must be a Turnstile site key");
+  if (config.secret_key.empty() || config.secret_key.size() > 2048 || config.secret_key.find_first_not_of(key_characters) != config.secret_key.npos)
+    throw std::runtime_error(prefix + "secret_key must be a Turnstile secret key");
+  if (config.expected_hostnames.empty()) throw std::runtime_error(prefix + "expected_hostnames must be non-empty when enabled");
+}
+
 void LoadAuth(const Json &object, ServerConfig &config)
 {
   CheckFields(object, "auth", {"registration_enabled", "admin_password_hash", "min_password_length", "max_password_length",
       "key_namespace", "login_attempts", "login_window_seconds", "operation_attempts", "operation_window_seconds", "password_verification_seconds",
-      "session_namespace", "session_idle_seconds", "cookie_name", "secure_cookie", "allowed_origins"});
+      "session_namespace", "session_idle_seconds", "cookie_name", "secure_cookie", "allowed_origins", "turnstile"});
   auto &auth = config.auth;
   auth.admin_password_hash = ReadString(object, "admin_password_hash", auth.admin_password_hash, "auth.", true);
   auth.registration_enabled = ReadBool(object, "registration_enabled", auth.registration_enabled, "auth.");
+  if (object.contains("turnstile")) LoadTurnstile(object.at("turnstile"), auth.turnstile);
   auth.min_password_length = ReadNumber(object, "min_password_length", auth.min_password_length, 8, "auth.", 128);
   auth.max_password_length = ReadNumber(object, "max_password_length", auth.max_password_length, auth.min_password_length, "auth.", 128);
   auth.key_namespace = ReadString(object, "key_namespace", auth.key_namespace, "auth.");

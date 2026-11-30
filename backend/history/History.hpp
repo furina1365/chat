@@ -15,6 +15,8 @@ namespace db
 
 namespace history
 {
+  using AllowNewTurn = std::function<bool(const GenerationModel &, const std::string &request_digest,
+                                          bool already_admitted)>;
   // 所有读写都校验用户归属；不存在和不属于该用户的记录统一返回 NotFound。
   // MySQL 须比本对象活得更久；同步接口可并发调用，在业务 worker 执行。
   // 不跨模型生成持有数据库事务。
@@ -50,19 +52,20 @@ namespace history
     // 同一 request_id 携带不同内容返回 Conflict。allow_new 仅在新请求将保存时执行。
     Result<Turn> BeginTurn(UserId user_id, ConversationId conversation_id,
                            const std::string &request_id, const std::string &content,
-                           const GenerationModel &model, const std::function<bool()> &allow_new = {});
+                           const GenerationModel &model, const AllowNewTurn &allow_new = {});
     // 为原问题创建新的助手回答，生成完成前保留原回答。
     Result<Turn> Regenerate(UserId user_id, ConversationId conversation_id,
                             MessageId user_message_id, const std::string &request_id,
-                            const GenerationModel &model, const std::function<bool()> &allow_new = {});
+                            const GenerationModel &model, const AllowNewTurn &allow_new = {});
     // Reopen the current reply at the revision observed by the caller.
     Result<Turn> Continue(UserId user_id, ConversationId conversation_id,
                           MessageId assistant_message_id, const std::string &revision,
                           const std::string &request_id,
                           const std::function<bool(const Message &)> &supports_prefix,
-                          const std::function<bool()> &allow_new = {});
+                          const AllowNewTurn &allow_new = {});
+    Status RestoreUnadmittedTurn(const GenerationRef &generation, const Turn &turn);
     Status RestoreUnstartedContinuation(const GenerationRef &generation, const Turn &turn,
-                                         std::uint64_t sequence);
+                                         std::uint64_t sequence, bool admitted = false);
     // sequence 防止乱序快照覆盖新内容，终态消息不能被旧进度重新置为生成中。
     // 对终态写入进度返回 Conflict，调用方应停止旧生成任务。
     Status SaveProgress(const GenerationRef &generation, const Progress &progress);

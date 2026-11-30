@@ -68,6 +68,10 @@ target_include_directories(llhttp PUBLIC backend/llhttp/include)
 target_compile_options(llhttp PRIVATE -Wno-unused-parameter)
 add_executable(server ${SERVER_SOURCES})
 target_link_libraries(server chat_net curl llhttp SOCI::MySQL redis++::redis++_static OpenSSL::Crypto)
+option(CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT "Allow loopback Siteverify in local regression binaries" OFF)
+if(CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT)
+  target_compile_definitions(server PRIVATE CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT)
+endif()
 
 # 在构建目录中用 make reactor / make proactor 切换后端并编译。
 foreach(backend reactor proactor)
