@@ -14,7 +14,7 @@
 | 接口 | JSON 输入 | 成功结果 |
 | --- | --- | --- |
 | GET /api/auth/config | 无 | registration_enabled、turnstile（enabled、chat_enabled、site_key） |
-| POST /api/auth/register | username、password，email 可选，启用 Turnstile 时需传 turnstile_token | 201，user、email_delivery（sent / failed / not_requested），注册不自动登录 |
+| POST /api/auth/register | username、password，email 可选，启用 Turnstile 时需传 turnstile_token | 201，user、session_id、email_delivery（sent / failed / not_requested），并设置普通登录 Cookie |
 | POST /api/auth/chat-credential | turnstile_token | 200，expires_in（秒）、max_generations |
 | POST /api/auth/login | identifier, password | user、session_id，并设置 Cookie |
 | GET /api/auth/me | 无 | user、session_id |
@@ -33,11 +33,13 @@
 
 注册配置、注册、登录、找回和重置允许匿名，其余要求登录。user 包含 id、username、email（未绑定为 null）。用户名规范化为小写，3–32 位 ASCII 字母、数字、下划线，以字母开头。邮箱去除首尾空白并转为小写，仅支持常见 ASCII 邮箱。密码不去空白，默认 8–128 个 Unicode 字符；验证码为 6 位数字。
 
-普通登录成功时，撤销请求原先携带的普通会话及其短期访问凭证。登录失败保留原会话。其他设备和同一浏览器的管理会话保持有效。聊天页面从登录或 `/api/auth/me` 读取 `session_id`，并用 `X-Chat-Session` 将后续受保护请求绑定到同一会话。此请求头可选，提交时若与有效 Cookie 所代表的会话不同，返回 `409 session_changed`。实际鉴权使用 HttpOnly Cookie。
+注册自动登录和普通登录成功时，撤销请求原先携带的普通会话及其短期访问凭证。登录失败保留原会话。其他设备和同一浏览器的管理会话保持有效。聊天页面从注册、登录或 `/api/auth/me` 读取 `session_id`，并用 `X-Chat-Session` 将后续受保护请求绑定到同一会话。此请求头可选，提交时若与有效 Cookie 所代表的会话不同，返回 `409 session_changed`。实际鉴权使用 HttpOnly Cookie。
 
 普通 Cookie 在建立会话时设置，浏览器保留上限为 400 天，有效请求在服务端续期闲置时间。退出、撤销和改密在服务端使相关会话失效，浏览器可能继续携带失效 Cookie，直到重新登录或 Cookie 到期。普通业务与退出响应不改写 Cookie，因此旧会话的响应晚到时，浏览器仍使用新会话。
 
 关闭注册时返回 403 `registration_closed`。启用 Turnstile 后，缺少有效令牌、动作或域名不匹配及重复令牌返回 403 `turnstile_failed`。验证服务不可用时返回 503 `turnstile_unavailable`，带 `Retry-After: 1`。提交完成后重新获取 `register` 动作的令牌再重试。
+
+注册和聊天验证同时开启时，注册成功会为新会话签发初始短期访问凭证。账号已确认创建但自动登录失败时，返回 `503 registration_session_failed`、`user` 和 `email_delivery`，用户可用新账号登录。投递失败仍可自动登录，注册时填写的邮箱需登录后验证并绑定。
 
 `POST /api/auth/chat-credential` 要求有效登录会话，并验证新取得的 `chat_credential` 动作令牌。服务端将短期访问凭证绑定当前登录会话，有效期从签发起固定计算，同一会话的页面共用剩余次数。已有凭证仍可用时，续签返回该凭证的信息并保留剩余次数和有效期。生成校验关闭时返回 `403 chat_credential_disabled`，挑战失败返回 `403 turnstile_failed`，签发服务不可用返回 `503 turnstile_unavailable`。
 

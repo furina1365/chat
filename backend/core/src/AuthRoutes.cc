@@ -18,14 +18,27 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
     response->Reply("200 OK", public_config);
   });
   const auto &submit_registration = auth_config.registration_enabled && auth_config.turnstile.enabled ? submit_turnstile : submit;
-  router.Add("POST", "/api/auth/register", ApiHandler(auth, submit_registration, config, Access::Public, [&auth](const auto &, const HttpRequest &request, const auto &response) {
+  router.Add("POST", "/api/auth/register", ApiHandler(auth, submit_registration, config, Access::Public, [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"username", "password", "email", "turnstile_token"});
     std::optional<std::string> email;
     if (body.contains("email") && !body["email"].is_null()) email = detail::String(body, "email");
     const auto submitted_token = body.find("turnstile_token");
     const auto token = submitted_token != body.end() && submitted_token->is_string() ? submitted_token->get<std::string>() : "";
-    auto result = detail::Take(auth.Register(detail::String(body, "username"), detail::String(body, "password"), email, token));
-    response->Reply("201 Created", detail::Json{{"user", detail::User(result.user)}, {"email_delivery", result.email_delivery == auth::EmailDelivery::Sent ? "sent" : result.email_delivery == auth::EmailDelivery::Failed ? "failed" : "not_requested"}}.dump());
+    auto result = detail::Take(auth.Register(detail::String(body, "username"), detail::String(body, "password"), email, token,
+        detail::Header(request, "user-agent"), detail::SessionToken(request, config)));
+    const auto delivery = result.email_delivery == auth::EmailDelivery::Sent ? "sent" :
+        result.email_delivery == auth::EmailDelivery::Failed ? "failed" : "not_requested";
+    detail::Json payload{{"user", detail::User(result.user)}, {"email_delivery", delivery}};
+    if (!result.session)
+    {
+      payload["code"] = "registration_session_failed";
+      payload["error"] = "账号已创建，自动登录失败，请登录。";
+      response->Reply("503 Service Unavailable", payload.dump());
+      return;
+    }
+    payload["session_id"] = result.session->context.session_id;
+    detail::OrdinarySessionCookie(response, config, result.session->token);
+    response->Reply("201 Created", payload.dump());
   }));
   const auto &submit_credential = auth_config.turnstile.chat.enabled ? submit_turnstile : submit;
   router.Add("POST", "/api/auth/chat-credential", ApiHandler(auth, submit_credential, config, Access::Authenticated,

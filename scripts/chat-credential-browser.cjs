@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
 const { chromium } = require('playwright-core');
 
 const [url, executablePath, ttl] = process.argv.slice(2);
@@ -18,7 +19,7 @@ function installTurnstileFixture() {
       const widget = document.createElement('div');
       widget.id = crypto.randomUUID();
       for (const [label, action] of [
-        ['通过测试验证', () => options.callback(crypto.randomUUID())],
+        ['通过测试验证', () => options.callback(`${options.action === 'register' ? 'register-' : ''}${crypto.randomUUID()}`)],
         ['模拟验证超时', options['timeout-callback']],
         ['模拟验证服务不可用', () => options.callback('unavailable')],
       ]) {
@@ -35,14 +36,16 @@ function installTurnstileFixture() {
   };
 }
 
-async function openPage(context, sdkBlocked = false, configure) {
+async function openPage(context, sdkBlocked = false, configure, waitForPrompt = true) {
   const page = await context.newPage();
-  const trace = { signed: 0, chat: [], stop: [], sdkBlocked };
+  const trace = { registrations: 0, logins: 0, signed: 0, chat: [], stop: [], sdkBlocked };
   await page.route(SDK, (route) => trace.sdkBlocked
     ? route.abort('failed')
     : route.fulfill({ contentType: 'text/javascript', body: `(${installTurnstileFixture})();` }));
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname;
+    if (path === '/api/auth/register') trace.registrations += 1;
+    if (path === '/api/auth/login') trace.logins += 1;
     if (path === '/api/auth/chat-credential') trace.signed += 1;
     if (path === '/api/chat') {
       const body = request.postDataJSON();
@@ -54,7 +57,7 @@ async function openPage(context, sdkBlocked = false, configure) {
   });
   await configure?.(page);
   await page.goto(url);
-  await page.locator('#prompt:enabled').waitFor();
+  if (waitForPrompt) await page.locator('#prompt:enabled').waitFor();
   return { page, trace };
 }
 
@@ -87,6 +90,30 @@ async function reply(page, expected = 'answer') {
 function assertSameRequest(attempts) {
   assert.ok(attempts.length >= 2);
   for (const { body } of attempts) assert.deepEqual(body, attempts[0].body);
+}
+
+async function registerAndSend(context) {
+  const { page, trace } = await openPage(context, false, undefined, false);
+  const username = `browser_${randomBytes(8).toString('hex')}`;
+  const password = process.env.CHAT_BROWSER_TEST_PASSWORD;
+  await page.locator('#auth-switch').click();
+  await page.locator('#auth-username').fill(username);
+  await page.locator('#auth-password').fill(password);
+  await page.locator('#auth-confirm').fill(password);
+  if (ttl !== 'off') {
+    await page.locator('#auth-turnstile').getByRole('button', { name: '通过测试验证', exact: true }).click();
+  }
+  await page.locator('#auth-submit').click();
+  await page.locator('#prompt:enabled').waitFor({ timeout: 5000 });
+  assert.equal(trace.registrations, 1);
+  assert.equal(trace.logins, 0);
+
+  const firstReply = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/chat');
+  await send(page, 'first message after registration');
+  assert.equal((await firstReply).status(), 200);
+  await reply(page);
+  assert.equal(trace.chat.length, 1);
+  assert.equal(trace.signed, 0);
 }
 
 async function windowsAndDraft(context) {
@@ -313,6 +340,12 @@ async function expiryDuringStream(context, stop) {
 async function main() {
   const browser = await chromium.launch({ executablePath, headless: true });
   try {
+    const registrationContext = await browser.newContext();
+    try {
+      await registerAndSend(registrationContext);
+    } finally {
+      await registrationContext.close();
+    }
     async function run(scenario) {
       const context = await browser.newContext();
       try {

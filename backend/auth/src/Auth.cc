@@ -69,7 +69,8 @@ namespace auth
       : impl_(std::make_unique<Impl>(mysql, redis, config)) {}
   Auth::~Auth() = default;
   Result<Registration> Auth::Register(const std::string &input, const std::string &password,
-                                      const std::optional<std::string> &input_email, const std::string &turnstile_token)
+                                      const std::optional<std::string> &input_email, const std::string &turnstile_token,
+                                      const std::string &user_agent, const std::string &replaced_token)
   {
     return detail::Guard<Registration>([&]
                                        {
@@ -90,7 +91,19 @@ namespace auth
     }
     auto delivery = EmailDelivery::NotRequested;
     if (email) delivery = std::holds_alternative<Error>(impl_->SendCode(user.id, *email, EmailPurpose::Bind)) ? EmailDelivery::Failed : EmailDelivery::Sent;
-    return Registration{user, delivery}; });
+    auto session = detail::Guard<SessionTicket>([&] {
+      auto connection = db::Take(impl_->mysql.Acquire());
+      db::Take(connection.Begin());
+      const auto row = impl_->LockedUser(connection, user.id);
+      user = detail::ReadUser(row);
+      if (user.disabled || db::Text(row, 5) != hash)
+        throw Error{ErrorCode::Forbidden, "账号状态已变化。"};
+      const auto &turnstile = impl_->config.turnstile;
+      return detail::Take(impl_->CreateSession(user.id, user_agent, replaced_token, turnstile.enabled && turnstile.chat.enabled));
+    });
+    if (auto *ticket = std::get_if<SessionTicket>(&session))
+      return Registration{std::move(user), delivery, std::move(*ticket)};
+    return Registration{std::move(user), delivery, std::nullopt}; });
   }
   bool Auth::ChatCredentialEnabled() const { return impl_->config.turnstile.chat.enabled; }
   Result<ChatCredential> Auth::IssueChatCredential(const AuthContext &context, const std::string &turnstile_token)

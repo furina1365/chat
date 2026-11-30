@@ -155,8 +155,7 @@ export interface AuthConfig {
   turnstile: { enabled: boolean; chat_enabled: boolean; site_key: string };
 }
 
-export interface Registration {
-  user: User;
+export interface Registration extends AuthenticatedSession {
   email_delivery: 'sent' | 'failed' | 'not_requested';
 }
 

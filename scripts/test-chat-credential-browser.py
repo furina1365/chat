@@ -37,7 +37,7 @@ class BrowserModel(CREDENTIAL["QUOTA"]["Model"]):
 
 
 def scenarios(binary, name, ports, model, env, chrome, *, protected):
-    config = CREDENTIAL["configuration"](ports, model, chat=protected, register=True, ttl=TTL, uses=2)
+    config = CREDENTIAL["configuration"](ports, model, chat=protected, register=protected, ttl=TTL, uses=2)
     config["auth"]["secure_cookie"] = False
     config["models"][0]["timeout_ms"] = (TTL + 8) * 1000
     config["models"][0]["stream_idle_timeout_ms"] = (TTL + 6) * 1000

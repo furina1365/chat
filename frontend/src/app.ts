@@ -576,22 +576,28 @@ $('#auth-form').addEventListener('submit', async (event) => {
       setAuthMode('login', '密码已重置，请使用新密码登录。');
       return;
     }
-    let registration: Registration | undefined;
-    if (mode === 'register') {
-      try {
-        registration = await api('/api/auth/register', { username, password,
-          ...(email ? { email } : {}), ...(token ? { turnstile_token: token } : {}) });
-      } catch (error) {
-        if (errorCode(error) === 'registration_closed' && authConfig) {
-          authConfig.registration_enabled = false;
-          setAuthMode('login');
-        }
-        throw error;
-      }
+    if (mode === 'login') {
+      await startSession(await api('/api/auth/login', { identifier, password }));
+      return;
     }
-    const data = await api('/api/auth/login', { identifier: mode === 'register' ? username : identifier, password });
-    await startSession(data);
-    if (registration && email) {
+    let registration: Registration;
+    try {
+      registration = await api('/api/auth/register', { username, password,
+        ...(email ? { email } : {}), ...(token ? { turnstile_token: token } : {}) });
+    } catch (error) {
+      if (errorCode(error) === 'registration_session_failed') {
+        setAuthMode('login', errorMessage(error));
+        $('#auth-identifier').value = username;
+        return;
+      }
+      if (errorCode(error) === 'registration_closed' && authConfig) {
+        authConfig.registration_enabled = false;
+        setAuthMode('login');
+      }
+      throw error;
+    }
+    await startSession(registration);
+    if (email) {
       openAccount('email');
       formInput($('#email-form'), 'email').value = email;
       feedback($('#account-status'), registration.email_delivery === 'sent' ? '账号已创建，验证码已发送。请先验证当前密码，再填写邮箱验证码。' : '账号已创建。请先验证当前密码，再发送邮箱验证码。', registration.email_delivery === 'sent');

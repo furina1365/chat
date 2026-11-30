@@ -649,8 +649,8 @@
     }
     await withForm($("#auth-form"), $("#auth-status"), async () => {
       if (mode === "forgot") {
-        const data2 = await api("/api/auth/password/forgot", { email });
-        setAuthMode("reset", data2.message);
+        const data = await api("/api/auth/password/forgot", { email });
+        setAuthMode("reset", data.message);
         return;
       }
       if (mode === "reset") {
@@ -658,26 +658,32 @@
         setAuthMode("login", "\u5BC6\u7801\u5DF2\u91CD\u7F6E\uFF0C\u8BF7\u4F7F\u7528\u65B0\u5BC6\u7801\u767B\u5F55\u3002");
         return;
       }
-      let registration;
-      if (mode === "register") {
-        try {
-          registration = await api("/api/auth/register", {
-            username,
-            password,
-            ...email ? { email } : {},
-            ...token ? { turnstile_token: token } : {}
-          });
-        } catch (error) {
-          if (errorCode(error) === "registration_closed" && authConfig) {
-            authConfig.registration_enabled = false;
-            setAuthMode("login");
-          }
-          throw error;
-        }
+      if (mode === "login") {
+        await startSession(await api("/api/auth/login", { identifier, password }));
+        return;
       }
-      const data = await api("/api/auth/login", { identifier: mode === "register" ? username : identifier, password });
-      await startSession(data);
-      if (registration && email) {
+      let registration;
+      try {
+        registration = await api("/api/auth/register", {
+          username,
+          password,
+          ...email ? { email } : {},
+          ...token ? { turnstile_token: token } : {}
+        });
+      } catch (error) {
+        if (errorCode(error) === "registration_session_failed") {
+          setAuthMode("login", errorMessage(error));
+          $("#auth-identifier").value = username;
+          return;
+        }
+        if (errorCode(error) === "registration_closed" && authConfig) {
+          authConfig.registration_enabled = false;
+          setAuthMode("login");
+        }
+        throw error;
+      }
+      await startSession(registration);
+      if (email) {
         openAccount("email");
         formInput($("#email-form"), "email").value = email;
         feedback($("#account-status"), registration.email_delivery === "sent" ? "\u8D26\u53F7\u5DF2\u521B\u5EFA\uFF0C\u9A8C\u8BC1\u7801\u5DF2\u53D1\u9001\u3002\u8BF7\u5148\u9A8C\u8BC1\u5F53\u524D\u5BC6\u7801\uFF0C\u518D\u586B\u5199\u90AE\u7BB1\u9A8C\u8BC1\u7801\u3002" : "\u8D26\u53F7\u5DF2\u521B\u5EFA\u3002\u8BF7\u5148\u9A8C\u8BC1\u5F53\u524D\u5BC6\u7801\uFF0C\u518D\u53D1\u9001\u90AE\u7BB1\u9A8C\u8BC1\u7801\u3002", registration.email_delivery === "sent");

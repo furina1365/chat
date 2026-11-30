@@ -1,4 +1,5 @@
 #include "AuthImpl.hpp"
+#include "ChatGrant.hpp"
 #include "Support.hpp"
 
 namespace auth
@@ -19,7 +20,7 @@ namespace auth
     }
   }
   Result<SessionTicket> Auth::Impl::CreateSession(UserId user_id, const std::string &user_agent,
-                                                 const std::string &replaced_token)
+                                                 const std::string &replaced_token, bool issue_initial_grant)
   {
     return detail::Guard<SessionTicket>([&]
                                         {
@@ -28,7 +29,7 @@ namespace auth
     auto id = detail::Hash(token);
     const auto replaced_id = ValidId(replaced_token) ? detail::Hash(replaced_token) : std::string{};
     const auto &prefix = config.session_namespace;
-    static const std::string script = R"(
+    static const std::string script = std::string(detail::write_chat_grant) + R"(
       local previous_expiry=redis.call('HGET',KEYS[1],'expires')
       if previous_expiry then return tonumber(previous_expiry) end
       local replaced_uid=KEYS[4] and redis.call('HGET',KEYS[4],'uid')
@@ -36,9 +37,14 @@ namespace auth
       if not security_stamp then security_stamp=ARGV[2]; redis.call('SET',KEYS[2],security_stamp) end
       local time=redis.call('TIME'); local now=tonumber(time[1])*1000+math.floor(tonumber(time[2])/1000)
       local expires=now+tonumber(ARGV[3])
-      redis.call('HSET',KEYS[1],'uid',ARGV[1],'security_stamp',security_stamp,'created',now,'active',now,'expires',expires,'user_agent',ARGV[5])
-      redis.call('PEXPIRE',KEYS[1],ARGV[3])
       redis.call('ZREMRANGEBYSCORE',KEYS[3],'-inf',now)
+      local session={'uid',ARGV[1],'security_stamp',security_stamp,'created',now,'active',now,'expires',expires,'user_agent',ARGV[5]}
+      if ARGV[8]~='' then
+        write_chat_grant(KEYS[1],ARGV[8],now+tonumber(ARGV[9])*1000,ARGV[10],unpack(session))
+      else
+        redis.call('HSET',KEYS[1],unpack(session))
+      end
+      redis.call('PEXPIRE',KEYS[1],ARGV[3])
       redis.call('ZADD',KEYS[3],expires,ARGV[4])
       redis.call('PEXPIRE',KEYS[3],ARGV[3])
       if replaced_uid then
@@ -52,8 +58,10 @@ namespace auth
     std::vector<std::string> args{"EVAL", script, replaced_id.empty() ? "3" : "4", prefix + ":" + id,
         prefix + ":user:" + user, devices + user};
     if (!replaced_id.empty()) args.push_back(prefix + ":" + replaced_id);
+    const auto &chat = config.turnstile.chat;
     args.insert(args.end(), {user, detail::Random(16), std::to_string(config.session_idle_timeout.count() * 1000),
-        id, UserAgent(user_agent), devices, replaced_id});
+        id, UserAgent(user_agent), devices, replaced_id, issue_initial_grant ? detail::Random() : std::string{},
+        std::to_string(chat.credential_ttl.count()), std::to_string(chat.credential_max_generations)});
     db::RedisReply reply;
     try { reply = db::Command(redis, args); }
     catch (const db::Error &error)
@@ -61,6 +69,8 @@ namespace auth
       if (error.code != db::ErrorCode::OutcomeUnknown) throw;
       reply = db::Command(redis, args);
     }
+    if (reply.type != db::RedisReply::Type::Integer || reply.integer <= 0)
+      throw Error{ErrorCode::Unavailable, "服务暂不可用，请稍后重试。"};
     return SessionTicket{{user_id, id}, token, TimePoint(std::chrono::milliseconds(reply.integer))}; });
   }
   Result<AuthContext> Auth::Authenticate(const std::string &token, const std::string &user_agent)

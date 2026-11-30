@@ -115,6 +115,7 @@ namespace auth
   {
     User user;
     EmailDelivery email_delivery = EmailDelivery::NotRequested;
+    std::optional<SessionTicket> session;
   };
 
   struct LoginResult

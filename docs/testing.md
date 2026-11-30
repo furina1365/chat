@@ -111,13 +111,11 @@ jq -e '.code == "unauthenticated"' "$TEST_DIR/anonymous.json" >/dev/null
 post_json /api/auth/register \
   "$(jq -nc --arg u "$TEST_USERNAME" --arg p "$TEST_PASSWORD" \
     '{username:$u,password:$p}')" "$TEST_DIR/register.json" 201
-post_json /api/auth/login \
-  "$(jq -nc --arg u "$TEST_USERNAME" --arg p "$TEST_PASSWORD" \
-    '{identifier:$u,password:$p}')" "$TEST_DIR/login.json" 200
 
 curl -fsS --max-time 10 -b "$TEST_DIR/cookies" \
   "$TEST_BASE_URL/api/auth/me" > "$TEST_DIR/me.json"
-jq -e --arg u "$TEST_USERNAME" '.user.username == $u' "$TEST_DIR/me.json" >/dev/null
+jq -e --arg u "$TEST_USERNAME" --slurpfile registration "$TEST_DIR/register.json" \
+  '.user.username == $u and .session_id == $registration[0].session_id' "$TEST_DIR/me.json" >/dev/null
 curl -fsS --max-time 10 -b "$TEST_DIR/cookies" \
   "$TEST_BASE_URL/api/models" > "$TEST_DIR/models.json"
 jq -e 'keys == ["models"] and (.models | length > 0 and all(.[];
@@ -178,7 +176,7 @@ printf '接口冒烟测试通过，测试账号：%s\n' "$TEST_USERNAME"
 
 | 编号 | 优先级 | 操作与输入 | 预期结果 |
 | --- | --- | --- | --- |
-| AUTH-01 | P0 | 注册用户名 `Test_A`，再以 `test_a` 注册 | 首次 201，返回小写用户名；第二次 409 `conflict`；注册后直接访问 `/api/auth/me` 为 401 |
+| AUTH-01 | P0 | 注册用户名 `Test_A`，再以 `test_a` 注册 | 首次 201，返回小写用户名；第二次 409 `conflict`；用注册 Cookie 访问 `/api/auth/me` 返回同一用户和会话 |
 | AUTH-02 | P1 | 分别注册 2、3、32、33 字符用户名，数字开头、中文、空格用户名 | 3、32 位且符合字母开头的 ASCII 字母/数字/下划线规则时成功，其余 400 |
 | AUTH-03 | P1 | 使用 7、8、128、129 字符密码注册；补充中文、emoji、首尾空格样本 | 默认允许 8–128 字符；超界 400；首尾空格参与密码校验 |
 | AUTH-04 | P0 | 用户名登录、错误密码登录、不存在账号登录；绑定后用邮箱登录 | 正确凭据 200；错误密码和不存在账号均为 401 `invalid_credentials`；返回体不含密码哈希与登录 token |
@@ -198,7 +196,7 @@ printf '接口冒烟测试通过，测试账号：%s\n' "$TEST_USERNAME"
 | MAIL-05 | P0 | 更换邮箱时先提交错误码，再提交正确码；A 绑定 B 已绑定邮箱 | 错误码不替换旧邮箱；正确码才替换；已占用邮箱冲突，账号归属保持一致 |
 | MAIL-06 | P0 | 验证密码后解绑邮箱，再用原邮箱和用户名登录 | email 为 null；原邮箱不能登录该账号，用户名仍可登录 |
 | MAIL-07 | P0 | 已绑定邮箱与不存在邮箱分别请求找回；正确码重置密码 | 队列可用时找回均返回相同 202 说明；成功重置后旧密码和全部旧会话失效 |
-| MAIL-08 | P1 | SMTP 未配置、连接失败、证书不受信任；注册时传 email | 用户名注册/登录可用；注册返回 email_delivery=failed、邮箱仍未绑定；发送失败不假报已送达，TLS 证书校验生效 |
+| MAIL-08 | P1 | SMTP 未配置、连接失败、证书不受信任；注册时传 email | 注册登录成功；注册返回 email_delivery=failed、邮箱仍未绑定；TLS 证书校验生效 |
 
 ## 5. 聊天、历史与幂等
 
@@ -402,7 +400,7 @@ python3 scripts/test-continue-reply.py \
 
 ### 9.6 注册 Turnstile 回归
 
-分别构建 Reactor 和 Proactor 回归二进制，额外传入 CMake 选项 `-DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON`。测试脚本启动隔离的 MySQL、Redis、Siteverify 和 SMTP 探针。Siteverify 替身监听 `127.0.0.1`，脚本通过 `CHAT_TEST_SITEVERIFY_PORT` 指定端口。生产构建使用默认 CMake 选项。
+分别构建 Reactor 和 Proactor 回归二进制，额外传入 CMake 选项 `-DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON`。脚本启动隔离的 MySQL、Redis、Siteverify、SMTP 和模型替身，检查注册自动登录、首次生成、邮件投递与绑定，以及账号创建后的登录恢复。Siteverify 替身监听 `127.0.0.1`，脚本通过 `CHAT_TEST_SITEVERIFY_PORT` 指定端口。生产构建使用默认 CMake 选项。
 
 ```bash
 python3 scripts/test-register-turnstile.py \
@@ -418,7 +416,7 @@ python3 scripts/test-chat-credential.py \
   --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server
 ```
 
-浏览器回归复用同一组二进制，启动独立的 MySQL、Redis、模拟模型和 Siteverify。脚本通过 Playwright 为 Chromium 提供测试组件，覆盖多窗口、刷新、验证失败后的原请求重试、响应丢失后的回放、以及凭证过期后的完成和停止。
+浏览器回归复用同一组二进制，启动独立的 MySQL、Redis、模拟模型和 Siteverify。脚本通过 Playwright 为 Chromium 提供测试组件，覆盖注册后直接发送首条消息、多窗口、刷新、验证失败后的原请求重试、响应丢失后的回放、以及凭证过期后的完成和停止。
 
 ```bash
 npm install --prefix /tmp/chat-browser-deps playwright-core@1.65.1
