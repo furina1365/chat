@@ -158,14 +158,16 @@ function readDraft(id: string | null) {
 }
 
 function writeDraft(id: string | null, text: string) {
-  if (drafts.get(id) === text) return;
+  if (text && drafts.get(id) === text) return;
   drafts.set(id, text);
-  if (!id || !currentSessionId) return;
   try {
-    const key = draftSessionPrefix(currentSessionId) + id;
-    // 存储空间不足时保留内存中的编辑，并避免刷新恢复旧文本。
-    sessionStorage.removeItem(key);
-    if (text) sessionStorage.setItem(key, text);
+    if (id && currentSessionId) {
+      const key = draftSessionPrefix(currentSessionId) + id;
+      // 存储空间不足时保留内存中的编辑，并避免刷新恢复旧文本。
+      sessionStorage.removeItem(key);
+      if (text) sessionStorage.setItem(key, text);
+    }
+    if (!text) drafts.delete(id);
   } catch { /* 浏览器存储不可用时仍可在当前页面编辑。 */ }
 }
 
@@ -486,7 +488,7 @@ async function startSession({ user, session_id }: AuthenticatedSession) {
   const epoch = ++authEpoch;
   const initialId = conversationIdFromUrl();
   activeId = initialId;
-  prompt.value = readDraft(initialId);
+  prompt.value = drafts.get(initialId) ?? '';
   $('#auth-form').reset();
   $('#auth-screen').hidden = true; shell.hidden = false;
   updateAccountUser(user);
@@ -543,6 +545,16 @@ function updateConversationMessages(conversation: Conversation, messages: Messag
 
 function applyConversation(conversation: Conversation, data: GetResponses[`/api/conversation?${string}`]) {
   conversationErrors.delete(conversation.id);
+  if (!conversation.loaded) {
+    const draft = readDraft(conversation.id);
+    if (draft) {
+      drafts.set(conversation.id, draft);
+      if (activeId === conversation.id) {
+        prompt.value = draft;
+        resizePrompt();
+      }
+    }
+  }
   Object.assign(conversation, data.conversation, { loaded: true });
   updateConversationMessages(conversation, data.messages);
   const action = pendingReplyActions.get(conversation.id);
@@ -1063,12 +1075,12 @@ function forgetConversation(id: string, message = '') {
 
 async function switchConversation(id: string | null, replace = false) {
   if (!$('#account-page').hidden) closeAccount(false);
-  writeDraft(activeId, prompt.value);
+  if (!activeId || currentConversation()?.loaded) writeDraft(activeId, prompt.value);
   activeId = id;
   const load = id && !pending.has(id) ? { id } : null;
   conversationLoad = load;
   formError = '';
-  prompt.value = readDraft(id);
+  prompt.value = drafts.get(id) ?? '';
   updateConversationUrl(id, replace);
   closeSidebar();
   render();

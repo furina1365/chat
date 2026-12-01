@@ -57,6 +57,7 @@ async function draftsThroughReload(browser) {
     const page = await loginForm(context);
     await login(page, first);
     const prompt = page.locator('#prompt');
+    const saved = (text) => page.evaluate((value) => Object.values(sessionStorage).includes(value), text);
     const ready = () => page.locator('#prompt:enabled').waitFor();
     const open = (title) => page.getByRole('button', { name: title, exact: true }).click();
     const reload = async () => {
@@ -95,10 +96,14 @@ async function draftsThroughReload(browser) {
     await reload();
     assert.equal(await prompt.inputValue(), '');
 
-    await prompt.fill('draft on deleted conversation');
+    const deletedDraft = 'draft on deleted conversation';
+    await prompt.fill(deletedDraft);
+    assert.equal(await saved(deletedDraft), true);
     await page.getByRole('button', { name: `删除对话：${secondTitle}`, exact: true }).click();
     await page.getByRole('button', { name: secondTitle, exact: true }).waitFor({ state: 'detached' });
     assert.equal(await prompt.inputValue(), '');
+    assert.equal(await saved(deletedDraft), false);
+    assert.equal(await saved(firstDraft), true);
     await open(firstTitle);
     await ready();
     assert.equal(await prompt.inputValue(), firstDraft);
@@ -108,7 +113,36 @@ async function draftsThroughReload(browser) {
 
     const previousConversation = page.url();
     await prompt.fill('previous login draft');
-    await login(switchPage, second);
+    const receivedSession = Promise.withResolvers();
+    const releaseSession = Promise.withResolvers();
+    const validating = Promise.withResolvers();
+    const releaseValidation = Promise.withResolvers();
+    await page.route('**/api/auth/me', async (route) => {
+      const response = await route.fetch();
+      receivedSession.resolve(response.status());
+      await releaseSession.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    const initialRequests = /\/api\/(?:conversations|models|token-usage)$/;
+    await page.route(initialRequests, async (route) => {
+      validating.resolve();
+      await releaseValidation.promise;
+      await route.continue();
+    });
+    const loading = page.reload();
+    try {
+      assert.equal(await receivedSession.promise, 200);
+      await login(switchPage, second);
+      releaseSession.resolve();
+      await validating.promise;
+      assert.equal(await prompt.inputValue(), '');
+    } finally {
+      releaseSession.resolve();
+      releaseValidation.resolve();
+    }
+    await loading;
+    await page.locator('#auth-status').getByText(/会话已变化/).waitFor();
+    await page.unroute(initialRequests);
     await reload();
     await account(page, second);
     assert.equal(await prompt.inputValue(), '');
@@ -119,9 +153,13 @@ async function draftsThroughReload(browser) {
     await ready();
     assert.equal(await prompt.inputValue(), '');
 
-    await prompt.fill('draft before logout');
+    const logoutDraft = 'draft before logout';
+    await prompt.fill(logoutDraft);
+    assert.equal(await saved(logoutDraft), true);
     await page.locator('#open-account').click();
     await page.locator('#menu-logout').click();
+    await page.locator('#auth-identifier:visible').waitFor();
+    assert.equal(await saved(logoutDraft), false);
     await login(page, first);
     await ready();
     assert.equal(await prompt.inputValue(), '');

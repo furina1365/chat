@@ -206,13 +206,15 @@
     }
   }
   function writeDraft(id, text) {
-    if (drafts.get(id) === text) return;
+    if (text && drafts.get(id) === text) return;
     drafts.set(id, text);
-    if (!id || !currentSessionId) return;
     try {
-      const key = draftSessionPrefix(currentSessionId) + id;
-      sessionStorage.removeItem(key);
-      if (text) sessionStorage.setItem(key, text);
+      if (id && currentSessionId) {
+        const key = draftSessionPrefix(currentSessionId) + id;
+        sessionStorage.removeItem(key);
+        if (text) sessionStorage.setItem(key, text);
+      }
+      if (!text) drafts.delete(id);
     } catch {
     }
   }
@@ -554,7 +556,7 @@
     const epoch = ++authEpoch;
     const initialId = conversationIdFromUrl();
     activeId = initialId;
-    prompt.value = readDraft(initialId);
+    prompt.value = drafts.get(initialId) ?? "";
     $("#auth-form").reset();
     $("#auth-screen").hidden = true;
     shell.hidden = false;
@@ -611,6 +613,16 @@
   }
   function applyConversation(conversation, data) {
     conversationErrors.delete(conversation.id);
+    if (!conversation.loaded) {
+      const draft = readDraft(conversation.id);
+      if (draft) {
+        drafts.set(conversation.id, draft);
+        if (activeId === conversation.id) {
+          prompt.value = draft;
+          resizePrompt();
+        }
+      }
+    }
     Object.assign(conversation, data.conversation, { loaded: true });
     updateConversationMessages(conversation, data.messages);
     const action = pendingReplyActions.get(conversation.id);
@@ -1186,12 +1198,12 @@
   }
   async function switchConversation(id, replace = false) {
     if (!$("#account-page").hidden) closeAccount(false);
-    writeDraft(activeId, prompt.value);
+    if (!activeId || currentConversation()?.loaded) writeDraft(activeId, prompt.value);
     activeId = id;
     const load = id && !pending.has(id) ? { id } : null;
     conversationLoad = load;
     formError = "";
-    prompt.value = readDraft(id);
+    prompt.value = drafts.get(id) ?? "";
     updateConversationUrl(id, replace);
     closeSidebar();
     render();
