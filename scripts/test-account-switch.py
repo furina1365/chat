@@ -266,6 +266,7 @@ def main():
                     lost_redis_outcome(binary, ports, model, env)
                     print(f"PASS {name}/account-switch-redis-outcome-unknown", flush=True)
                 if args.chromium:
+                    browser_scenarios(binary, name, ports, model, env, args.chromium, scenario="drafts")
                     browser_scenarios(binary, name, ports, model, env, args.chromium)
                     browser_scenarios(binary, name, ports, model, env, args.chromium, scenario="legacy")
 

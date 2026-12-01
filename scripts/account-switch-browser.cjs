@@ -50,6 +50,124 @@ async function history(context) {
   return (await response.json()).items;
 }
 
+async function draftsThroughReload(browser) {
+  const context = await browser.newContext();
+  try {
+    const switchPage = await loginForm(context);
+    const page = await loginForm(context);
+    await login(page, first);
+    const prompt = page.locator('#prompt');
+    const saved = (text) => page.evaluate((value) => Object.values(sessionStorage).includes(value), text);
+    const ready = () => page.locator('#prompt:enabled').waitFor();
+    const open = (title) => page.getByRole('button', { name: title, exact: true }).click();
+    const reload = async () => {
+      await page.reload();
+      await ready();
+    };
+    const firstTitle = 'draft conversation one';
+    const secondTitle = 'draft conversation two';
+    for (const title of [firstTitle, secondTitle]) {
+      await page.locator('#new-chat').click();
+      await send(page, title);
+      await page.locator('.assistant .message-content').getByText('answer', { exact: true }).waitFor();
+      await ready();
+    }
+
+    const secondDraft = 'second draft\nwith another line';
+    const firstDraft = 'first draft';
+    await prompt.fill(secondDraft);
+    await open(firstTitle);
+    await prompt.fill(firstDraft);
+    await open(secondTitle);
+    await ready();
+    assert.equal(await prompt.inputValue(), secondDraft);
+    await reload();
+    assert.equal(await prompt.inputValue(), secondDraft);
+
+    await page.route('**/api/chat', (route) => route.abort(), { times: 1 });
+    await page.locator('#send').click();
+    await page.locator('#status').getByText(/连接已断开/).waitFor();
+    await reload();
+    assert.equal(await prompt.inputValue(), secondDraft);
+    await page.locator('#send').click();
+    await page.locator('.assistant .message-content').nth(1).getByText('answer', { exact: true }).waitFor();
+    await ready();
+    assert.equal(await page.locator('.message.user').last().textContent(), secondDraft);
+    await reload();
+    assert.equal(await prompt.inputValue(), '');
+
+    const deletedDraft = 'draft on deleted conversation';
+    await prompt.fill(deletedDraft);
+    assert.equal(await saved(deletedDraft), true);
+    await page.getByRole('button', { name: `删除对话：${secondTitle}`, exact: true }).click();
+    await page.getByRole('button', { name: secondTitle, exact: true }).waitFor({ state: 'detached' });
+    assert.equal(await prompt.inputValue(), '');
+    assert.equal(await saved(deletedDraft), false);
+    assert.equal(await saved(firstDraft), true);
+    await open(firstTitle);
+    await ready();
+    assert.equal(await prompt.inputValue(), firstDraft);
+    await prompt.fill('');
+    await reload();
+    assert.equal(await prompt.inputValue(), '');
+
+    const previousConversation = page.url();
+    await prompt.fill('previous login draft');
+    const receivedSession = Promise.withResolvers();
+    const releaseSession = Promise.withResolvers();
+    const validating = Promise.withResolvers();
+    const releaseValidation = Promise.withResolvers();
+    await page.route('**/api/auth/me', async (route) => {
+      const response = await route.fetch();
+      receivedSession.resolve(response.status());
+      await releaseSession.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    const initialRequests = /\/api\/(?:conversations|models|token-usage)$/;
+    await page.route(initialRequests, async (route) => {
+      validating.resolve();
+      await releaseValidation.promise;
+      await route.continue();
+    });
+    const loading = page.reload();
+    try {
+      assert.equal(await receivedSession.promise, 200);
+      await login(switchPage, second);
+      releaseSession.resolve();
+      await validating.promise;
+      assert.equal(await prompt.inputValue(), '');
+    } finally {
+      releaseSession.resolve();
+      releaseValidation.resolve();
+    }
+    await loading;
+    await page.locator('#auth-status').getByText(/会话已变化/).waitFor();
+    await page.unroute(initialRequests);
+    await reload();
+    await account(page, second);
+    assert.equal(await prompt.inputValue(), '');
+    await page.locator('#open-account').click();
+    await page.locator('#menu-logout').click();
+    await login(page, first);
+    await page.goto(previousConversation);
+    await ready();
+    assert.equal(await prompt.inputValue(), '');
+
+    const logoutDraft = 'draft before logout';
+    await prompt.fill(logoutDraft);
+    assert.equal(await saved(logoutDraft), true);
+    await page.locator('#open-account').click();
+    await page.locator('#menu-logout').click();
+    await page.locator('#auth-identifier:visible').waitFor();
+    assert.equal(await saved(logoutDraft), false);
+    await login(page, first);
+    await ready();
+    assert.equal(await prompt.inputValue(), '');
+  } finally {
+    await context.close();
+  }
+}
+
 async function staleDraftAndRetry(browser) {
   const context = await browser.newContext();
   try {
@@ -205,7 +323,8 @@ async function reconcileOverlappingAuth(browser, scenario) {
 async function main() {
   const browser = await chromium.launch({ executablePath, headless: true });
   try {
-    if (scenario === 'legacy') await legacyCookieRenews(browser);
+    if (scenario === 'drafts') await draftsThroughReload(browser);
+    else if (scenario === 'legacy') await legacyCookieRenews(browser);
     else {
       await staleDraftAndRetry(browser);
       await oldResponseAfterSwitch(browser);
