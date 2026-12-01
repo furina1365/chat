@@ -121,6 +121,7 @@ async function registerAndSend(context) {
   await page.getByRole('button', { name: '123456789012345678901234567🙂', exact: true }).waitFor();
   await page.locator('#messages .user').getByText(content, { exact: true }).waitFor();
   assert.equal(trace.chat.length, 1);
+  assert.equal(trace.chat[0].body.content, content);
   assert.equal(trace.signed, 0);
 }
 
@@ -370,8 +371,9 @@ async function main() {
     if (ttl === 'off') {
       await run(async (context) => {
         const { page, trace } = await openPage(context, true);
-        await send(page, 'protection disabled');
+        await send(page, 'protection  \t disabled');
         await reply(page);
+        assert.equal(await page.locator('.conversation-link[aria-current="page"]').textContent(), 'protection disabled');
         assert.equal(trace.chat.length, 1);
         assert.equal(trace.signed, 0);
       });
