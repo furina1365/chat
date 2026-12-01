@@ -8,11 +8,20 @@
 
 namespace chat::detail
 {
+inline constexpr char renewal_suffix[] = "_renewal";
+std::string SessionToken(const HttpRequest &request, const AuthHttpConfig &config, bool allow_renewal = true);
 inline void Cookie(const std::shared_ptr<HttpResponse> &response, const AuthHttpConfig &config,
-                   const std::string &token, std::int64_t seconds)
+                   const std::string &token, std::int64_t seconds, const char *suffix = "")
 {
-  response->SetHeader("Set-Cookie", config.cookie_name + "=" + token + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" +
+  response->SetHeader("Set-Cookie", config.cookie_name + suffix + "=" + token + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" +
                       std::to_string(std::max<std::int64_t>(0, seconds)) + (config.secure_cookie ? "; Secure" : ""));
+}
+inline void OrdinarySessionCookie(const std::shared_ptr<HttpResponse> &response, const AuthHttpConfig &config,
+                                  const std::string &token)
+{
+  // 普通 Cookie 仅在建立会话时设置。Redis 按请求续期并强制执行会话闲置到期。
+  constexpr auto retention = std::chrono::hours(24 * 400);
+  Cookie(response, config, token, std::chrono::duration_cast<std::chrono::seconds>(retention).count());
 }
 using Json = nlohmann::json;
 inline void ReplyError(const std::shared_ptr<HttpResponse> &response, const std::string &status,
@@ -32,6 +41,7 @@ inline void AuthError(const std::shared_ptr<HttpResponse> &response, const auth:
     case C::InvalidCode: status = "400 Bad Request"; code = "invalid_code"; break;
     case C::NotFound: status = "404 Not Found"; code = "not_found"; break;
     case C::Conflict: status = "409 Conflict"; code = "conflict"; break;
+    case C::SessionChanged: status = "409 Conflict"; code = "session_changed"; break;
     case C::RegistrationClosed: status = "403 Forbidden"; code = "registration_closed"; break;
     case C::TurnstileFailed: status = "403 Forbidden"; code = "turnstile_failed"; break;
     case C::TurnstileUnavailable: code = "turnstile_unavailable"; response->SetHeader("Retry-After", "1"); break;
@@ -83,6 +93,11 @@ inline std::string String(const Json &body, const char *key)
   auto value = body.at(key).get<std::string>();
   if (value.size() > 80000) throw std::invalid_argument("length");
   return value;
+}
+inline std::string TurnstileToken(const Json &body)
+{
+  const auto token = body.find("turnstile_token");
+  return token != body.end() && token->is_string() ? token->get<std::string>() : "";
 }
 inline std::uint64_t Number(const std::string &value)
 {
@@ -166,7 +181,7 @@ inline bool Prepare(const HttpRequest &request, const std::shared_ptr<HttpRespon
     if (request.method == "OPTIONS")
     {
       response->SetHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      response->SetHeader("Access-Control-Allow-Headers", "Content-Type, X-Chat-Request");
+      response->SetHeader("Access-Control-Allow-Headers", "Content-Type, X-Chat-Request, X-Chat-Session");
       response->Reply("204 No Content", "");
       return false;
     }

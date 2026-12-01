@@ -5,44 +5,74 @@
 
 namespace chat
 {
+namespace
+{
+auth::SessionReplacement Replacement(const detail::Json &body, const HttpRequest &request, const AuthHttpConfig &config)
+{
+  return {detail::SessionToken(request, config), body.value("recover_session", false)};
+}
+}
+
 void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit, SubmitTask submit_turnstile,
                         const AuthHttpConfig &config, const auth::Config &auth_config)
 {
-  auto route = [&](const char *method, const char *path, Access access, AuthenticatedHandler handler) {
-    router.Add(method, path, ApiHandler(auth, submit, config, access, std::move(handler)));
+  auto route = [&](const char *method, const char *path, Access access, AuthenticatedHandler handler,
+                   SessionRenewal renewal = SessionRenewal::Refresh) {
+    router.Add(method, path, ApiHandler(auth, submit, config, access, std::move(handler), renewal));
   };
   const auto public_config = detail::Json{{"registration_enabled", auth_config.registration_enabled},
-      {"turnstile", {{"enabled", auth_config.turnstile.enabled}, {"chat_enabled", auth_config.turnstile.chat.enabled},
-                     {"site_key", auth_config.turnstile.site_key}}}}.dump();
+      {"turnstile", {{"enabled", auth_config.turnstile.enabled}, {"site_key", auth_config.turnstile.site_key}}}}.dump();
   route("GET", "/api/auth/config", Access::Public, [public_config](const auto &, const auto &, const auto &response) {
     response->Reply("200 OK", public_config);
   });
-  const auto &submit_registration = auth_config.registration_enabled && auth_config.turnstile.enabled ? submit_turnstile : submit;
-  router.Add("POST", "/api/auth/register", ApiHandler(auth, submit_registration, config, Access::Public, [&auth](const auto &, const HttpRequest &request, const auto &response) {
-    auto body = detail::Body(request, {"username", "password", "email", "turnstile_token"});
+  const auto &submit_verification = auth_config.turnstile.enabled ? submit_turnstile : submit;
+  const auto &submit_registration = auth_config.registration_enabled ? submit_verification : submit;
+  router.Add("POST", "/api/auth/register", ApiHandler(auth, submit_registration, config, Access::Public, [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
+    auto body = detail::Body(request, {"username", "password", "email", "turnstile_token", "recover_session"});
     std::optional<std::string> email;
     if (body.contains("email") && !body["email"].is_null()) email = detail::String(body, "email");
-    const auto submitted_token = body.find("turnstile_token");
-    const auto token = submitted_token != body.end() && submitted_token->is_string() ? submitted_token->get<std::string>() : "";
-    auto result = detail::Take(auth.Register(detail::String(body, "username"), detail::String(body, "password"), email, token));
-    response->Reply("201 Created", detail::Json{{"user", detail::User(result.user)}, {"email_delivery", result.email_delivery == auth::EmailDelivery::Sent ? "sent" : result.email_delivery == auth::EmailDelivery::Failed ? "failed" : "not_requested"}}.dump());
+    auto result = detail::Take(auth.Register(detail::String(body, "username"), detail::String(body, "password"), email,
+        detail::TurnstileToken(body), detail::Header(request, "user-agent"), Replacement(body, request, config)));
+    const auto delivery = result.email_delivery == auth::EmailDelivery::Sent ? "sent" :
+        result.email_delivery == auth::EmailDelivery::Failed ? "failed" : "not_requested";
+    detail::Json payload{{"user", detail::User(result.user)}, {"email_delivery", delivery}};
+    if (const auto *failure = std::get_if<auth::Error>(&result.session))
+    {
+      if (failure->code == auth::ErrorCode::SessionChanged)
+      {
+        payload["code"] = "session_changed";
+        payload["error"] = "账号已创建，浏览器的登录会话已变化。";
+        response->Reply("409 Conflict", payload.dump());
+      }
+      else
+      {
+        const auto unknown = failure->code == auth::ErrorCode::OutcomeUnknown;
+        payload["code"] = unknown ? "registration_session_outcome_unknown" : "registration_session_failed";
+        payload["error"] = unknown ? "账号已创建，自动登录结果尚未确认。" : "账号已创建，自动登录失败，请登录。";
+        response->Reply("503 Service Unavailable", payload.dump());
+      }
+      return;
+    }
+    const auto &session = std::get<auth::SessionTicket>(result.session);
+    payload["session_id"] = session.context.session_id;
+    detail::OrdinarySessionCookie(response, config, session.token);
+    response->Reply("201 Created", payload.dump());
   }));
-  const auto &submit_credential = auth_config.turnstile.chat.enabled ? submit_turnstile : submit;
-  router.Add("POST", "/api/auth/chat-credential", ApiHandler(auth, submit_credential, config, Access::Authenticated,
+  router.Add("POST", "/api/auth/chat-credential", ApiHandler(auth, submit_verification, config, Access::Authenticated,
       [&auth](const auto &context, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"turnstile_token"});
-    const auto submitted_token = body.find("turnstile_token");
-    const auto token = submitted_token != body.end() && submitted_token->is_string() ? submitted_token->get<std::string>() : "";
-    auto credential = detail::Take(auth.IssueChatCredential(context, token));
-    response->Reply("200 OK", detail::Json{{"chat_credential", credential.token}, {"expires_in", credential.lifetime.count()},
+    auto credential = detail::Take(auth.IssueChatCredential(context, detail::TurnstileToken(body)));
+    response->Reply("200 OK", detail::Json{{"expires_in", credential.expires_in.count()},
         {"max_generations", credential.max_generations}}.dump());
   }));
-  route("POST", "/api/auth/login", Access::Public, [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
-    auto body = detail::Body(request, {"identifier", "password"});
-    auto result = detail::Take(auth.Login(detail::String(body, "identifier"), detail::String(body, "password"), detail::Header(request, "user-agent")));
-    detail::Cookie(response, config, result.session.token, config.session_idle_timeout.count());
-    response->Reply("200 OK", detail::Json{{"user", detail::User(result.user)}}.dump());
-  });
+  router.Add("POST", "/api/auth/login", ApiHandler(auth, submit_verification, config, Access::Public,
+      [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
+    auto body = detail::Body(request, {"identifier", "password", "turnstile_token", "recover_session"});
+    auto result = detail::Take(auth.Login(detail::String(body, "identifier"), detail::String(body, "password"),
+        detail::TurnstileToken(body), detail::Header(request, "user-agent"), Replacement(body, request, config)));
+    detail::OrdinarySessionCookie(response, config, result.session.token);
+    response->Reply("200 OK", detail::Json{{"user", detail::User(result.user)}, {"session_id", result.session.context.session_id}}.dump());
+  }));
   // 先响应统一的受理结果，再在同一业务任务中查账号、投递邮件。
   route("POST", "/api/auth/password/forgot", Access::Public, [&auth](const auto &, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"email"});
@@ -51,27 +81,24 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
     response->Reply("202 Accepted", "{\"message\":\"如果该邮箱已绑定账号，将会收到找回验证码。\"}");
     auth.ForgotPassword(email);
   });
-  route("POST", "/api/auth/password/reset", Access::Public, [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
+  route("POST", "/api/auth/password/reset", Access::Public, [&auth](const auto &, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"email", "code", "new_password"});
     detail::Take(auth.ResetPassword(detail::String(body, "email"), detail::String(body, "code"), detail::String(body, "new_password")));
-    detail::Cookie(response, config, "", 0);
     response->Reply("200 OK", "{\"ok\":true}");
   });
   route("GET", "/api/auth/me", Access::Authenticated, [&auth](const auto &context, const auto &, const auto &response) {
-    response->Reply("200 OK", detail::Json{{"user", detail::User(detail::Take(auth.Get(context)))}}.dump());
+    response->Reply("200 OK", detail::Json{{"user", detail::User(detail::Take(auth.Get(context)))}, {"session_id", context.session_id}}.dump());
   });
-  route("POST", "/api/auth/logout", Access::Authenticated, [&auth, config](const auto &context, const auto &request, const auto &response) {
+  route("POST", "/api/auth/logout", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {
     detail::Body(request, {});
     detail::Take(auth.Logout(context));
-    detail::Cookie(response, config, "", 0);
     response->Reply("200 OK", "{\"ok\":true}");
-  });
-  route("POST", "/api/auth/logout/all", Access::Authenticated, [&auth, config](const auto &context, const auto &request, const auto &response) {
+  }, SessionRenewal::Skip);
+  route("POST", "/api/auth/logout/all", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {
     detail::Body(request, {});
     detail::Take(auth.LogoutAll(context));
-    detail::Cookie(response, config, "", 0);
     response->Reply("200 OK", "{\"ok\":true}");
-  });
+  }, SessionRenewal::Skip);
   route("GET", "/api/auth/sessions", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {
     auto query = detail::Query(request, {"cursor"});
     auto page = detail::Take(auth.ListSessions(context, query.value("cursor", std::string("0"))));
@@ -81,24 +108,22 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
           {"last_active_at", detail::Millis(session.last_active_at)}, {"expires_at", detail::Millis(session.expires_at)}, {"current", session.current}});
     response->Reply("200 OK", detail::Json{{"items", items}, {"next_cursor", page.next_cursor}}.dump());
   });
-  route("POST", "/api/auth/sessions/revoke", Access::Authenticated, [&auth, config](const auto &context, const auto &request, const auto &response) {
+  route("POST", "/api/auth/sessions/revoke", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {
     auto body = detail::Body(request, {"session_id"});
     auto id = detail::String(body, "session_id");
     detail::Take(auth.LogoutDevice(context, id));
-    if (id == context.session_id) detail::Cookie(response, config, "", 0);
     response->Reply("200 OK", "{\"ok\":true}");
-  });
+  }, SessionRenewal::Skip);
   route("POST", "/api/auth/username", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {
     auto body = detail::Body(request, {"username"});
     auto user = detail::Take(auth.ChangeUsername(context, detail::String(body, "username")));
     response->Reply("200 OK", detail::Json{{"user", detail::User(user)}}.dump());
   });
-  route("POST", "/api/auth/password", Access::Authenticated, [&auth, config](const auto &context, const auto &request, const auto &response) {
+  route("POST", "/api/auth/password", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {
     auto body = detail::Body(request, {"old_password", "new_password"});
     detail::Take(auth.ChangePassword(context, detail::String(body, "old_password"), detail::String(body, "new_password")));
-    detail::Cookie(response, config, "", 0);
     response->Reply("200 OK", "{\"ok\":true}");
-  });
+  }, SessionRenewal::Skip);
   route("POST", "/api/auth/password/verify", Access::Authenticated, [&auth](const auto &context, const auto &request, const auto &response) {
     auto body = detail::Body(request, {"password"});
     auto lifetime = detail::Take(auth.VerifyPassword(context, detail::String(body, "password")));

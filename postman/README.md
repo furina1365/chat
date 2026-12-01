@@ -14,7 +14,7 @@
 | 06 邮箱绑定与找回 | 发送验证码、绑定、邮箱登录、会话验证隔离、重置密码、解绑 |
 | 07 修改密码、清理与退出全部设备 | 删除测试对话、改密撤销会话、退出全部设备、账号隔离、当前设备退出 |
 
-使用独立测试数据库与 Redis。测试配置须设 `server.enable_test_routes=true` 并重启应用，供集合开头的问候、回显请求使用。测试配置开放注册，使用默认密码长度 8–128 字符；本机 HTTP 设置 `auth.secure_cookie=false`，并将 `auth.operation_attempts`、`auth.login_attempts` 调高至 `1000`，避免整组回归触发业务限流。HTTPS 时 Cookie 和同源预检按 HTTPS 配置运行。
+使用独立测试数据库与 Redis。测试配置须设 `server.enable_test_routes=true` 并重启应用，供集合开头的问候、回显请求使用。设 `auth.registration_enabled=true` 和 `auth.turnstile.enabled=false`，保留默认密码长度 8–128 字符。本机 HTTP 设置 `auth.secure_cookie=false`，并将 `auth.operation_attempts`、`auth.login_attempts` 调高至 `1000`，避免整组回归触发业务限流。HTTPS 时 Cookie 和同源预检按 HTTPS 配置运行。[Turnstile 回归](../docs/testing.md#911-turnstile-总开关与配置迁移回归)
 
 集合包含 145 个请求。邮箱文件夹需要 `test_mail_url`，未设置时跳过其中 13 个请求。聊天请求自动选择 `/api/models` 的第一个模型，成功路径共生成四次回复；其中幂等重试应重放已有回复。运行结束删除本轮两个测试对话并退出测试账号；保留注册的测试账号。中途失败时按响应记录清理已创建的测试数据。
 

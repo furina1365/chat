@@ -628,7 +628,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
   route("POST", "/api/chat", [&auth, &history, &models, &quota, model_tasks, leases](const auto &context, const HttpRequest &http_request, const auto &response) {
     auto body = detail::Body(http_request, {"conversation_id", "request_id", "provider", "model", "stream",
                                            "content", "regenerate_message_id", "reasoning_effort",
-                                           "continue_message_id", "continue_from", "chat_credential"});
+                                           "continue_message_id", "continue_from"});
     const int actions = body.contains("content") + body.contains("regenerate_message_id") + body.contains("continue_message_id");
     const bool continuing = body.contains("continue_message_id");
     if (actions != 1 || continuing != body.contains("continue_from"))
@@ -640,9 +640,6 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     ai::ChatRequest request;
     const auto rejection = CheckQuota(quota, context.user_id);
     const bool credential_enabled = auth.ChatCredentialEnabled();
-    const auto credential = body.find("chat_credential");
-    const std::string empty_token;
-    const auto &token = credential != body.end() && credential->is_string() ? credential->get_ref<const std::string &>() : empty_token;
     auth::ChatAdmission admission{conversation, request_id, {}};
     auth::Status credential_check;
     const auto allow_new = [&](const history::GenerationModel &model, const std::string &digest, bool already_admitted) {
@@ -650,7 +647,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
       {
         admission.action_digest = crypto::Hash(Json::array({digest, model.provider, model.model, model.reasoning_effort}).dump());
         admission.already_admitted = already_admitted;
-        credential_check = auth.CheckChatCredential(context, token, admission);
+        credential_check = auth.CheckChatCredential(context, admission);
       }
       return !rejection && !std::holds_alternative<auth::Error>(credential_check);
     };
@@ -770,7 +767,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
           detail::HistoryTake(history.RenewLease(generation));
           if (response->cancelToken()->load() || lease->ManualStopRequested())
             throw history::Error{history::ErrorCode::Unavailable, "请求在入队前已取消。"};
-          detail::Take(auth.AdmitChat(context, token, admission));
+          detail::Take(auth.AdmitChat(context, admission));
           lease->CommitAdmission();
         };
       if (!model_tasks([&history, &quota, generation, turn, client, request, stream, response, lease, credential_enabled] {

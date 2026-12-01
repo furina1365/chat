@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter
 from contextlib import ExitStack
+from copy import deepcopy
 from http.server import ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -37,19 +38,28 @@ class BrowserModel(CREDENTIAL["QUOTA"]["Model"]):
 
 
 def scenarios(binary, name, ports, model, env, chrome, *, protected):
-    config = CREDENTIAL["configuration"](ports, model, chat=protected, register=True, ttl=TTL, uses=2)
+    config = CREDENTIAL["configuration"](ports, model, enabled=protected, ttl=TTL, uses=2)
     config["auth"]["secure_cookie"] = False
     config["models"][0]["timeout_ms"] = (TTL + 8) * 1000
     config["models"][0]["stream_idle_timeout_ms"] = (TTL + 6) * 1000
-    with SSE.server_process(binary, config, env=env, serve_frontend=True) as (port, process, _):
-        client = REGISTRATION["chat_ready"](port, process)
+    with ExitStack() as servers:
+        port, process, _ = servers.enter_context(SSE.server_process(binary, config, env=env, serve_frontend=True))
+        REGISTRATION["chat_ready"](port, process)
+        session_port, session_process = port, process
+        if protected:
+            # Seed pre-upgrade sessions for scenarios that start without a grant.
+            legacy = deepcopy(config)
+            legacy["server"]["port"] = REGISTRATION["server_config"](ports)["server"]["port"]
+            legacy["auth"]["turnstile"]["enabled"] = False
+            session_port, session_process, _ = servers.enter_context(SSE.server_process(binary, legacy, env=env))
+        client = REGISTRATION["chat_ready"](session_port, session_process)
         username = CREDENTIAL["sign_in"](client)
         browser_env = {
             **env, "CHAT_BROWSER_TEST_USERNAME": username, "CHAT_BROWSER_TEST_PASSWORD": REGISTRATION["PASSWORD"],
         }
         subprocess.run(
             ["node", HERE / "chat-credential-browser.cjs", f"http://{SSE.HOST}:{port}/", chrome,
-             str(TTL) if protected else "off"],
+             str(TTL) if protected else "off", f"http://{SSE.HOST}:{session_port}/"],
             env=browser_env, check=True, timeout=120,
         )
         if protected:

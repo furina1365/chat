@@ -69,7 +69,8 @@ namespace auth
       : impl_(std::make_unique<Impl>(mysql, redis, config)) {}
   Auth::~Auth() = default;
   Result<Registration> Auth::Register(const std::string &input, const std::string &password,
-                                      const std::optional<std::string> &input_email, const std::string &turnstile_token)
+                                      const std::optional<std::string> &input_email, const std::string &turnstile_token,
+                                      const std::string &user_agent, const SessionReplacement &replacement)
   {
     return detail::Guard<Registration>([&]
                                        {
@@ -90,9 +91,18 @@ namespace auth
     }
     auto delivery = EmailDelivery::NotRequested;
     if (email) delivery = std::holds_alternative<Error>(impl_->SendCode(user.id, *email, EmailPurpose::Bind)) ? EmailDelivery::Failed : EmailDelivery::Sent;
-    return Registration{user, delivery}; });
+    auto session = detail::Guard<SessionTicket>([&] {
+      auto connection = db::Take(impl_->mysql.Acquire());
+      db::Take(connection.Begin());
+      const auto row = impl_->LockedUser(connection, user.id);
+      user = detail::ReadUser(row);
+      if (user.disabled || db::Text(row, 5) != hash)
+        throw Error{ErrorCode::Forbidden, "账号状态已变化。"};
+      return detail::Take(impl_->CreateSession(user.id, user_agent, replacement));
+    });
+    return Registration{std::move(user), delivery, std::move(session)}; });
   }
-  bool Auth::ChatCredentialEnabled() const { return impl_->config.turnstile.chat.enabled; }
+  bool Auth::ChatCredentialEnabled() const { return impl_->config.turnstile.enabled; }
   Result<ChatCredential> Auth::IssueChatCredential(const AuthContext &context, const std::string &turnstile_token)
   {
     return detail::Guard<ChatCredential>([&] {
@@ -100,27 +110,31 @@ namespace auth
       return impl_->turnstile.Issue(context, turnstile_token);
     });
   }
-  Status Auth::CheckChatCredential(const AuthContext &context, const std::string &token, const ChatAdmission &admission)
+  Status Auth::CheckChatCredential(const AuthContext &context, const ChatAdmission &admission)
   {
     return detail::Guard<std::monostate>([&] {
-      if (ChatCredentialEnabled()) impl_->turnstile.Authorize(context, token, admission, false);
+      if (ChatCredentialEnabled()) impl_->turnstile.Authorize(context, admission, false);
       return std::monostate{};
     });
   }
-  Status Auth::AdmitChat(const AuthContext &context, const std::string &token, const ChatAdmission &admission)
+  Status Auth::AdmitChat(const AuthContext &context, const ChatAdmission &admission)
   {
     return detail::Guard<std::monostate>([&] {
-      if (ChatCredentialEnabled()) impl_->turnstile.Authorize(context, token, admission, true);
+      if (ChatCredentialEnabled()) impl_->turnstile.Authorize(context, admission, true);
       return std::monostate{};
     });
   }
-  Result<LoginResult> Auth::Login(const std::string &input, const std::string &password, const std::string &user_agent)
+  Result<LoginResult> Auth::Login(const std::string &input, const std::string &password,
+                                  const std::string &turnstile_token, const std::string &user_agent,
+                                  const SessionReplacement &replacement)
   {
     return detail::Guard<LoginResult>([&]
                                       {
     if (input.size() > 254 || password.size() > 512) throw Error{ErrorCode::InvalidCredentials, "账号或密码不正确。"};
     auto identifier = detail::Lower(input);
     impl_->Limit("login", identifier, true);
+    const auto &turnstile = impl_->config.turnstile;
+    if (turnstile.enabled) impl_->turnstile.Verify(turnstile_token, "login");
     auto connection = db::Take(impl_->mysql.Acquire());
     db::Take(connection.Begin());
     const auto column = identifier.find('@') == identifier.npos ? "username" : "email";
@@ -133,8 +147,8 @@ namespace auth
     RequirePassword(rows.values.front(), password);
     auto user = detail::ReadUser(rows.values.front());
     if (user.disabled) throw Error{ErrorCode::Forbidden, "账号已停用。"};
-    auto ticket = detail::Take(impl_->CreateSession(user.id, user_agent));
-    db::Take(connection.Commit());
+    // 持有用户行锁直到 Redis 完成会话切换，随后由连接析构释放锁。
+    auto ticket = detail::Take(impl_->CreateSession(user.id, user_agent, replacement));
     return LoginResult{user, ticket}; });
   }
   Result<User> Auth::Get(const AuthContext &context)

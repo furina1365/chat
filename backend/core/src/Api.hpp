@@ -26,9 +26,10 @@ struct AuthHttpConfig
 };
 
 enum class Access { Public, Authenticated, Administrator };
+enum class SessionRenewal { Refresh, Skip };
 
 // 账号与聊天 API 共用来源/CSRF 检查、有界队列和异常转换。
 // Authenticated handler 仅在 Auth 验证会话成功后执行。
 HttpHandler ApiHandler(auth::Auth &auth, SubmitTask submit, const AuthHttpConfig &config,
-                       Access access, AuthenticatedHandler handler);
+                       Access access, AuthenticatedHandler handler, SessionRenewal renewal = SessionRenewal::Refresh);
 } // namespace chat

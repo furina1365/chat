@@ -79,7 +79,7 @@ cmake --build build-proactor -j
 
 Postman 回归使用 [chat 集合](../postman/collections/chat.postman_collection.json)，覆盖账号、设备、历史、幂等、SSE 与回复版本；运行方法见 [Postman 说明](../postman/README.md)。
 
-前置条件：服务已启动、注册已开放、模型上游可用，安装 Bash、curl、jq、Python 3。以下命令在同一个 Bash 会话执行，默认访问本机 HTTP，执行一次非流式生成和一次流式生成。
+前置条件为服务已启动、注册已开放、模型上游可用，并安装 Bash、curl、jq、Python 3。以下无令牌命令要求隔离测试实例设置 `auth.turnstile.enabled=false`。命令在同一个 Bash 会话执行，默认访问本机 HTTP，执行一次非流式生成和一次流式生成。
 
 ```bash
 set -euo pipefail
@@ -111,13 +111,11 @@ jq -e '.code == "unauthenticated"' "$TEST_DIR/anonymous.json" >/dev/null
 post_json /api/auth/register \
   "$(jq -nc --arg u "$TEST_USERNAME" --arg p "$TEST_PASSWORD" \
     '{username:$u,password:$p}')" "$TEST_DIR/register.json" 201
-post_json /api/auth/login \
-  "$(jq -nc --arg u "$TEST_USERNAME" --arg p "$TEST_PASSWORD" \
-    '{identifier:$u,password:$p}')" "$TEST_DIR/login.json" 200
 
 curl -fsS --max-time 10 -b "$TEST_DIR/cookies" \
   "$TEST_BASE_URL/api/auth/me" > "$TEST_DIR/me.json"
-jq -e --arg u "$TEST_USERNAME" '.user.username == $u' "$TEST_DIR/me.json" >/dev/null
+jq -e --arg u "$TEST_USERNAME" --slurpfile registration "$TEST_DIR/register.json" \
+  '.user.username == $u and .session_id == $registration[0].session_id' "$TEST_DIR/me.json" >/dev/null
 curl -fsS --max-time 10 -b "$TEST_DIR/cookies" \
   "$TEST_BASE_URL/api/models" > "$TEST_DIR/models.json"
 jq -e 'keys == ["models"] and (.models | length > 0 and all(.[];
@@ -178,19 +176,19 @@ printf '接口冒烟测试通过，测试账号：%s\n' "$TEST_USERNAME"
 
 | 编号 | 优先级 | 操作与输入 | 预期结果 |
 | --- | --- | --- | --- |
-| AUTH-01 | P0 | 注册用户名 `Test_A`，再以 `test_a` 注册 | 首次 201，返回小写用户名；第二次 409 `conflict`；注册后直接访问 `/api/auth/me` 为 401 |
+| AUTH-01 | P0 | 注册用户名 `Test_A`，再以 `test_a` 注册 | 首次 201，返回小写用户名；第二次 409 `conflict`；用注册 Cookie 访问 `/api/auth/me` 返回同一用户和会话 |
 | AUTH-02 | P1 | 分别注册 2、3、32、33 字符用户名，数字开头、中文、空格用户名 | 3、32 位且符合字母开头的 ASCII 字母/数字/下划线规则时成功，其余 400 |
 | AUTH-03 | P1 | 使用 7、8、128、129 字符密码注册；补充中文、emoji、首尾空格样本 | 默认允许 8–128 字符；超界 400；首尾空格参与密码校验 |
 | AUTH-04 | P0 | 用户名登录、错误密码登录、不存在账号登录；绑定后用邮箱登录 | 正确凭据 200；错误密码和不存在账号均为 401 `invalid_credentials`；返回体不含密码哈希与登录 token |
 | AUTH-05 | P0 | 登录后查看 Set-Cookie，并分别访问 HTTP、HTTPS 环境 | Cookie 有 HttpOnly、SameSite=Lax、Path=/；HTTPS 配置有 Secure；页面刷新仍登录 |
 | AUTH-06 | P1 | 关闭 `registration_enabled` 后重启，注册新账号、登录已有账号 | 注册 403 `registration_closed`；已有账号可登录 |
 | AUTH-07 | P1 | 独立 namespace 中连续错误登录超过 `login_attempts`；大小写变换登录标识 | 超限 429 `rate_limited`，有 Retry-After；大小写变换共享计数；窗口结束后可重试 |
-| AUTH-08 | P0 | A1、A2、B 分别登录，A1 调用 `/api/auth/logout` | A1 旧 Cookie 返回 401；A2、B 保持有效；当前 Cookie 被清除 |
+| AUTH-08 | P0 | A1、A2、B 分别登录，A1 调用 `/api/auth/logout` | A1 旧 Cookie 返回 401；A2、B 保持有效；退出响应不改写普通 Cookie |
 | AUTH-09 | P0 | 查询设备列表，遍历到 `next_cursor="0"`；A1 撤销 A2 | 列表仅含 A 的有效会话，有时间和 current 字段；不含 Cookie 凭据；A2 后续 401，A1 有效 |
-| AUTH-10 | P0 | A1 撤销 B 的设备或不存在设备；再撤销自己 | 前两项统一 404；撤销自己后 Cookie 清除，原 Cookie 失效 |
+| AUTH-10 | P0 | A1 撤销 B 的设备或不存在设备；再撤销自己 | 前两项统一 404；撤销自己后原 Cookie 失效 |
 | AUTH-11 | P0 | A1 调用 `/api/auth/logout/all`，分别在两个实例访问；再以原密码登录 | A 的所有旧 Cookie 在两个实例均为 401；B 有效；原密码仍可重新登录 |
 | AUTH-12 | P0 | 错误旧密码修改密码，再用正确旧密码修改 | 错误旧密码 401；成功后所有设备重新登录，旧密码失败、新密码成功 |
-| AUTH-13 | P1 | 缩短测试配置中的闲置会话时间；分别静置和持续访问，并模拟已登录超过 7 天 | 闲置超时后 401；持续访问可续期且 Cookie 同步续期；登录超过 7 天仍可使用；过期会话不出现在设备列表 |
+| AUTH-13 | P1 | 缩短闲置会话时间，分别静置和持续访问。用浏览器等待升级前签发的短期主 Cookie 实际到期 | 闲置超时后返回 401，过期会话从设备列表移除。持续访问延长闲置期限，主 Cookie 到期后由续期 Cookie 恢复会话 |
 | MAIL-01 | P0 | 未验证密码就发送、绑定、解绑邮箱；A1 验证后由 A2 操作 | 均为 403 `reauthentication_required`；A1 验证不授权 A2 |
 | MAIL-02 | P0 | A1 验证密码、发送验证码、正确绑定，再用邮箱登录 | 验证返回 expires_in；验证码可达；成功后 user.email 更新，邮箱登录成功 |
 | MAIL-03 | P1 | 验证超时后操作邮箱；修改密码后重新登录再操作 | 邮箱操作要求再次验证；单纯验证过期不使登录会话失效 |
@@ -198,7 +196,7 @@ printf '接口冒烟测试通过，测试账号：%s\n' "$TEST_USERNAME"
 | MAIL-05 | P0 | 更换邮箱时先提交错误码，再提交正确码；A 绑定 B 已绑定邮箱 | 错误码不替换旧邮箱；正确码才替换；已占用邮箱冲突，账号归属保持一致 |
 | MAIL-06 | P0 | 验证密码后解绑邮箱，再用原邮箱和用户名登录 | email 为 null；原邮箱不能登录该账号，用户名仍可登录 |
 | MAIL-07 | P0 | 已绑定邮箱与不存在邮箱分别请求找回；正确码重置密码 | 队列可用时找回均返回相同 202 说明；成功重置后旧密码和全部旧会话失效 |
-| MAIL-08 | P1 | SMTP 未配置、连接失败、证书不受信任；注册时传 email | 用户名注册/登录可用；注册返回 email_delivery=failed、邮箱仍未绑定；发送失败不假报已送达，TLS 证书校验生效 |
+| MAIL-08 | P1 | SMTP 未配置、连接失败、证书不受信任；注册时传 email | 注册登录成功；注册返回 email_delivery=failed、邮箱仍未绑定；TLS 证书校验生效 |
 
 ## 5. 聊天、历史与幂等
 
@@ -402,7 +400,7 @@ python3 scripts/test-continue-reply.py \
 
 ### 9.6 注册 Turnstile 回归
 
-分别构建 Reactor 和 Proactor 回归二进制，额外传入 CMake 选项 `-DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON`。测试脚本启动隔离的 MySQL、Redis、Siteverify 和 SMTP 探针。Siteverify 替身监听 `127.0.0.1`，脚本通过 `CHAT_TEST_SITEVERIFY_PORT` 指定端口。生产构建使用默认 CMake 选项。
+分别构建 Reactor 和 Proactor 回归二进制，额外传入 CMake 选项 `-DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON`。脚本启动隔离的 MySQL、Redis、Siteverify、SMTP 和模型替身，检查注册自动登录、首次生成、邮件投递与绑定，以及账号创建后的登录恢复。Siteverify 替身监听 `127.0.0.1`，脚本通过 `CHAT_TEST_SITEVERIFY_PORT` 指定端口。生产构建使用默认 CMake 选项。
 
 ```bash
 python3 scripts/test-register-turnstile.py \
@@ -411,14 +409,14 @@ python3 scripts/test-register-turnstile.py \
 
 ### 9.7 模型生成短期访问凭证回归
 
-沿用带本地 Siteverify 入口的双后端二进制。用例覆盖开关组合、会话绑定、固定有效期、并发扣次、队列已满、排队后额度拒绝和同一请求重试。
+沿用带本地 Siteverify 入口的双后端二进制。用例覆盖会话绑定、固定有效期、并发扣次、队列已满、排队后额度拒绝和同一请求重试。
 
 ```bash
 python3 scripts/test-chat-credential.py \
   --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server
 ```
 
-浏览器回归复用同一组二进制，启动独立的 MySQL、Redis、模拟模型和 Siteverify。脚本通过 Playwright 为 Chromium 提供测试组件，覆盖多窗口、刷新、验证失败后的原请求重试、响应丢失后的回放、以及凭证过期后的完成和停止。
+浏览器回归复用同一组二进制，启动独立的 MySQL、Redis、模拟模型和 Siteverify。脚本通过 Playwright 为 Chromium 提供测试组件，覆盖注册后直接发送首条消息、多窗口、刷新、验证失败后的原请求重试、响应丢失后的回放、以及凭证过期后的完成和停止。
 
 ```bash
 npm install --prefix /tmp/chat-browser-deps playwright-core@1.65.1
@@ -426,6 +424,48 @@ NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-chat-credenti
   --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
   --chromium /usr/bin/chromium
 ```
+
+### 9.8 普通账号切换回归
+
+HTTP 用例验证切换失败保留会话和短期访问凭证，成功撤销被替换的普通会话。并发登录和注册用例验证晚到的响应返回 `409 session_changed`，以及收到 401 后可以重新验证登录。Redis 故障注入覆盖会话写入成功但确认丢失、重试失败时的 API 结果。浏览器用例覆盖主 Cookie 实际到期后的续期、旧页草稿和待重试生成、延迟响应、会话切换后的恢复和重新登录。
+
+```bash
+NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-account-switch.py \
+  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
+  --chromium /usr/bin/chromium
+```
+
+### 9.9 普通登录 Turnstile 回归
+
+HTTP 用例覆盖登录动作令牌、失败后保留现有会话、退出后重新验证、限流先于 Siteverify、登录时签发初始短期访问凭证，以及慢速验证期间读取历史和会话。浏览器用例覆盖验证组件加载与重试、登录和注册失败后的公开设置刷新、手动重试读取新 Site Key、密码错误、首条消息、刷新与新标签页恢复登录和退出后重新登录。
+
+```bash
+NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-user-login-turnstile.py \
+  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
+  --browser /usr/bin/chromium
+```
+
+### 9.10 管理登录 Turnstile 回归
+
+HTTP 用例覆盖管理登录动作令牌、验证失败和服务不可用、登录限流、普通与管理会话独立及慢速验证期间的会话和历史读取。浏览器用例覆盖开启与关闭时的登录表单、失败后重试、刷新恢复与退出后重新验证。
+
+```bash
+NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-admin-turnstile.py \
+  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
+  --browser /usr/bin/chromium
+```
+
+### 9.11 Turnstile 总开关与配置迁移回归
+
+真实 HTTP 用例核对同一份公开配置、总开关两种状态下的四个入口、注册开放状态与凭证参数、旧字段的启动提示，以及升级时恢复普通会话和管理会话。升级用例保留旧版签发凭证的 Redis 数据，验证已有历史可回放、新生成需续签，管理会话在下一次登录时才需验证。
+
+```bash
+python3 scripts/test-chat-credential.py \
+  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
+  --case legacy_config_error --case public_config --case pre_upgrade_session
+```
+
+浏览器覆盖使用 9.7、9.9 和 9.10 的命令。在两种总开关状态下验证注册后直接登录、普通登录、管理登录、注册和普通登录后的首次生成，以及开启时聊天续签后恢复原请求。
 
 ## 10. 执行记录模板
 

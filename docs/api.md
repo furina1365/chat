@@ -13,16 +13,16 @@
 
 | 接口 | JSON 输入 | 成功结果 |
 | --- | --- | --- |
-| GET /api/auth/config | 无 | registration_enabled、turnstile（enabled、chat_enabled、site_key） |
-| POST /api/auth/register | username、password，email 可选，启用 Turnstile 时需传 turnstile_token | 201，user、email_delivery（sent / failed / not_requested），注册不自动登录 |
-| POST /api/auth/chat-credential | turnstile_token | 200，chat_credential、expires_in（秒）、max_generations |
-| POST /api/auth/login | identifier, password | user，并设置 Cookie |
-| GET /api/auth/me | 无 | user |
+| GET /api/auth/config | 无 | registration_enabled、turnstile（enabled、site_key） |
+| POST /api/auth/register | username、password，email 可选，启用 Turnstile 时需传 turnstile_token | 201，user、session_id、email_delivery（sent / failed / not_requested），并设置普通登录 Cookie |
+| POST /api/auth/chat-credential | turnstile_token | 200，expires_in（秒）、max_generations |
+| POST /api/auth/login | identifier、password，启用 Turnstile 时需传 turnstile_token | user、session_id，并设置普通登录 Cookie |
+| GET /api/auth/me | 无 | user、session_id |
 | POST /api/auth/username | username | user，保留已有登录状态 |
 | POST /api/auth/logout | {} | ok，仅退出当前设备 |
 | GET /api/auth/sessions | cursor 可选，初始为 "0" | items、next_cursor，当前账号的有效会话 |
-| POST /api/auth/sessions/revoke | session_id | ok，退出指定设备；当前设备被退出时清除 Cookie |
-| POST /api/auth/logout/all | {} | ok，退出该账号全部设备（含当前设备），清除当前 Cookie |
+| POST /api/auth/sessions/revoke | session_id | ok，退出指定设备 |
+| POST /api/auth/logout/all | {} | ok，退出该账号全部设备（含当前设备） |
 | POST /api/auth/password | old_password, new_password | ok，所有设备重新登录 |
 | POST /api/auth/password/verify | password | ok、expires_in（秒），授权当前会话管理邮箱 |
 | POST /api/auth/email/code | email | ok，向目标邮箱发送绑定验证码 |
@@ -33,9 +33,21 @@
 
 注册配置、注册、登录、找回和重置允许匿名，其余要求登录。user 包含 id、username、email（未绑定为 null）。用户名规范化为小写，3–32 位 ASCII 字母、数字、下划线，以字母开头。邮箱去除首尾空白并转为小写，仅支持常见 ASCII 邮箱。密码不去空白，默认 8–128 个 Unicode 字符；验证码为 6 位数字。
 
-关闭注册时返回 403 `registration_closed`。启用 Turnstile 后，缺少有效令牌、动作或域名不匹配及重复令牌返回 403 `turnstile_failed`。验证服务不可用时返回 503 `turnstile_unavailable`，带 `Retry-After: 1`。提交完成后重新获取 `register` 动作的令牌再重试。
+注册自动登录和普通登录成功时，撤销请求原先携带的普通会话及其短期访问凭证。登录失败保留原会话。其他设备和同一浏览器的管理会话保持有效。聊天页面从注册、登录或 `/api/auth/me` 读取 `session_id`，并用 `X-Chat-Session` 将后续受保护请求绑定到同一会话。此请求头可选，提交时若与有效 Cookie 所代表的会话不同，返回 `409 session_changed`。实际鉴权使用 HttpOnly Cookie。
 
-`POST /api/auth/chat-credential` 要求有效登录会话，并验证新取得的 `chat_credential` 动作令牌。返回的短期访问凭证绑定当前登录会话，有效期从签发起固定计算。生成校验关闭时返回 `403 chat_credential_disabled`，挑战失败返回 `403 turnstile_failed`，签发服务不可用返回 `503 turnstile_unavailable`。
+建立会话时设置普通主 Cookie，浏览器保留上限为 400 天。有效请求在 Redis 续期闲置时间，并用主 Cookie 名加 `_renewal` 设置闲置期限相同的续期 Cookie。客户端应保留两个 Cookie。服务端优先使用主 Cookie，主 Cookie 缺失时才使用续期 Cookie，因此升级前签发的主 Cookie 到期后仍可恢复已续期的会话。只有注册或登录成功写入普通主 Cookie。退出、撤销和改密会使相关 Redis 会话失效。
+
+同时提交多个登录或注册请求时，前一个成功切换会话后，仍带同一旧 Cookie 的请求在五分钟内收到 `409 session_changed`。客户端用 `/api/auth/me` 查询实际会话。收到 200 时恢复该会话，收到 401 时可以重新验证并手动发送新的注册或登录请求，附带可选字段 `recover_session: true`。此字段允许客户端携带已被切换的旧 Cookie 发起恢复。请求带有有效会话时按正常流程替换它。
+
+登录返回 `503 outcome_unknown` 时查询 `/api/auth/me` 确认浏览器状态。注册已创建账号但自动登录结果未确认时返回 `503 registration_session_outcome_unknown`，并附上 `user` 和 `email_delivery`。如果注册的自动登录与另一次切换冲突，返回 `409 session_changed`，也附上已创建的 `user` 和 `email_delivery`。两个场景都通过 `/api/auth/me` 确认新账号是否已登录。需要重新登录时使用已创建的账号。
+
+`turnstile.enabled` 同时控制注册、普通登录、管理登录和聊天生成的人机验证。关闭总开关时，注册、登录和聊天生成均可直接进行。注册是否开放由 `registration_enabled` 单独决定，关闭注册时返回 403 `registration_closed`。
+
+启用 Turnstile 后，注册和普通登录每次分别提交新取得的 `register` 和 `login` 动作令牌。缺少有效令牌、动作或域名不匹配及重复令牌返回 403 `turnstile_failed`。验证服务不可用时返回 503 `turnstile_unavailable`，带 `Retry-After: 1`。已有普通会话通过 `/api/auth/me` 恢复，无需新挑战。
+
+启用 Turnstile 时，注册或普通登录成功会随新会话签发初始短期访问凭证。账号已确认创建但自动登录失败时，返回 `503 registration_session_failed`、`user` 和 `email_delivery`，用户可用新账号登录。投递失败仍可自动登录，注册时填写的邮箱需登录后验证并绑定。
+
+`POST /api/auth/chat-credential` 要求有效登录会话，并验证新取得的 `chat_credential` 动作令牌。服务端将短期访问凭证绑定当前登录会话，有效期从签发起固定计算，同一会话的页面共用剩余次数。已有凭证仍可用时，续签返回该凭证的信息并保留剩余次数和有效期。总开关关闭时返回 `403 chat_credential_disabled`，挑战失败返回 `403 turnstile_failed`，签发服务不可用返回 `503 turnstile_unavailable`。
 
 邮箱管理分两步：先调用 `/api/auth/password/verify` 验证当前密码，再发送验证码、绑定或解绑邮箱。验证记录仅用于当前账号、当前登录会话的邮箱操作，默认有效 300 秒，由 `auth.password_verification_seconds` 配置（1–3600 秒）。后续邮箱接口不再传密码；缺少验证或验证过期时返回 403 `reauthentication_required`，客户端返回密码验证页，登录会话仍然有效。更改密码后旧验证记录失效。前端离开邮箱设置时清空密码及本地验证状态，再次进入从密码验证开始。
 
@@ -53,7 +65,7 @@
 
 | 接口 | 输入 | 成功结果 |
 | --- | --- | --- |
-| POST /api/admin/login | password | ok，并设置管理 Cookie |
+| POST /api/admin/login | password，启用 Turnstile 时需传 turnstile_token | ok，并设置管理 Cookie |
 | GET /api/admin/me | 无 | ok |
 | POST /api/admin/logout | {} | ok，撤销当前管理会话并清除 Cookie |
 | GET /api/admin/users | 可选 search、before_id | items、next_before_id，按 ID 降序，每页最多 50 条 |
@@ -61,6 +73,8 @@
 | POST /api/admin/users/logout | user_id | ok，撤销该用户全部设备的会话 |
 
 除管理登录外均需管理会话，所有 POST 沿用来源和 CSRF 校验。用户列表包含 id、username、email、disabled、created_at、updated_at，时间为 Unix 毫秒。search 按用户名、邮箱包含匹配或 ID 完全匹配；next_before_id 为 null 时结束。管理密码未配置返回 403，错误密码返回 401，登录尝试受限流控制。停用账号后普通登录返回 403，已有会话鉴权返回 401；启用后须重新登录。
+
+管理登录读取 `/api/auth/config` 的 `turnstile.enabled` 和 `turnstile.site_key`。启用时每次提交都需要新取得的 `admin_login` 动作令牌。挑战无效返回 403 `turnstile_failed`，验证服务不可用返回 503 `turnstile_unavailable` 并带 `Retry-After: 1`。已有管理会话可通过 `/api/admin/me` 恢复。管理登录只签发管理会话，普通登录会话及其短期访问凭证独立有效。
 
 ## 历史与聊天
 
@@ -78,7 +92,7 @@
 | POST /api/conversation/delete | conversation_id | ok，删除消息和请求幂等记录 |
 | GET /api/conversation/messages | conversation_id，可选 limit（1–500）、before | items、next_before；包含保留的旧分支 |
 | GET /api/conversation/context | conversation_id、last_message_id | items，沿 parent_id 读取上下文 |
-| POST /api/chat | conversation_id、request_id；stream 可选；content、regenerate_message_id、continue_message_id 三选一；开启生成校验时，新生成须传 chat_credential | 流式 SSE 或普通 JSON |
+| POST /api/chat | conversation_id、request_id；stream 可选；content、regenerate_message_id、continue_message_id 三选一 | 流式 SSE 或普通 JSON |
 | POST /api/chat/stop | conversation_id、正在生成的请求的 request_id | ok，标记主动停止并取消当前任务 |
 
 `GET /api/models` 为支持思考强度的 DeepSeek Chat Completions 模型返回 `reasoning_efforts: ["high", "max"]`。对应聊天请求可传 `reasoning_effort: "high"` 或 `"max"`，缺省为 `"high"`，两档均启用思考模式。给其他模型传该字段，或使用该模型未声明的档位，返回 `400 invalid_request`。
@@ -87,7 +101,7 @@
 
 新发送、重新生成和继续生成在入队前以及调用上游前检查两项额度。全站额度耗尽时返回 `429 site_token_quota_exceeded`，仅个人额度耗尽时返回 `429 personal_token_quota_exceeded`，用量服务暂不可用时返回 `503 token_usage_unavailable`。若已返回 `200` 并建立 SSE，额度错误通过终止 `error` 事件返回。429 响应附上可估算的 `recover_at`。队列中的继续生成遇到额度错误时保留原回复版本，可以重试同一请求标识。已调用上游的生成可继续，历史回放不产生新用量。
 
-开启生成校验时，须同时提交登录 Cookie 和 `chat_credential`。每次新生成成功入队计 1 次，同一已受理请求的幂等重试只计一次。凭证过期、用尽或与当前登录会话不符时返回 `403 chat_credential_required`，Redis 无法确认时返回 `503 chat_credential_unavailable`。原请求仍在准入或生成时，同一请求标识返回 `409 chat_request_in_progress`，客户端可保留原请求标识并稍后重试。历史回放、历史读取、停止生成和已开始的输出沿用原有行为。
+开启生成校验时，服务端按登录 Cookie 查找会话持有的短期访问凭证。每次新生成成功入队计 1 次，同一已受理请求的幂等重试只计一次。凭证缺失、过期或用尽时返回 `403 chat_credential_required`，Redis 无法确认时返回 `503 chat_credential_unavailable`。原请求仍在准入或生成时，同一请求标识返回 `409 chat_request_in_progress`，客户端可保留原请求标识并稍后重试。历史回放、历史读取、停止生成和已开始的输出沿用原有行为。
 
 如果 Redis 已扣次但服务端未能确认回执，服务端返回 503 并拒绝入队，凭证次数可能已减少。Redis 回执仍有效时，沿用原请求标识可避免重复扣次。
 

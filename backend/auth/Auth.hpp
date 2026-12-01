@@ -27,22 +27,23 @@ namespace auth
     Auth(const Auth &) = delete;
     Auth &operator=(const Auth &) = delete;
 
-    // 邮件失败不撤销已创建账号，通过 Registration.email_delivery 表达结果。
+    // 账号确认创建后，分别报告邮件投递和自动登录结果。
     Result<Registration> Register(const std::string &username, const std::string &password,
-                                  const std::optional<std::string> &email = std::nullopt,
-                                  const std::string &turnstile_token = {});
+                                  const std::optional<std::string> &email, const std::string &turnstile_token,
+                                  const std::string &user_agent, const SessionReplacement &replacement);
     // 从 Turnstile 队列调用。核销单次挑战后才能执行受保护的操作。
     bool ChatCredentialEnabled() const;
     Result<ChatCredential> IssueChatCredential(const AuthContext &context, const std::string &turnstile_token);
-    Status CheckChatCredential(const AuthContext &context, const std::string &token, const ChatAdmission &admission);
-    Status AdmitChat(const AuthContext &context, const std::string &token, const ChatAdmission &admission);
+    Status CheckChatCredential(const AuthContext &context, const ChatAdmission &admission);
+    Status AdmitChat(const AuthContext &context, const ChatAdmission &admission);
     Result<LoginResult> Login(const std::string &identifier, const std::string &password,
-                              const std::string &user_agent = {});
+                              const std::string &turnstile_token, const std::string &user_agent,
+                              const SessionReplacement &replacement);
 
     // 校验会话并原子续期；受保护操作的身份均来自此接口。
     Result<AuthContext> Authenticate(const std::string &token, const std::string &user_agent = {});
     Result<User> Get(const AuthContext &context);
-    Result<SessionTicket> LoginAdmin(const std::string &password);
+    Result<SessionTicket> LoginAdmin(const std::string &password, const std::string &turnstile_token = {});
     Result<AuthContext> AuthenticateAdmin(const std::string &token);
     Status LogoutAdmin(const AuthContext &context);
     Result<UserPage> ListUsers(const AuthContext &context, const std::string &search = {}, UserId before_id = 0);

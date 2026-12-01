@@ -1,4 +1,7 @@
 import { $, formInput } from './dom';
+import { loadTurnstile } from './turnstile';
+import type { TurnstileApi } from './turnstile';
+import type { AuthConfig } from './types';
 
 interface AdminUser {
   id: string;
@@ -10,7 +13,11 @@ interface AdminUser {
 }
 interface UserPage { items: AdminUser[]; next_before_id: string | null }
 type Action = 'rename' | 'disable' | 'enable' | 'logout';
+interface LoginChallenge { ready: boolean; token?: string; api?: TurnstileApi; widgetId?: string }
 const loginForm = $<HTMLFormElement>('#admin-login-form');
+const loginSubmit = $<HTMLButtonElement>('#admin-login-submit');
+const challengeSection = $('#admin-turnstile');
+const challengeRetry = $<HTMLButtonElement>('#admin-turnstile-retry');
 const searchForm = $<HTMLFormElement>('#admin-search');
 const actionForm = $<HTMLFormElement>('#admin-action-form');
 const dialog = $<HTMLDialogElement>('#admin-dialog');
@@ -21,6 +28,8 @@ let search = '';
 let loading = false;
 let selected: { user: AdminUser; action: Action } | null = null;
 let actionBusy = false;
+let loginBusy = false;
+let loginChallenge: LoginChallenge | undefined;
 let epoch = 0;
 
 class RequestError extends Error {
@@ -39,7 +48,7 @@ async function request<T>(path: string, body?: object): Promise<T> {
   });
   const data = await response.json();
   if (!response.ok) {
-    if (response.status === 401 && path !== '/api/admin/login') showLogin();
+    if (response.status === 401 && path.startsWith('/api/admin/') && path !== '/api/admin/login') showLogin();
     throw new RequestError(typeof data.error === 'string' ? data.error : '请求失败，请稍后重试。', response.status);
   }
   return data as T;
@@ -47,7 +56,66 @@ async function request<T>(path: string, body?: object): Promise<T> {
 function busy(form: HTMLFormElement, value: boolean) {
   form.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button').forEach(control => { control.disabled = value; });
 }
+function updateLoginSubmit() {
+  loginSubmit.disabled = loginBusy || !loginChallenge?.ready;
+}
+function challengeStatus(text = '', retry = false) {
+  $('#admin-turnstile-status').textContent = text;
+  challengeRetry.hidden = !retry;
+}
+function clearLoginChallenge() {
+  const challenge = loginChallenge;
+  loginChallenge = undefined;
+  if (challenge?.widgetId !== undefined) challenge.api?.remove(challenge.widgetId);
+  challengeSection.hidden = true;
+  challengeStatus();
+  updateLoginSubmit();
+}
+async function mountLoginChallenge() {
+  clearLoginChallenge();
+  const challenge: LoginChallenge = { ready: false };
+  loginChallenge = challenge;
+  const fail = (text: string) => {
+    if (loginChallenge !== challenge) return;
+    challenge.token = undefined;
+    challenge.ready = false;
+    challengeSection.hidden = false;
+    challengeStatus(text, true);
+    updateLoginSubmit();
+  };
+  try {
+    const { turnstile } = await request<AuthConfig>('/api/auth/config');
+    if (loginChallenge !== challenge) return;
+    if (!turnstile.enabled) {
+      challenge.ready = true;
+      updateLoginSubmit();
+      return;
+    }
+    challengeSection.hidden = false;
+    challengeStatus('正在加载人机验证…');
+    challenge.api = await loadTurnstile();
+    if (loginChallenge !== challenge) return;
+    challengeStatus('请完成人机验证。');
+    challenge.widgetId = challenge.api.render($('#admin-turnstile-widget'), {
+      sitekey: turnstile.site_key, action: 'admin_login', size: 'flexible', retry: 'never',
+      'refresh-expired': 'manual', 'refresh-timeout': 'manual', 'response-field': false,
+      callback: (token) => {
+        if (loginChallenge !== challenge) return;
+        challenge.token = token;
+        challenge.ready = true;
+        challengeStatus();
+        updateLoginSubmit();
+      },
+      'expired-callback': () => fail('人机验证已过期，请重试。'),
+      'timeout-callback': () => fail('人机验证超时，请重试。'),
+      'error-callback': () => { fail('人机验证失败，请重试。'); return true; },
+    });
+  } catch (error) {
+    fail(challengeSection.hidden ? '无法读取登录设置，请重试。' : message(error));
+  }
+}
 function showLogin() {
+  if (!$('#admin-login').hidden) return;
   ++epoch;
   users = []; nextId = null; selected = null;
   $('#admin-users').replaceChildren();
@@ -56,11 +124,13 @@ function showLogin() {
   $('#admin-login').hidden = false;
   dialog.close();
   formInput(loginForm, 'password').focus();
+  void mountLoginChallenge();
 }
 async function showPanel() {
   ++epoch;
   $('#admin-initial').hidden = true;
   $('#admin-login').hidden = true;
+  clearLoginChallenge();
   $('#admin-panel').hidden = false;
   loginForm.reset();
   search = ''; searchInput.value = '';
@@ -132,13 +202,29 @@ function openAction(user: AdminUser, action: Action) {
   if (action === 'rename') input.select(); else $('#dialog-cancel').focus();
 }
 loginForm.addEventListener('submit', async event => {
-  event.preventDefault(); busy(loginForm, true); $('#login-status').textContent = '正在登录…';
+  event.preventDefault();
+  if (loginBusy || !loginChallenge?.ready) return;
+  const token = loginChallenge.token;
+  const password = formInput(loginForm, 'password');
+  loginBusy = true;
+  password.disabled = true;
+  challengeRetry.disabled = true;
+  updateLoginSubmit();
+  $('#login-status').textContent = '正在登录…';
   try {
-    await request('/api/admin/login', { password: formInput(loginForm, 'password').value });
+    await request('/api/admin/login', { password: password.value, ...(token ? { turnstile_token: token } : {}) });
     $('#login-status').textContent = ''; await showPanel();
-  } catch (error) { $('#login-status').textContent = message(error); }
-  finally { busy(loginForm, false); }
+  } catch (error) {
+    $('#login-status').textContent = message(error);
+    void mountLoginChallenge();
+  } finally {
+    loginBusy = false;
+    password.disabled = false;
+    challengeRetry.disabled = false;
+    updateLoginSubmit();
+  }
 });
+challengeRetry.addEventListener('click', () => void mountLoginChallenge());
 searchForm.addEventListener('submit', event => { event.preventDefault(); search = searchInput.value.trim(); void loadUsers(); });
 $('#admin-refresh').addEventListener('click', () => { void loadUsers(); });
 $('#admin-more').addEventListener('click', () => { void loadUsers(true); });

@@ -44,7 +44,6 @@
       "expected_hostnames": [],
       "timeout_ms": 10000,
       "chat": {
-        "enabled": false,
         "credential_ttl_seconds": 1800,
         "credential_max_generations": 10
       }

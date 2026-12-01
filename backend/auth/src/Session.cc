@@ -1,4 +1,5 @@
 #include "AuthImpl.hpp"
+#include "ChatGrant.hpp"
 #include "Support.hpp"
 
 namespace auth
@@ -18,29 +19,75 @@ namespace auth
       return value;
     }
   }
-  Result<SessionTicket> Auth::Impl::CreateSession(UserId user_id, const std::string &user_agent)
+  Result<SessionTicket> Auth::Impl::CreateSession(UserId user_id, const std::string &user_agent,
+                                                 const SessionReplacement &replacement)
   {
     return detail::Guard<SessionTicket>([&]
                                         {
     if (!user_id) throw Error{ErrorCode::InvalidRequest, "无效用户。"};
     auto token = detail::Random();
     auto id = detail::Hash(token);
-    static const std::string script = R"(
+    const auto replaced_id = ValidId(replacement.token) ? detail::Hash(replacement.token) : std::string{};
+    const auto &prefix = config.session_namespace;
+    static const std::string script = std::string(detail::write_chat_grant) + R"(
+      local previous_expiry=redis.call('HGET',KEYS[1],'expires')
+      if previous_expiry then return tonumber(previous_expiry) end
+      local replaced_uid=KEYS[4] and redis.call('HGET',KEYS[4],'uid')
+      local replaced_by=KEYS[5] and redis.call('GET',KEYS[5])
+      if replaced_by==ARGV[4] then return -1 end
+      if replaced_by and not replaced_uid and ARGV[12]~='1' then return -1 end
       local security_stamp=redis.call('GET',KEYS[2])
       if not security_stamp then security_stamp=ARGV[2]; redis.call('SET',KEYS[2],security_stamp) end
       local time=redis.call('TIME'); local now=tonumber(time[1])*1000+math.floor(tonumber(time[2])/1000)
       local expires=now+tonumber(ARGV[3])
-      redis.call('HSET',KEYS[1],'uid',ARGV[1],'security_stamp',security_stamp,'created',now,'active',now,'expires',expires,'user_agent',ARGV[5])
-      redis.call('PEXPIRE',KEYS[1],ARGV[3])
       redis.call('ZREMRANGEBYSCORE',KEYS[3],'-inf',now)
+      local session={'uid',ARGV[1],'security_stamp',security_stamp,'created',now,'active',now,'expires',expires,'user_agent',ARGV[5]}
+      if ARGV[8]~='' then
+        write_chat_grant(KEYS[1],ARGV[8],now+tonumber(ARGV[9])*1000,ARGV[10],unpack(session))
+      else
+        redis.call('HSET',KEYS[1],unpack(session))
+      end
+      redis.call('PEXPIRE',KEYS[1],ARGV[3])
       redis.call('ZADD',KEYS[3],expires,ARGV[4])
       redis.call('PEXPIRE',KEYS[3],ARGV[3])
+      if replaced_uid then
+        redis.call('SET',KEYS[5],ARGV[4],'EX',ARGV[11])
+        redis.call('ZREM',ARGV[6]..replaced_uid,ARGV[7])
+        redis.call('DEL',KEYS[4])
+      elseif replaced_by then
+        redis.call('SET',KEYS[5],ARGV[4],'KEEPTTL')
+      end
       return expires
     )";
-    auto reply = db::Command(redis, {"EVAL", script, "3", config.session_namespace + ":" + id,
-        config.session_namespace + ":user:" + std::to_string(user_id),
-        config.session_namespace + ":devices:" + std::to_string(user_id), std::to_string(user_id), detail::Random(16),
-        std::to_string(config.session_idle_timeout.count() * 1000), id, UserAgent(user_agent)});
+    const auto user = std::to_string(user_id);
+    const auto devices = prefix + ":devices:";
+    std::vector<std::string> args{"EVAL", script, replaced_id.empty() ? "3" : "5", prefix + ":" + id,
+        prefix + ":user:" + user, devices + user};
+    if (!replaced_id.empty())
+    {
+      args.push_back(prefix + ":" + replaced_id);
+      args.push_back(prefix + ":replaced:" + replaced_id);
+    }
+    // 保留切换标记，防止已经开始验证的同一旧会话请求再次写入主 Cookie。
+    constexpr auto replaced_ttl = std::chrono::minutes(5);
+    const auto &chat = config.turnstile.chat;
+    args.insert(args.end(), {user, detail::Random(16), std::to_string(config.session_idle_timeout.count() * 1000),
+        id, UserAgent(user_agent), devices, replaced_id, config.turnstile.enabled ? detail::Random() : std::string{},
+        std::to_string(chat.credential_ttl.count()), std::to_string(chat.credential_max_generations),
+        std::to_string(std::chrono::duration_cast<std::chrono::seconds>(replaced_ttl).count()), replacement.recover ? "1" : "0"});
+    db::RedisReply reply;
+    try { reply = db::Command(redis, args); }
+    catch (const db::Error &error)
+    {
+      if (error.code != db::ErrorCode::OutcomeUnknown) throw;
+      try { reply = db::Command(redis, args); }
+      catch (const db::Error &) { throw error; }
+      if (reply.type != db::RedisReply::Type::Integer || reply.integer <= 0) throw error;
+    }
+    if (reply.type != db::RedisReply::Type::Integer)
+      throw Error{ErrorCode::Unavailable, "服务暂不可用，请稍后重试。"};
+    if (reply.integer == -1) throw Error{ErrorCode::SessionChanged, "浏览器的登录会话已变化。"};
+    if (reply.integer <= 0) throw Error{ErrorCode::Unavailable, "服务暂不可用，请稍后重试。"};
     return SessionTicket{{user_id, id}, token, TimePoint(std::chrono::milliseconds(reply.integer))}; });
   }
   Result<AuthContext> Auth::Authenticate(const std::string &token, const std::string &user_agent)

@@ -37,19 +37,22 @@ detail::Json AdminUser(const auth::User &user)
   return result;
 }
 }
-void RegisterAdminRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit, AuthHttpConfig config)
+void RegisterAdminRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit, SubmitTask submit_turnstile,
+                         AuthHttpConfig config, bool turnstile_enabled)
 {
   config.cookie_name += "_admin";
   config.session_idle_timeout = std::chrono::seconds(3600);
   auto route = [&](const char *method, const char *path, Access access, AuthenticatedHandler handler) {
     router.Add(method, path, ApiHandler(auth, submit, config, access, std::move(handler)));
   };
-  route("POST", "/api/admin/login", Access::Public, [&auth, config](const auto &, const auto &request, const auto &response) {
-    auto body = detail::Body(request, {"password"});
-    auto ticket = detail::Take(auth.LoginAdmin(detail::String(body, "password")));
+  const auto &submit_login = turnstile_enabled ? submit_turnstile : submit;
+  router.Add("POST", "/api/admin/login", ApiHandler(auth, submit_login, config, Access::Public,
+      [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
+    auto body = detail::Body(request, {"password", "turnstile_token"});
+    auto ticket = detail::Take(auth.LoginAdmin(detail::String(body, "password"), detail::TurnstileToken(body)));
     detail::Cookie(response, config, ticket.token, config.session_idle_timeout.count());
     response->Reply("200 OK", "{\"ok\":true}");
-  });
+  }));
   route("GET", "/api/admin/me", Access::Administrator, [](const auto &, const auto &, const auto &response) {
     response->Reply("200 OK", "{\"ok\":true}");
   });

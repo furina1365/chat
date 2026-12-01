@@ -7,11 +7,16 @@ from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
+from itertools import takewhile
 import json
 import os
 from pathlib import Path
+import re
+import runpy
 import socketserver
+import ssl
 import subprocess
+import tempfile
 import threading
 from urllib.parse import parse_qs
 import uuid
@@ -21,6 +26,8 @@ spec = importlib.util.spec_from_file_location(
 )
 sse = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sse)
+quota = runpy.run_path(str(Path(__file__).with_name("test-personal-token-quota.py")))
+redis_command = runpy.run_path(str(Path(__file__).with_name("test-site-token-quota.py")))["redis_command"]
 
 PASSWORD = "isolated registration regression password"
 SITE_KEY = "fixture-site-key"
@@ -64,7 +71,7 @@ class Siteverify(BaseHTTPRequestHandler):
         elif token == "invalid-json":
             reply = b"{not valid JSON"
         else:
-            reply = VALID
+            reply = {**VALID, "action": "login"} if token.startswith("login-") else VALID
         self.send_response(status)
         self.end_headers()
         try:
@@ -77,6 +84,20 @@ class SmtpProbe(socketserver.BaseRequestHandler):
     def handle(self):
         self.server.attempted.set()
 
+
+class SmtpInbox(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.wfile.write(b"220 registration SMTP fixture\r\n")
+        while line := self.rfile.readline():
+            command = line.partition(b" ")[0].strip().upper()
+            if command == b"DATA":
+                self.wfile.write(b"354 Send message\r\n")
+                lines = iter(self.rfile.readline, b"")
+                self.server.message = b"".join(takewhile(lambda line: line != b".\r\n", lines)).decode()
+            elif command == b"QUIT":
+                self.wfile.write(b"221 Bye\r\n")
+                return
+            self.wfile.write(b"250 OK\r\n")
 
 @contextmanager
 def fixture(server):
@@ -117,15 +138,41 @@ def registration():
     return {"username": "turnstile_" + uuid.uuid4().hex[:14], "password": PASSWORD}
 
 
-def default_config_allows_legacy_registration(binary, ports, env):
+def registration_without_challenge_signs_in(binary, ports, env):
     config = server_config(ports)
     config["auth"].pop("turnstile", None)
     with sse.server_process(binary, config, env=env) as (port, process, _):
         client = chat_ready(port, process)
         public, _ = client.api("/api/auth/config", 200)
         assert public == {"registration_enabled": True,
-                          "turnstile": {"enabled": False, "chat_enabled": False, "site_key": ""}}, public
-        client.api("/api/auth/register", 201, registration())
+                          "turnstile": {"enabled": False, "site_key": ""}}, public
+        assert_signed_in(client, registration(), "not_requested")
+
+
+def registration_email_can_be_bound(binary, ports, env):
+    with tempfile.TemporaryDirectory(prefix="chat-registration-smtp-") as directory:
+        certificate = Path(directory) / "certificate.pem"
+        key = Path(directory) / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                        "-noenc", "-days", "1", "-subj", f"/CN={sse.HOST}", "-addext", f"subjectAltName=IP:{sse.HOST}",
+                        "-out", certificate, "-keyout", key], check=True, capture_output=True)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(certificate, key)
+        server = socketserver.ThreadingTCPServer((sse.HOST, 0), SmtpInbox)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        with fixture(server) as inbox:
+            config = server_config(ports)
+            config["email"]["smtp"].update(host=sse.HOST, port=inbox.server_address[1], ca_file=str(certificate),
+                                           from_address="sender@example.test")
+            with sse.server_process(binary, config, env=env) as (port, process, _):
+                client = chat_ready(port, process)
+                email = f"verify-{uuid.uuid4().hex[:12]}@example.test"
+                assert_signed_in(client, {**registration(), "email": email}, "sent")
+                assert f"To: <{email}>" in inbox.message, inbox.message
+                code = re.search(r"您的验证码：(\d{6})", inbox.message).group(1)
+                client.api("/api/auth/password/verify", 200, {"password": PASSWORD})
+                bound, _ = client.api("/api/auth/email/bind", 200, {"email": email, "code": code})
+                assert bound["user"]["email"] == email, bound
 
 
 def enabled_config(ports):
@@ -172,23 +219,25 @@ def closed_and_rate_limited(binary, ports, env, siteverify):
         client = chat_ready(port, process)
         assert_rejected(client, registration(), 403, "turnstile_failed")
         assert_rejected(client, {**registration(), "turnstile_token": "rate-limited"}, 429, "rate_limited")
-    assert not siteverify.tokens, siteverify.tokens
+    assert all(token.startswith("login-") for token in siteverify.tokens), siteverify.tokens
 
 
-def enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp):
+def enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp, model):
     config = enabled_config(ports)
+    config["auth"]["turnstile"]["chat"] = {"credential_max_generations": 1}
     config["email"]["smtp"].update(host=sse.HOST, port=smtp.server_address[1], from_address="sender@example.test")
+    config["models"] = [{**sse.model_config("deepseek-flash", model.server_port, 10), "provider": "deepseek"}]
     with sse.server_process(binary, config, env=env) as (port, process, log):
         client = chat_ready(port, process)
         public, _ = client.api("/api/auth/config", 200)
         assert public == {"registration_enabled": True,
-                          "turnstile": {"enabled": True, "chat_enabled": False, "site_key": SITE_KEY}}, public
+                          "turnstile": {"enabled": True, "site_key": SITE_KEY}}, public
         for fields in ({}, {"turnstile_token": 123}, {"turnstile_token": "x" * 2049}):
             rejected = {**registration(), "email": "rejected@example.test", **fields}
             assert_rejected(client, rejected, 403, "turnstile_failed")
         invalid = {**registration(), "username": "invalid username", "turnstile_token": "invalid-fields"}
         client.api("/api/auth/register", 400, invalid)
-        assert not siteverify.tokens, siteverify.tokens
+        assert all(token.startswith("login-") for token in siteverify.tokens), siteverify.tokens
 
         for token, status, code in (
             ("invalid-token", 403, "turnstile_failed"), ("wrong-action", 403, "turnstile_failed"),
@@ -201,42 +250,91 @@ def enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp
         assert not smtp.attempted.is_set(), "a rejected registration tried to send mail"
 
         accepted = {**registration(), "turnstile_token": "valid&form+encoding"}
-        data, _ = client.api("/api/auth/register", 201, accepted)
-        assert data["user"]["username"] == accepted["username"] and data["email_delivery"] == "not_requested", data
+        assert_signed_in(client, accepted, "not_requested")
         assert siteverify.tokens[-1] == accepted["turnstile_token"], siteverify.tokens
+        old_session = sse.Chat(port, process)
+        old_session.cookie = client.cookie
+        other_device = sse.Chat(port, process)
+        _, cookie = other_device.api("/api/auth/login", 200,
+                                     login_body(accepted["username"]))
+        other_device.cookie = cookie.split(";", 1)[0]
+
+        question = quota["question"](client, "first-generation-from-registration")
+        client.api("/api/chat", 200, question)
+        assert model.calls["first-generation-from-registration"] == 1, model.calls
+        exhausted, _ = client.api("/api/chat", 403, quota["question"](client, "exhausted-registration-grant"))
+        assert exhausted["code"] == "chat_credential_required", exhausted
 
         duplicate = [{**registration(), "turnstile_token": "duplicate"} for _ in range(2)]
         with ThreadPoolExecutor(max_workers=2) as callers:
             outcomes = list(callers.map(lambda body: registration_outcome(port, process, body), duplicate))
         assert sorted(outcomes) == [201, 403], outcomes
         rejected = duplicate[outcomes.index(403)]
-        client.api("/api/auth/login", 401, {"identifier": rejected["username"], "password": PASSWORD})
+        client.api("/api/auth/login", 401, login_body(rejected["username"]))
 
         slow = [{**registration(), "turnstile_token": token} for token in ("slow-first", "slow-second")]
         with ThreadPoolExecutor(max_workers=2) as callers:
-            results = [callers.submit(assert_rejected, sse.Chat(port, process), body, 503, "turnstile_unavailable") for body in slow]
+            results = [callers.submit(assert_registration_error, sse.Chat(port, process), body, 503, "turnstile_unavailable") for body in slow]
             try:
                 siteverify.slow.wait(4)
-                _, cookie = client.api("/api/auth/login", 200, {"identifier": accepted["username"], "password": PASSWORD})
-                client.cookie = cookie.split(";", 1)[0]
                 client.api("/api/conversations", 200)
                 assert not any(result.done() for result in results), "verification blocked login or history"
                 for result in results:
                     result.result(timeout=6)
             finally:
                 siteverify.release.set()
+        for body in slow:
+            client.api("/api/auth/login", 401, login_body(body["username"]))
         log.seek(0)
         output = log.read()
         assert SECRET not in output and accepted["turnstile_token"] not in output, "verification secret or token in logs"
+
+        partial = {**registration(), "turnstile_token": "valid-session-unavailable"}
+        assert redis_command(ports[1], "ACL", "SETUSER", "default", "-hset") == b"+OK"
+        try:
+            result, cookie = client.api("/api/auth/register", 503, partial)
+        finally:
+            assert redis_command(ports[1], "ACL", "SETUSER", "default", "+hset") == b"+OK"
+        assert result["code"] == "registration_session_failed" and "session_id" not in result, result
+        assert result["user"]["username"] == partial["username"] and result["email_delivery"] == "not_requested", result
+        assert cookie is None, cookie
+        client.api("/api/auth/me", 200)
+        recovered = sse.Chat(port, process)
+        _, cookie = recovered.api("/api/auth/login", 200, login_body(partial["username"]))
+        recovered.cookie = cookie.split(";", 1)[0]
+        account, _ = recovered.api("/api/auth/me", 200)
+        assert account["user"] == result["user"], account
+
         with_email = {**registration(), "turnstile_token": "valid-with-email", "email": "verify@example.test"}
-        data, _ = client.api("/api/auth/register", 201, with_email)
-        assert data["email_delivery"] == "failed" and smtp.attempted.wait(2), data
+        assert_signed_in(client, with_email, "failed")
+        assert smtp.attempted.wait(2), "registration did not attempt the requested delivery"
+        old_session.api("/api/auth/me", 401)
+        other, _ = other_device.api("/api/auth/me", 200)
+        assert other["user"]["username"] == accepted["username"], other
+
+
+def assert_signed_in(client, body, email_delivery):
+    data, cookie = client.api("/api/auth/register", 201, body)
+    assert data["user"]["username"] == body["username"] and data["user"]["email"] is None, data
+    assert data["email_delivery"] == email_delivery, data
+    assert cookie and all(flag in cookie for flag in ("HttpOnly", "SameSite=Lax", "Path=/")), cookie
+    client.cookie = cookie.split(";", 1)[0]
+    session, _ = client.api("/api/auth/me", 200)
+    assert session == {"user": data["user"], "session_id": data["session_id"]}, session
+
+
+def login_body(username):
+    return {"identifier": username, "password": PASSWORD, "turnstile_token": "login-" + uuid.uuid4().hex}
+
+
+def assert_registration_error(client, body, status, code):
+    data, _ = client.api("/api/auth/register", status, body)
+    assert data["code"] == code, data
 
 
 def assert_rejected(client, body, status, code):
-    data, _ = client.api("/api/auth/register", status, body)
-    assert data["code"] == code, data
-    client.api("/api/auth/login", 401, {"identifier": body["username"], "password": PASSWORD})
+    assert_registration_error(client, body, status, code)
+    client.api("/api/auth/login", 401, login_body(body["username"]))
 
 
 def registration_outcome(port, process, body):
@@ -272,7 +370,8 @@ def main():
     with ExitStack() as stack:
         ports = sse.start_databases(stack)
         for name, binary in binaries:
-            with fixture(ThreadingHTTPServer((sse.HOST, 0), Siteverify)) as siteverify, \
+            with quota["model_server"]() as model, \
+                    fixture(ThreadingHTTPServer((sse.HOST, 0), Siteverify)) as siteverify, \
                     fixture(socketserver.ThreadingTCPServer((sse.HOST, 0), SmtpProbe)) as smtp:
                 siteverify.tokens = []
                 siteverify.duplicate = threading.Barrier(2)
@@ -280,12 +379,13 @@ def main():
                 siteverify.release = threading.Event()
                 smtp.attempted = threading.Event()
                 env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(siteverify.server_address[1])}
-                default_config_allows_legacy_registration(binary, ports, env)
+                registration_without_challenge_signs_in(binary, ports, env)
                 assert not siteverify.tokens, siteverify.tokens
                 if not args.default_only:
                     configuration_validation(binary, ports, env)
                     closed_and_rate_limited(binary, ports, env, siteverify)
-                    enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp)
+                    enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp, model)
+                    registration_email_can_be_bound(binary, ports, env)
             print(f"{name}: registration Turnstile passed", flush=True)
 
 

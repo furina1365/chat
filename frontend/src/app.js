@@ -93,6 +93,7 @@
   var activeId = null;
   var historyError = "";
   var currentUser = null;
+  var currentSessionId;
   var authEpoch = 0;
   var tokenUsageRequest = 0;
   var authMode = "login";
@@ -210,12 +211,22 @@
     }
     return errorMessage(error);
   }
+  function apiHeaders(write, bindSession = true) {
+    const headers = write ? { "Content-Type": "application/json", "X-Chat-Request": "1" } : {};
+    if (bindSession && currentSessionId) headers["X-Chat-Session"] = currentSessionId;
+    return headers;
+  }
+  function handleSessionFailure(code) {
+    if (!currentUser) return;
+    if (code === "session_changed") signedOut("\u767B\u5F55\u4F1A\u8BDD\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u9875\u9762\u4EE5\u4F7F\u7528\u5F53\u524D\u8D26\u53F7\u3002");
+    if (code === "unauthenticated") signedOut("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
+  }
   async function api(path, body, signal) {
     const epoch = authEpoch;
     const response = await fetch(`${apiBase}${path}`, {
       method: body === void 0 ? "GET" : "POST",
       credentials: "include",
-      headers: body === void 0 ? {} : { "Content-Type": "application/json", "X-Chat-Request": "1" },
+      headers: apiHeaders(body !== void 0, path !== "/api/auth/config"),
       body: body === void 0 ? void 0 : JSON.stringify(body),
       signal
     });
@@ -223,7 +234,7 @@
     if (path !== "/api/auth/config" && epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
     if (!response.ok) {
       const failure = errorPayload(data);
-      if (failure.code === "unauthenticated" && currentUser) signedOut("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
+      handleSessionFailure(failure.code);
       throw new ApiError(failure.error || "\u8BF7\u6C42\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", failure.code || "request_failed", response.status);
     }
     return data;
@@ -234,21 +245,17 @@
   }
   var authConfig;
   var authConfigRequest;
-  var registrationChallenge;
+  var recoverSession = false;
+  var authChallenge;
   var chatTurnstile = $("#chat-turnstile");
-  var chatCredential;
-  var chatCredentialRequest;
+  var chatVerification;
   function cancelChatVerification() {
-    chatCredentialRequest?.controller.abort(new Error("\u5DF2\u53D6\u6D88\u4EBA\u673A\u9A8C\u8BC1\u3002"));
+    chatVerification?.controller.abort(new Error("\u5DF2\u53D6\u6D88\u4EBA\u673A\u9A8C\u8BC1\u3002"));
   }
-  function clearChatCredential() {
+  function clearChatVerification() {
     cancelChatVerification();
-    chatCredentialRequest = void 0;
-    chatCredential = void 0;
+    chatVerification = void 0;
     if (chatTurnstile.open) chatTurnstile.close();
-  }
-  function cachedChatCredential() {
-    return chatCredential && chatCredential.expiresAt > Date.now() ? chatCredential.token : void 0;
   }
   $("#chat-turnstile-cancel").addEventListener("click", cancelChatVerification);
   chatTurnstile.addEventListener("cancel", (event) => {
@@ -266,6 +273,7 @@
       authConfig = config;
       if (!config.registration_enabled && authMode === "register") setAuthMode("login");
       else updateRegistrationAvailability();
+      updateAuthSubmit();
       return config;
     }).finally(() => {
       authConfigRequest = void 0;
@@ -312,112 +320,116 @@
       if (widgetId !== void 0) turnstile?.remove(widgetId);
     }
   }
-  async function chatCredentialForRequest(epoch, signal, renew = false) {
-    const config = await loadAuthConfig(renew);
+  async function verifyChatForRequest(epoch, signal) {
+    const config = await loadAuthConfig(true);
     if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed");
     signal.throwIfAborted();
-    if (!config.turnstile.chat_enabled) return;
-    const cached = cachedChatCredential();
-    if (cached) return cached;
-    if (chatCredentialRequest) return chatCredentialRequest.promise;
+    if (!config.turnstile.enabled) return;
+    if (chatVerification) return chatVerification.promise;
     const controller = new AbortController();
     const challengeStatus = $("#chat-turnstile-status");
-    const hint = renew || chatCredential ? "\u8BF7\u91CD\u65B0\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002" : "";
+    const hint = "\u8BF7\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002";
     challengeStatus.textContent = "\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026";
     chatTurnstile.showModal();
     const promise = (async () => {
       const token = await chatTurnstileToken(config.turnstile.site_key, hint, controller.signal);
       controller.signal.throwIfAborted();
       challengeStatus.textContent = "\u6B63\u5728\u6821\u9A8C\u2026";
-      const credential = await api("/api/auth/chat-credential", { turnstile_token: token }, controller.signal);
+      await api("/api/auth/chat-credential", { turnstile_token: token }, controller.signal);
       controller.signal.throwIfAborted();
-      chatCredential = { token: credential.chat_credential, expiresAt: Date.now() + credential.expires_in * 1e3 };
-      return chatCredential.token;
     })().finally(() => {
-      if (chatCredentialRequest?.controller !== controller) return;
-      chatCredentialRequest = void 0;
+      if (chatVerification?.controller !== controller) return;
+      chatVerification = void 0;
       chatTurnstile.close();
     });
-    chatCredentialRequest = { controller, promise };
+    chatVerification = { controller, promise };
     return promise;
   }
-  function registrationChallengeStatus(message, retry = false) {
+  function updateAuthSubmit() {
+    const challengeApplies = authMode === "login" || authMode === "register";
+    $("#auth-submit").disabled = Boolean($("#auth-form").dataset.busy) || challengeApplies && (!authChallenge?.configured || !authConfig || authConfig.turnstile.enabled && !authChallenge.token);
+  }
+  function authChallengeStatus(message, retry = false) {
+    updateAuthSubmit();
     $("#auth-turnstile-status").textContent = message;
     $("#auth-turnstile-retry").hidden = !retry;
   }
-  function clearRegistrationChallenge() {
-    const challenge = registrationChallenge;
-    registrationChallenge = void 0;
+  function clearAuthChallenge() {
+    const challenge = authChallenge;
+    authChallenge = void 0;
     if (challenge?.widgetId !== void 0) challenge.api?.remove(challenge.widgetId);
     $("#auth-turnstile").hidden = true;
-    registrationChallengeStatus("");
+    authChallengeStatus("");
   }
-  function resetRegistrationChallenge(message) {
-    const challenge = registrationChallenge;
+  function resetAuthChallenge(message) {
+    const challenge = authChallenge;
     if (!challenge?.api || challenge.widgetId === void 0) return;
     challenge.token = "";
-    registrationChallengeStatus(message);
+    authChallengeStatus(message);
     try {
       challenge.api.reset(challenge.widgetId);
     } catch {
-      registrationChallengeStatus("\u65E0\u6CD5\u91CD\u8BD5\u4EBA\u673A\u9A8C\u8BC1\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D\u9A8C\u8BC1\u3002", true);
+      authChallengeStatus("\u65E0\u6CD5\u91CD\u8BD5\u4EBA\u673A\u9A8C\u8BC1\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D\u9A8C\u8BC1\u3002", true);
     }
   }
-  async function mountRegistrationChallenge() {
-    clearRegistrationChallenge();
-    if (authMode !== "register") return;
-    const challenge = { token: "" };
-    registrationChallenge = challenge;
+  async function mountAuthChallenge(action) {
+    clearAuthChallenge();
+    const challenge = { configured: false, token: "" };
+    authChallenge = challenge;
     try {
-      const config = await loadAuthConfig();
-      if (registrationChallenge !== challenge || !config.turnstile.enabled) return;
+      const config = await loadAuthConfig(true);
+      if (authChallenge !== challenge) return;
+      challenge.configured = true;
+      if (!config.turnstile.enabled) {
+        updateAuthSubmit();
+        return;
+      }
       $("#auth-turnstile").hidden = false;
-      registrationChallengeStatus("\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026");
+      authChallengeStatus("\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026");
       const turnstile = await loadTurnstile();
-      if (registrationChallenge !== challenge) return;
+      if (authChallenge !== challenge) return;
       challenge.api = turnstile;
       challenge.widgetId = turnstile.render($("#auth-turnstile-widget"), {
         sitekey: config.turnstile.site_key,
-        action: "register",
+        action,
         size: "flexible",
         retry: "never",
         "refresh-expired": "manual",
         "refresh-timeout": "manual",
         "response-field": false,
         callback: (token) => {
-          if (registrationChallenge !== challenge) return;
+          if (authChallenge !== challenge) return;
           challenge.token = token;
-          registrationChallengeStatus("");
+          authChallengeStatus("");
           const status2 = $("#auth-status");
           if (status2.textContent === "\u8BF7\u5148\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002") feedback(status2, "");
         },
         "expired-callback": () => {
-          if (registrationChallenge !== challenge) return;
+          if (authChallenge !== challenge) return;
           challenge.token = "";
-          if (!$("#auth-form").dataset.busy) resetRegistrationChallenge("\u9A8C\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u6B63\u5728\u91CD\u65B0\u9A8C\u8BC1\u2026");
+          if (!$("#auth-form").dataset.busy) resetAuthChallenge("\u9A8C\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u6B63\u5728\u91CD\u65B0\u9A8C\u8BC1\u2026");
         },
         "timeout-callback": () => {
-          if (registrationChallenge !== challenge) return;
+          if (authChallenge !== challenge) return;
           challenge.token = "";
-          registrationChallengeStatus("\u4EBA\u673A\u9A8C\u8BC1\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
+          authChallengeStatus("\u4EBA\u673A\u9A8C\u8BC1\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
         },
         "error-callback": () => {
-          if (registrationChallenge === challenge) {
+          if (authChallenge === challenge) {
             challenge.token = "";
-            registrationChallengeStatus("\u4EBA\u673A\u9A8C\u8BC1\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
+            authChallengeStatus("\u4EBA\u673A\u9A8C\u8BC1\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
           }
           return true;
         }
       });
-      if (!challenge.token && $("#auth-turnstile-retry").hidden) registrationChallengeStatus("");
+      if (!challenge.token && $("#auth-turnstile-retry").hidden) authChallengeStatus("");
     } catch (error) {
-      if (registrationChallenge !== challenge) return;
+      if (authChallenge !== challenge) return;
       $("#auth-turnstile").hidden = false;
-      registrationChallengeStatus(authConfig ? errorMessage(error) : "\u65E0\u6CD5\u8BFB\u53D6\u6CE8\u518C\u8BBE\u7F6E\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
+      authChallengeStatus(challenge.configured ? errorMessage(error) : "\u65E0\u6CD5\u8BFB\u53D6\u767B\u5F55\u548C\u6CE8\u518C\u8BBE\u7F6E\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
     }
   }
   function setAuthMode(mode, message = "") {
-    clearRegistrationChallenge();
     authMode = mode;
     const labels = {
       username: mode === "register",
@@ -452,12 +464,14 @@
     $("#auth-forgot").hidden = mode !== "login";
     $("#auth-reset").hidden = mode !== "forgot";
     feedback($("#auth-status"), message);
-    if (mode === "register") void mountRegistrationChallenge();
+    if (mode === "login" || mode === "register") void mountAuthChallenge(mode);
+    else clearAuthChallenge();
   }
   function signedOut(message = "") {
     currentUser = null;
+    currentSessionId = void 0;
     ++authEpoch;
-    clearChatCredential();
+    clearChatVerification();
     renderTokenUsage(void 0, "\u6B63\u5728\u8BFB\u53D6\u2026");
     for (const flight of pending.values()) flight.controller.abort();
     for (const timer of polling.values()) clearTimeout(timer);
@@ -493,10 +507,12 @@
     setAuthMode("login", message);
     render();
   }
-  async function startSession(user) {
-    clearRegistrationChallenge();
-    clearChatCredential();
+  async function startSession({ user, session_id }) {
+    recoverSession = false;
+    clearAuthChallenge();
+    clearChatVerification();
     currentUser = user;
+    currentSessionId = session_id;
     const epoch = ++authEpoch;
     const initialId = conversationIdFromUrl();
     activeId = initialId;
@@ -615,8 +631,33 @@
       controls.forEach((element) => {
         element.disabled = false;
       });
+      if (form.id === "auth-form") updateAuthSubmit();
       if (reauthenticate) focusAccountView("email");
     }
+  }
+  async function reconcileAuthAttempt(error, registeredUsername) {
+    let session;
+    recoverSession = false;
+    try {
+      session = await api("/api/auth/me");
+    } catch (lookupError) {
+      recoverSession = errorCode(lookupError) === "unauthenticated";
+      if (!recoverSession && !registeredUsername) throw lookupError;
+    }
+    if (session && (!registeredUsername || session.user.username === registeredUsername.toLowerCase())) {
+      await startSession(session);
+      return;
+    }
+    if (registeredUsername) {
+      setAuthMode("login", "\u8D26\u53F7\u5DF2\u521B\u5EFA\uFF0C\u8BF7\u767B\u5F55\u3002");
+      $("#auth-identifier").value = registeredUsername;
+      return;
+    }
+    const message = errorCode(error) === "session_changed" ? "\u767B\u5F55\u4F1A\u8BDD\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5\u3002" : "\u64CD\u4F5C\u7ED3\u679C\u5C1A\u672A\u786E\u8BA4\uFF0C\u8BF7\u91CD\u8BD5\u3002";
+    feedback($("#auth-status"), message);
+  }
+  function shouldReconcileAuthAttempt(error) {
+    return error instanceof TypeError || ["session_changed", "outcome_unknown", "registration_session_outcome_unknown"].includes(errorCode(error) ?? "");
   }
   $("#auth-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -631,22 +672,23 @@
     const username = $("#auth-username").value.trim();
     const email = $("#auth-email").value.trim();
     const code = $("#auth-code").value.trim();
-    const token = registrationChallenge?.token;
-    if (mode === "register") {
-      if (!authConfig) {
-        feedback($("#auth-status"), "\u8BF7\u5148\u8BFB\u53D6\u6CE8\u518C\u8BBE\u7F6E\u3002");
+    const token = authChallenge?.token;
+    const verification = { ...token ? { turnstile_token: token } : {}, ...recoverSession ? { recover_session: true } : {} };
+    if (mode === "login" || mode === "register") {
+      if (!authConfig || !authChallenge?.configured) {
+        feedback($("#auth-status"), "\u8BF7\u5148\u8BFB\u53D6\u767B\u5F55\u548C\u6CE8\u518C\u8BBE\u7F6E\u3002");
         return;
       }
       if (authConfig.turnstile.enabled && !token) {
         feedback($("#auth-status"), "\u8BF7\u5148\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002");
         return;
       }
-      if (registrationChallenge) registrationChallenge.token = "";
+      if (authChallenge) authChallenge.token = "";
     }
     await withForm($("#auth-form"), $("#auth-status"), async () => {
       if (mode === "forgot") {
-        const data2 = await api("/api/auth/password/forgot", { email });
-        setAuthMode("reset", data2.message);
+        const data = await api("/api/auth/password/forgot", { email });
+        setAuthMode("reset", data.message);
         return;
       }
       if (mode === "reset") {
@@ -654,39 +696,60 @@
         setAuthMode("login", "\u5BC6\u7801\u5DF2\u91CD\u7F6E\uFF0C\u8BF7\u4F7F\u7528\u65B0\u5BC6\u7801\u767B\u5F55\u3002");
         return;
       }
-      let registration;
-      if (mode === "register") {
+      if (mode === "login") {
+        let session;
         try {
-          registration = await api("/api/auth/register", {
-            username,
-            password,
-            ...email ? { email } : {},
-            ...token ? { turnstile_token: token } : {}
-          });
+          session = await api("/api/auth/login", { identifier, password, ...verification });
         } catch (error) {
-          if (errorCode(error) === "registration_closed" && authConfig) {
-            authConfig.registration_enabled = false;
-            setAuthMode("login");
-          }
-          throw error;
+          if (!shouldReconcileAuthAttempt(error)) throw error;
+          await reconcileAuthAttempt(error);
+          return;
         }
+        await startSession(session);
+        return;
       }
-      const data = await api("/api/auth/login", { identifier: mode === "register" ? username : identifier, password });
-      await startSession(data.user);
-      if (registration && email) {
+      let registration;
+      try {
+        registration = await api("/api/auth/register", {
+          username,
+          password,
+          ...email ? { email } : {},
+          ...verification
+        });
+      } catch (error) {
+        const failure = errorCode(error);
+        if (failure === "registration_session_failed") {
+          setAuthMode("login", errorMessage(error));
+          $("#auth-identifier").value = username;
+          return;
+        }
+        if (shouldReconcileAuthAttempt(error)) {
+          await reconcileAuthAttempt(error, failure === "session_changed" || failure === "registration_session_outcome_unknown" ? username : void 0);
+          return;
+        }
+        if (failure === "registration_closed" && authConfig) {
+          authConfig.registration_enabled = false;
+          setAuthMode("login");
+        }
+        throw error;
+      }
+      await startSession(registration);
+      if (email) {
         openAccount("email");
         formInput($("#email-form"), "email").value = email;
         feedback($("#account-status"), registration.email_delivery === "sent" ? "\u8D26\u53F7\u5DF2\u521B\u5EFA\uFF0C\u9A8C\u8BC1\u7801\u5DF2\u53D1\u9001\u3002\u8BF7\u5148\u9A8C\u8BC1\u5F53\u524D\u5BC6\u7801\uFF0C\u518D\u586B\u5199\u90AE\u7BB1\u9A8C\u8BC1\u7801\u3002" : "\u8D26\u53F7\u5DF2\u521B\u5EFA\u3002\u8BF7\u5148\u9A8C\u8BC1\u5F53\u524D\u5BC6\u7801\uFF0C\u518D\u53D1\u9001\u90AE\u7BB1\u9A8C\u8BC1\u7801\u3002", registration.email_delivery === "sent");
       }
     });
-    if (mode === "register" && authMode === "register" && !currentUser) resetRegistrationChallenge("");
+    if ((mode === "login" || mode === "register") && mode === authMode && !currentUser) void mountAuthChallenge(mode);
     for (const label of $("#auth-form").querySelectorAll("label")) {
       const input = label.querySelector("input");
       if (label.hidden && input) input.disabled = true;
     }
   });
   $("#auth-switch").addEventListener("click", () => setAuthMode(authMode === "login" ? "register" : "login"));
-  $("#auth-turnstile-retry").addEventListener("click", () => void mountRegistrationChallenge());
+  $("#auth-turnstile-retry").addEventListener("click", () => {
+    if (authMode === "login" || authMode === "register") void mountAuthChallenge(authMode);
+  });
   $("#auth-forgot").addEventListener("click", () => setAuthMode("forgot"));
   $("#auth-reset").addEventListener("click", () => setAuthMode("reset"));
   function deviceName(agent) {
@@ -1775,7 +1838,7 @@
     const last = messages.at(-1);
     const previousAnswer = last?.role === "assistant" ? last : void 0;
     const previous = matchingPendingReplyAction(conversation);
-    if (authConfig?.turnstile.chat_enabled && previous && "questionId" in previous && previous.previousAssistantId === previousAnswer?.id) return requestReply(conversation, previous, true);
+    if (authConfig?.turnstile.enabled && previous && "questionId" in previous && previous.previousAssistantId === previousAnswer?.id) return requestReply(conversation, previous, true);
     const context = previousAnswer ? messages.slice(0, -1) : messages;
     if (!validateChatContext(context)) return;
     const model = selectedModel(conversation);
@@ -1807,7 +1870,7 @@
   function reconcileUnconfirmedReply(conversation, request, error, refreshed, retry) {
     if (error.code === "chat_request_in_progress") return;
     const { id } = conversation;
-    const queueRejected = !authConfig?.turnstile.chat_enabled && error.status === 503 && error.code === "unavailable" && error.message === "\u6A21\u578B\u4EFB\u52A1\u961F\u5217\u5DF2\u6EE1\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
+    const queueRejected = !authConfig?.turnstile.enabled && error.status === 503 && error.code === "unavailable" && error.message === "\u6A21\u578B\u4EFB\u52A1\u961F\u5217\u5DF2\u6EE1\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
     const existingRequest = retry && error.status === 409 && error.code === "conflict" && error.message === "\u8BE5\u8BF7\u6C42\u5DF2\u5904\u7406\u6216\u6B63\u5728\u751F\u6210\uFF0C\u8BF7\u5237\u65B0\u5386\u53F2\u540E\u91CD\u8BD5\u3002";
     const recorded = queueRejected || existingRequest;
     const rejected = !retry && error.status !== void 0 && error.status >= 400 && error.status < 500;
@@ -1847,13 +1910,14 @@
       }
     }
   }
-  async function postChatRequest(body, credential, epoch, signal) {
+  async function postChatRequest(body, epoch, signal) {
+    if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed");
     signal.throwIfAborted();
     const response = await fetch(`${apiBase}/api/chat`, {
       method: "POST",
       credentials: "include",
-      headers: { "Content-Type": "application/json", "X-Chat-Request": "1" },
-      body: JSON.stringify(credential ? { ...body, chat_credential: credential } : body),
+      headers: apiHeaders(true),
+      body: JSON.stringify(body),
       signal
     });
     if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
@@ -1861,8 +1925,7 @@
     const data = await response.json().catch(() => null);
     if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
     const error = generationError(data, response.status);
-    if (requiresChatCredential(error) && chatCredential?.token === credential) chatCredential = void 0;
-    if (error.code === "unauthenticated") signedOut("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
+    handleSessionFailure(error.code);
     return error;
   }
   async function requestReply(conversation, request, retry = false) {
@@ -1911,11 +1974,10 @@
     let responseError;
     try {
       const { signal } = flight.controller;
-      const credential = retry ? cachedChatCredential() : await chatCredentialForRequest(epoch, signal);
-      let response = await postChatRequest(requestBody, credential, epoch, signal);
+      let response = await postChatRequest(requestBody, epoch, signal);
       if (response instanceof ApiError && requiresChatCredential(response) && !flight.stopped) {
-        const renewed = await chatCredentialForRequest(epoch, signal, true);
-        response = await postChatRequest(requestBody, renewed, epoch, signal);
+        await verifyChatForRequest(epoch, signal);
+        response = await postChatRequest(requestBody, epoch, signal);
       }
       if (response instanceof ApiError) {
         responseError = response;
@@ -2197,10 +2259,11 @@
   closeSidebar();
   render();
   resizePrompt();
-  setAuthMode("login");
   void loadAuthConfig().catch(() => {
   });
-  api("/api/auth/me").then((data) => startSession(data.user)).catch((error) => {
-    if (errorCode(error) !== "unauthenticated") feedback($("#auth-status"), errorMessage(error) || "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\u3002");
+  api("/api/auth/me").then(startSession).catch((error) => {
+    if (currentUser) return;
+    $("#auth-screen").hidden = false;
+    setAuthMode("login", errorCode(error) === "unauthenticated" ? "" : errorMessage(error) || "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\u3002");
   });
 })();

@@ -1363,7 +1363,7 @@
                 "exec": [
                   "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
                   "pm.test(\"用户字段与 ID 类型\", () => { const u = pm.response.json().user; pm.expect(u).to.have.all.keys(\"id\",\"username\",\"email\"); pm.expect(u.id).to.match(/^[1-9][0-9]*$/); });",
-                  "pm.test(\"未绑定邮箱且注册不登录\", () => { const b=pm.response.json(); pm.expect(b.user.email).to.eql(null); pm.expect(b.email_delivery).to.eql(\"not_requested\"); pm.expect(pm.response.headers.get(\"Set-Cookie\")).not.to.exist; pm.variables.set(\"user_a\",b.user.id); });"
+                  "pm.test(\"未绑定邮箱且注册直接登录\", () => { const b=pm.response.json(); const c=pm.response.headers.get(\"Set-Cookie\"); pm.expect(b.user.email).to.eql(null); pm.expect(b.email_delivery).to.eql(\"not_requested\"); pm.expect(c).to.include(\"HttpOnly\").and.include(\"SameSite=Lax\").and.include(\"Path=/\"); pm.expect(b.session_id).to.be.a(\"string\").and.not.empty; pm.variables.set(\"registration_cookie_a\",c.split(\";\")[0]); pm.variables.set(\"registration_session_a\",b.session_id); pm.variables.set(\"user_a\",b.user.id); });"
                 ]
               }
             }
@@ -1430,13 +1430,13 @@
         },
         {
           "id": "70fbff40-5b50-487e-b473-287d45f498d7",
-          "name": "13 注册后仍未登录",
+          "name": "13 注册会话可直接使用",
           "request": {
             "method": "GET",
             "header": [
               {
                 "key": "Cookie",
-                "value": ""
+                "value": "{{registration_cookie_a}}"
               }
             ],
             "url": "{{base_url}}/api/auth/me"
@@ -1448,8 +1448,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
-                  "pm.test(\"错误代码与 JSON 类型\", () => { pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/json\"); pm.expect(pm.response.json().code).to.eql(\"unauthenticated\"); pm.expect(pm.response.json().error).to.be.a(\"string\").and.not.empty; });"
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"注册返回的账号和会话\", () => { const b = pm.response.json(); pm.expect(b.user.id).to.eql(pm.variables.get(\"user_a\")); pm.expect(b.session_id).to.eql(pm.variables.get(\"registration_session_a\")); });"
                 ]
               }
             }
@@ -1656,7 +1656,7 @@
             "header": [
               {
                 "key": "Cookie",
-                "value": ""
+                "value": "{{registration_cookie_a}}"
               },
               {
                 "key": "Content-Type",
@@ -6086,7 +6086,7 @@
                 "exec": [
                   "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
                   "pm.test(\"操作成功\", () => { pm.expect(pm.response.json().ok).to.eql(true); });",
-                  "pm.test(\"清除 Cookie\", () => { pm.expect(pm.response.headers.get(\"Set-Cookie\")).to.include(\"Max-Age=0\"); });"
+                  "pm.test(\"退出响应不改写 Cookie\", () => { pm.expect(pm.response.headers.has(\"Set-Cookie\")).to.eql(false); });"
                 ]
               }
             }

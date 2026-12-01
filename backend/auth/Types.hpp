@@ -23,6 +23,7 @@ namespace auth
     InvalidCode,
     NotFound,
     Conflict,
+    SessionChanged,
     RegistrationClosed,
     TurnstileFailed,
     TurnstileUnavailable,
@@ -76,10 +77,15 @@ namespace auth
     TimePoint expires_at{}; // 本次闲置到期时间；有效请求会续期。
   };
 
-  struct ChatCredential
+  struct SessionReplacement
   {
     std::string token;
-    std::chrono::seconds lifetime;
+    bool recover = false;
+  };
+
+  struct ChatCredential
+  {
+    std::chrono::seconds expires_in;
     int max_generations;
   };
 
@@ -116,6 +122,7 @@ namespace auth
   {
     User user;
     EmailDelivery email_delivery = EmailDelivery::NotRequested;
+    Result<SessionTicket> session;
   };
 
   struct LoginResult

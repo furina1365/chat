@@ -15,8 +15,13 @@
       <h1 id="login-title">登录管理后台</h1>
       <form id="admin-login-form" class="account-form">
         <label>管理密码<input name="password" type="password" autocomplete="current-password" maxlength="128" required autofocus></label>
+        <div id="admin-turnstile" hidden>
+          <div id="admin-turnstile-widget"></div>
+          <p id="admin-turnstile-status" role="status"></p>
+          <button id="admin-turnstile-retry" class="text-button" type="button" hidden>重新加载验证</button>
+        </div>
         <p id="login-status" role="status" aria-live="polite"></p>
-        <button class="primary-button" type="submit">进入后台</button>
+        <button id="admin-login-submit" class="primary-button" type="submit" disabled>进入后台</button>
       </form>
     </section>
     <section id="admin-panel" class="admin-panel" aria-labelledby="admin-title" hidden>
