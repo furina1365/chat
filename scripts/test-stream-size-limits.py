@@ -213,7 +213,7 @@ def main():
     parser.add_argument("--reactor", type=Path, required=True)
     parser.add_argument("--proactor", type=Path, required=True)
     parser.add_argument("--case", action="append", choices=CASES, help="run only this case (repeatable)")
-    parser.add_argument("--chromium", help="also run the refusal browser regression with this Chromium executable")
+    parser.add_argument("--chromium", help="run the refusal case and its browser regression with this Chromium executable")
     args = parser.parse_args()
     backends = {name: getattr(args, name).resolve() for name in ("reactor", "proactor")}
     for name, binary in backends.items():
@@ -224,6 +224,8 @@ def main():
         if result.stdout.strip() != name:
             parser.error(f"--{name} expects a {name} binary, got {result.stdout.strip()!r}")
     cases = tuple(dict.fromkeys(args.case)) if args.case else CASES
+    if args.chromium and "refusal-at-text-limit" not in cases:
+        cases += ("refusal-at-text-limit",)
     with ExitStack() as stack, model_server() as model, ThreadPoolExecutor(max_workers=2) as pool:
         ports = SUITE["start_databases"](stack)
         futures = [pool.submit(run_backend, name, binary, model, ports, cases, args.chromium)

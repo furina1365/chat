@@ -27,8 +27,18 @@ async function main() {
 
     for (const [prompt, text] of [['refusal-at-text-limit', hint], ['refusal-with-body', '模型提供的拒答说明。']]) {
       await page.locator('#new-chat').click();
+      let failedHistory;
+      if (text === hint) {
+        const historyUrl = /\/api\/conversation\?id=\d+$/;
+        // 在历史刷新失败时验证 SSE 完成后的本地回复，再通过正常刷新验证历史回复。
+        await page.route(historyUrl, (route) => route.fulfill({
+          status: 503, json: { code: 'unavailable', error: '历史暂不可用。' },
+        }), { times: 1 });
+        failedHistory = page.waitForResponse((response) => response.status() === 503 && historyUrl.test(response.url()));
+      }
       await page.locator('#prompt').fill(prompt);
       await page.locator('#send').click();
+      if (failedHistory) await failedHistory;
       await checkReply(text, text === hint);
       await page.reload();
       await checkReply(text, text === hint);
