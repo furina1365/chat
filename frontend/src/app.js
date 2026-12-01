@@ -87,6 +87,7 @@
   var failures = /* @__PURE__ */ new Map();
   var notices = /* @__PURE__ */ new Map();
   var drafts = /* @__PURE__ */ new Map();
+  var draftStoragePrefix = "chat:draft:";
   var messageViews = /* @__PURE__ */ new WeakMap();
   var reasoningViews = /* @__PURE__ */ new WeakMap();
   var conversations = [];
@@ -192,6 +193,40 @@
     }
   }
   window.addEventListener("focus", () => void refreshTokenUsage());
+  function draftSessionPrefix(sessionId) {
+    return `${draftStoragePrefix}${sessionId}:`;
+  }
+  function readDraft(id) {
+    const cached = drafts.get(id);
+    if (cached !== void 0 || !id || !currentSessionId) return cached ?? "";
+    try {
+      return sessionStorage.getItem(draftSessionPrefix(currentSessionId) + id) ?? "";
+    } catch {
+      return "";
+    }
+  }
+  function writeDraft(id, text) {
+    if (drafts.get(id) === text) return;
+    drafts.set(id, text);
+    if (!id || !currentSessionId) return;
+    try {
+      const key = draftSessionPrefix(currentSessionId) + id;
+      sessionStorage.removeItem(key);
+      if (text) sessionStorage.setItem(key, text);
+    } catch {
+    }
+  }
+  function clearStoredDrafts(keepSessionId) {
+    try {
+      const storage = sessionStorage;
+      const keepPrefix = keepSessionId ? draftSessionPrefix(keepSessionId) : void 0;
+      for (let i = storage.length - 1; i >= 0; i -= 1) {
+        const key = storage.key(i);
+        if (key?.startsWith(draftStoragePrefix) && (!keepPrefix || !key.startsWith(keepPrefix))) storage.removeItem(key);
+      }
+    } catch {
+    }
+  }
   function matchingPendingSend(id, text = prompt.value.trim()) {
     if (!id) return void 0;
     const send = pendingSends.get(id);
@@ -199,7 +234,7 @@
   }
   function clearConfirmedSend(id, send) {
     if (pendingSends.get(id) === send) pendingSends.delete(id);
-    if (drafts.get(id) === send.raw) drafts.delete(id);
+    if (readDraft(id) === send.raw) writeDraft(id, "");
     if (activeId === id && prompt.value === send.raw) {
       prompt.value = "";
       resizePrompt();
@@ -468,6 +503,7 @@
     else clearAuthChallenge();
   }
   function signedOut(message = "") {
+    clearStoredDrafts();
     currentUser = null;
     currentSessionId = void 0;
     ++authEpoch;
@@ -511,16 +547,20 @@
     recoverSession = false;
     clearAuthChallenge();
     clearChatVerification();
+    if (currentSessionId !== session_id) drafts.clear();
+    clearStoredDrafts(session_id);
     currentUser = user;
     currentSessionId = session_id;
     const epoch = ++authEpoch;
     const initialId = conversationIdFromUrl();
     activeId = initialId;
+    prompt.value = readDraft(initialId);
     $("#auth-form").reset();
     $("#auth-screen").hidden = true;
     shell.hidden = false;
     updateAccountUser(user);
     render();
+    resizePrompt();
     await Promise.all([refreshTokenUsage(), loadModels(), loadHistory().then(() => {
       if (epoch === authEpoch && initialId && activeId === initialId && !currentConversation()?.loaded && !conversationLoad) {
         return switchConversation(initialId, true);
@@ -1129,7 +1169,7 @@
     pendingReplyActions.delete(id);
     failures.delete(id);
     notices.delete(id);
-    drafts.delete(id);
+    writeDraft(id, "");
     conversationErrors.delete(id);
     clearTimeout(polling.get(id));
     polling.delete(id);
@@ -1138,7 +1178,7 @@
       activeId = null;
       conversationLoad = null;
       updateConversationUrl(null, true);
-      prompt.value = drafts.get("new") || "";
+      prompt.value = readDraft(null);
       formError = message;
     }
     render();
@@ -1146,12 +1186,12 @@
   }
   async function switchConversation(id, replace = false) {
     if (!$("#account-page").hidden) closeAccount(false);
-    drafts.set(activeId || "new", prompt.value);
+    writeDraft(activeId, prompt.value);
     activeId = id;
     const load = id && !pending.has(id) ? { id } : null;
     conversationLoad = load;
     formError = "";
-    prompt.value = drafts.get(id || "new") || "";
+    prompt.value = readDraft(id);
     updateConversationUrl(id, replace);
     closeSidebar();
     render();
@@ -1192,7 +1232,7 @@
   }
   function newConversation() {
     ++newDraftVersion;
-    drafts.delete("new");
+    writeDraft(null, "");
     createError = "";
     if (activeId === null) prompt.value = "";
     switchConversation(null);
@@ -2151,7 +2191,7 @@
       }
       conversations.unshift(conversation);
       if (creation.draftVersion === newDraftVersion) {
-        drafts.delete("new");
+        writeDraft(null, "");
         if (activeId === null) {
           activeId = conversation.id;
           updateConversationUrl(activeId);
@@ -2167,13 +2207,13 @@
       error: "",
       parentId: conversation.messages.at(-1)?.id ?? conversation.current_message_id
     };
-    drafts.set(conversation.id, raw);
+    writeDraft(conversation.id, raw);
     requestReply(conversation, send);
   });
   prompt.addEventListener("input", () => {
     formError = "";
     if (activeId === null) createError = "";
-    drafts.set(activeId || "new", prompt.value);
+    writeDraft(activeId, prompt.value);
     resizePrompt();
     updateComposer();
   });
@@ -2201,7 +2241,7 @@
           return;
         }
         unsent.raw = prompt.value;
-        drafts.set(conversation.id, prompt.value);
+        writeDraft(conversation.id, prompt.value);
         void requestReply(conversation, unsent, true);
         return;
       }
@@ -2264,6 +2304,7 @@
   });
   api("/api/auth/me").then(startSession).catch((error) => {
     if (currentUser) return;
+    if (errorCode(error) === "unauthenticated") clearStoredDrafts();
     $("#auth-screen").hidden = false;
     setAuthMode("login", errorCode(error) === "unauthenticated" ? "" : errorMessage(error) || "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\u3002");
   });

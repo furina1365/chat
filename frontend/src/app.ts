@@ -42,6 +42,7 @@ const selectingBranches = new Set<string>();
 const failures = new Map<string | null, string>();
 const notices = new Map<string | null, string>();
 const drafts = new Map<string | null, string>();
+const draftStoragePrefix = 'chat:draft:';
 const messageViews = new WeakMap<Message, HTMLElement>();
 const reasoningViews = new WeakMap<Message | PendingReply, ReasoningView>();
 let conversations: Conversation[] = [];
@@ -142,6 +143,43 @@ async function refreshTokenUsage() {
 }
 window.addEventListener('focus', () => void refreshTokenUsage());
 
+function draftSessionPrefix(sessionId: string) {
+  return `${draftStoragePrefix}${sessionId}:`;
+}
+
+function readDraft(id: string | null) {
+  const cached = drafts.get(id);
+  if (cached !== undefined || !id || !currentSessionId) return cached ?? '';
+  try {
+    return sessionStorage.getItem(draftSessionPrefix(currentSessionId) + id) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function writeDraft(id: string | null, text: string) {
+  if (drafts.get(id) === text) return;
+  drafts.set(id, text);
+  if (!id || !currentSessionId) return;
+  try {
+    const key = draftSessionPrefix(currentSessionId) + id;
+    // 存储空间不足时保留内存中的编辑，并避免刷新恢复旧文本。
+    sessionStorage.removeItem(key);
+    if (text) sessionStorage.setItem(key, text);
+  } catch { /* 浏览器存储不可用时仍可在当前页面编辑。 */ }
+}
+
+function clearStoredDrafts(keepSessionId?: string) {
+  try {
+    const storage = sessionStorage;
+    const keepPrefix = keepSessionId ? draftSessionPrefix(keepSessionId) : undefined;
+    for (let i = storage.length - 1; i >= 0; i -= 1) {
+      const key = storage.key(i);
+      if (key?.startsWith(draftStoragePrefix) && (!keepPrefix || !key.startsWith(keepPrefix))) storage.removeItem(key);
+    }
+  } catch { /* 浏览器存储不可用。 */ }
+}
+
 function matchingPendingSend(id: string | null, text = prompt.value.trim()): PendingSend | undefined {
   if (!id) return undefined;
   const send = pendingSends.get(id);
@@ -149,7 +187,7 @@ function matchingPendingSend(id: string | null, text = prompt.value.trim()): Pen
 }
 function clearConfirmedSend(id: string, send: PendingSend) {
   if (pendingSends.get(id) === send) pendingSends.delete(id);
-  if (drafts.get(id) === send.raw) drafts.delete(id);
+  if (readDraft(id) === send.raw) writeDraft(id, '');
   if (activeId === id && prompt.value === send.raw) {
     prompt.value = '';
     resizePrompt();
@@ -417,6 +455,7 @@ function setAuthMode(mode: AuthMode, message = '') {
   else clearAuthChallenge();
 }
 function signedOut(message = '') {
+  clearStoredDrafts();
   currentUser = null;
   currentSessionId = undefined;
   ++authEpoch;
@@ -440,15 +479,19 @@ async function startSession({ user, session_id }: AuthenticatedSession) {
   recoverSession = false;
   clearAuthChallenge();
   clearChatVerification();
+  if (currentSessionId !== session_id) drafts.clear();
+  clearStoredDrafts(session_id);
   currentUser = user;
   currentSessionId = session_id;
   const epoch = ++authEpoch;
   const initialId = conversationIdFromUrl();
   activeId = initialId;
+  prompt.value = readDraft(initialId);
   $('#auth-form').reset();
   $('#auth-screen').hidden = true; shell.hidden = false;
   updateAccountUser(user);
   render();
+  resizePrompt();
   await Promise.all([refreshTokenUsage(), loadModels(), loadHistory().then(() => {
     if (epoch === authEpoch && initialId && activeId === initialId && !currentConversation()?.loaded && !conversationLoad) {
       return switchConversation(initialId, true);
@@ -1001,7 +1044,7 @@ function forgetConversation(id: string, message = '') {
   pendingReplyActions.delete(id);
   failures.delete(id);
   notices.delete(id);
-  drafts.delete(id);
+  writeDraft(id, '');
   conversationErrors.delete(id);
   clearTimeout(polling.get(id));
   polling.delete(id);
@@ -1011,7 +1054,7 @@ function forgetConversation(id: string, message = '') {
     activeId = null;
     conversationLoad = null;
     updateConversationUrl(null, true);
-    prompt.value = drafts.get('new') || '';
+    prompt.value = readDraft(null);
     formError = message;
   }
   render();
@@ -1020,12 +1063,12 @@ function forgetConversation(id: string, message = '') {
 
 async function switchConversation(id: string | null, replace = false) {
   if (!$('#account-page').hidden) closeAccount(false);
-  drafts.set(activeId || 'new', prompt.value);
+  writeDraft(activeId, prompt.value);
   activeId = id;
   const load = id && !pending.has(id) ? { id } : null;
   conversationLoad = load;
   formError = '';
-  prompt.value = drafts.get(id || 'new') || '';
+  prompt.value = readDraft(id);
   updateConversationUrl(id, replace);
   closeSidebar();
   render();
@@ -1067,7 +1110,7 @@ async function switchConversation(id: string | null, replace = false) {
 
 function newConversation() {
   ++newDraftVersion;
-  drafts.delete('new');
+  writeDraft(null, '');
   createError = '';
   if (activeId === null) prompt.value = '';
   switchConversation(null);
@@ -2033,7 +2076,7 @@ $('#chat-form').addEventListener('submit', async (event) => {
     }
     conversations.unshift(conversation);
     if (creation.draftVersion === newDraftVersion) {
-      drafts.delete('new');
+      writeDraft(null, '');
       if (activeId === null) {
         activeId = conversation.id;
         updateConversationUrl(activeId);
@@ -2044,14 +2087,14 @@ $('#chat-form').addEventListener('submit', async (event) => {
     content: text, raw, model, reasoningEffort, requestId: makeId(), error: '',
     parentId: conversation.messages.at(-1)?.id ?? conversation.current_message_id,
   };
-  drafts.set(conversation.id, raw);
+  writeDraft(conversation.id, raw);
   requestReply(conversation, send);
 });
 
 prompt.addEventListener('input', () => {
   formError = '';
   if (activeId === null) createError = '';
-  drafts.set(activeId || 'new', prompt.value);
+  writeDraft(activeId, prompt.value);
   resizePrompt();
   updateComposer();
 });
@@ -2079,7 +2122,7 @@ retryButton.addEventListener('click', () => {
         return;
       }
       unsent.raw = prompt.value;
-      drafts.set(conversation.id, prompt.value);
+      writeDraft(conversation.id, prompt.value);
       void requestReply(conversation, unsent, true);
       return;
     }
@@ -2134,6 +2177,7 @@ resizePrompt();
 void loadAuthConfig().catch(() => {});
 api('/api/auth/me').then(startSession).catch((error) => {
   if (currentUser) return;
+  if (errorCode(error) === 'unauthenticated') clearStoredDrafts();
   $('#auth-screen').hidden = false;
   setAuthMode('login', errorCode(error) === 'unauthenticated' ? '' : errorMessage(error) || '无法连接服务。');
 });
