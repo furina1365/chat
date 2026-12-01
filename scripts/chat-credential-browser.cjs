@@ -110,11 +110,18 @@ async function registerAndSend(context) {
   assert.equal(trace.registrations, 1);
   assert.equal(trace.logins, 0);
 
-  const firstReply = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/chat');
-  await send(page, 'first message after registration');
-  assert.equal((await firstReply).status(), 200);
+  const content = '123456789012345678901234567🙂你好';
+  const creation = page.waitForResponse((response) => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === '/api/conversations');
+  await send(page, content);
+  const created = await creation;
+  const result = await created.json();
+  assert.equal(created.status(), 201, result.error);
   await reply(page);
+  await page.getByRole('button', { name: '123456789012345678901234567🙂', exact: true }).waitFor();
+  await page.locator('#messages .user').getByText(content, { exact: true }).waitFor();
   assert.equal(trace.chat.length, 1);
+  assert.equal(trace.chat[0].body.content, content);
   assert.equal(trace.signed, 0);
 }
 
@@ -364,8 +371,9 @@ async function main() {
     if (ttl === 'off') {
       await run(async (context) => {
         const { page, trace } = await openPage(context, true);
-        await send(page, 'protection disabled');
+        await send(page, 'protection  \t disabled');
         await reply(page);
+        assert.equal(await page.locator('.conversation-link[aria-current="page"]').textContent(), 'protection disabled');
         assert.equal(trace.chat.length, 1);
         assert.equal(trace.signed, 0);
       });
