@@ -1392,9 +1392,10 @@
     if (message.role === "user") article.textContent = message.content;
     else {
       const hasBody = Boolean(message.content.trim());
+      const showRefusal = !hasBody && message.state === "completed" && message.finish_reason === "refusal";
       const content = document.createElement("div");
       content.className = "message-content";
-      renderContent(content, message.content);
+      renderContent(content, showRefusal ? "\u6A21\u578B\u62D2\u7EDD\u56DE\u7B54\u6B64\u95EE\u9898\u3002" : message.content);
       const actions = document.createElement("div");
       actions.className = "message-actions";
       const copy = document.createElement("button");
@@ -1452,7 +1453,7 @@
         const state = message.state === "generating" && !hasBody ? "thinking" : interrupted && !hasBody ? "interrupted" : "done";
         article.append(reasoningBlock(message, message.reasoning, state));
       }
-      if (hasBody) article.append(content);
+      if (hasBody || showRefusal) article.append(content);
       if (message.error || message.truncated || interrupted) {
         const note = document.createElement("p");
         note.className = "truncated-note";
@@ -2079,7 +2080,7 @@
               id: flight.assistantId,
               state: "completed",
               role: "assistant",
-              content: flight.text.trim() ? flight.text : flight.text + "\u6A21\u578B\u62D2\u7EDD\u56DE\u7B54\u6B64\u95EE\u9898\u3002",
+              content: flight.text,
               reasoning: flight.reasoning,
               finish_reason: data.finish_reason,
               truncated: data.truncated === true,
