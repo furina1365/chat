@@ -149,13 +149,21 @@ def overlapping_rate_limits(binary, ports, model, env):
         global_key = prefix + "global"
         identifier_key = prefix + sha256(username.encode()).hexdigest()
         command = REGISTRATION["redis_command"]
-        for global_count, global_ttl, identifier_ttl, final_identifier_count in (
-            ("100", "3500", "8500", b"1"),
-            ("100", "8500", "3500", b"1"),
-            ("99", "8500", "3500", b"2"),
+
+        def seconds_left(key):
+            ttl_ms = int(command(ports[1], "PTTL", key)[1:])
+            assert ttl_ms > 0, ttl_ms
+            return (ttl_ms + 999) // 1000
+
+        for global_count, global_ttl, identifier_ttl, blocking_key, final_identifier_count in (
+            (100, "3500", "8500", identifier_key, b"1"),
+            (100, "8500", "3500", global_key, b"1"),
+            (99, "8500", "3500", global_key, b"2"),
+            (98, "8500", "3500", identifier_key, b"2"),
         ):
-            assert command(ports[1], "SET", global_key, global_count, "PX", global_ttl) == b"+OK"
+            assert command(ports[1], "SET", global_key, str(global_count), "PX", global_ttl) == b"+OK"
             assert command(ports[1], "SET", identifier_key, "1", "PX", identifier_ttl) == b"+OK"
+            before = seconds_left(blocking_key)
             with closing(HTTPConnection(SSE.HOST, port, timeout=5)) as connection:
                 connection.request("POST", "/api/auth/login", json.dumps({"identifier": username, "password": PASSWORD}),
                                    {"X-Chat-Request": "1", "Content-Type": "application/json"})
@@ -163,8 +171,10 @@ def overlapping_rate_limits(binary, ports, model, env):
                 body = json.loads(response.read())
                 assert response.status == 429 and body["code"] == "rate_limited", (response.status, body)
                 wait = int(response.getheader("Retry-After"))
-                assert 8 <= wait <= 9, wait
+                after = seconds_left(blocking_key)
+                assert after <= wait <= before, (after, wait, before)
                 assert body["error"] == f"操作过于频繁，请在 {wait} 秒后重试。", body
+            assert command(ports[1], "GET", global_key) == str(global_count + 1).encode()
             assert command(ports[1], "GET", identifier_key) == final_identifier_count
 
 
