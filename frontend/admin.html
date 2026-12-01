@@ -3,34 +3,55 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
   <title>用户管理 · Chat</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/src/styles.css">
   <link rel="stylesheet" href="/src/admin.css">
 </head>
 <body class="admin-body">
-  <header class="admin-topbar"><a href="/" class="admin-brand">Chat</a><span>管理后台</span><a href="/" class="admin-chat-link">返回对话</a></header>
-  <main>
+  <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="icon-brand" viewBox="0 0 32 32">
+      <path fill-rule="evenodd" clip-rule="evenodd" fill="currentColor" stroke="none"
+        d="M16 2.5A13.5 13.5 0 1 0 16 29.5 13.5 13.5 0 0 0 16 2.5Zm2.8 4.4a6.7 6.7 0 1 0 0 13.4 6.7 6.7 0 0 0 0-13.4Z" />
+    </symbol>
+  </svg>
+  <header class="admin-topbar">
+    <a href="/" class="admin-brand">
+      <span class="brand-mark" aria-hidden="true"><svg><use href="#icon-brand" /></svg></span>
+      <span>Chat</span>
+    </a>
+    <span class="admin-topbar-badge">管理后台</span>
+    <a href="/" class="admin-chat-link">返回对话</a>
+  </header>
+  <main class="admin-main">
     <section id="admin-login" class="admin-login" aria-labelledby="login-title" hidden>
-      <h1 id="login-title">登录管理后台</h1>
-      <form id="admin-login-form" class="account-form">
-        <label>管理密码<input name="password" type="password" autocomplete="current-password" maxlength="128" required autofocus></label>
-        <div id="admin-turnstile" hidden>
-          <div id="admin-turnstile-widget"></div>
-          <p id="admin-turnstile-status" role="status"></p>
-          <button id="admin-turnstile-retry" class="text-button" type="button" hidden>重新加载验证</button>
-        </div>
-        <p id="login-status" role="status" aria-live="polite"></p>
-        <button id="admin-login-submit" class="primary-button" type="submit" disabled>进入后台</button>
-      </form>
+      <div class="admin-login-card">
+        <h1 id="login-title">登录管理后台</h1>
+        <form id="admin-login-form" class="account-form">
+          <label>管理密码<input name="password" type="password" autocomplete="current-password" maxlength="128" required autofocus></label>
+          <div id="admin-turnstile" hidden>
+            <div id="admin-turnstile-widget"></div>
+            <p id="admin-turnstile-status" role="status"></p>
+            <button id="admin-turnstile-retry" class="text-button" type="button" hidden>重新加载验证</button>
+          </div>
+          <p id="login-status" role="status" aria-live="polite"></p>
+          <button id="admin-login-submit" class="primary-button" type="submit" disabled>进入后台</button>
+        </form>
+      </div>
     </section>
     <section id="admin-panel" class="admin-panel" aria-labelledby="admin-title" hidden>
-      <header class="admin-heading"><h1 id="admin-title">用户管理</h1><button id="admin-logout" class="text-button" type="button">退出管理</button></header>
+      <header class="admin-heading">
+        <div>
+          <h1 id="admin-title">用户管理</h1>
+        </div>
+        <button id="admin-logout" class="secondary-button" type="button">退出管理</button>
+      </header>
       <form id="admin-search" class="admin-toolbar" role="search">
         <label for="user-search" class="visually-hidden">搜索用户</label>
         <input id="user-search" type="search" placeholder="搜索用户名、邮箱或 ID" maxlength="254">
         <button class="primary-button" type="submit">搜索</button>
-        <button id="admin-refresh" class="text-button" type="button">刷新</button>
+        <button id="admin-refresh" class="secondary-button" type="button">刷新</button>
       </form>
       <p id="admin-status" role="status" aria-live="polite"></p>
       <div class="admin-table-wrap">
@@ -50,7 +71,7 @@
       <p id="dialog-description"></p>
       <label id="dialog-username-label" hidden>用户名<input name="username" autocomplete="off" minlength="3" maxlength="32" pattern="[A-Za-z][A-Za-z0-9_]{2,31}"></label>
       <p id="dialog-status" role="status" aria-live="polite"></p>
-      <div class="admin-dialog-actions"><button id="dialog-cancel" class="text-button" type="button">取消</button><button id="dialog-submit" class="primary-button" type="submit">保存</button></div>
+      <div class="admin-dialog-actions"><button id="dialog-cancel" class="secondary-button" type="button">取消</button><button id="dialog-submit" class="primary-button" type="submit">保存</button></div>
     </form>
   </dialog>
   <script src="/src/admin.js"></script>

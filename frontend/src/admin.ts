@@ -1,4 +1,5 @@
 import { $, formInput } from './dom';
+import { initTheme } from './theme';
 import { loadTurnstile } from './turnstile';
 import type { TurnstileApi } from './turnstile';
 import type { AuthConfig } from './types';
@@ -263,6 +264,7 @@ $('#admin-logout').addEventListener('click', async () => {
   catch (error) { status(message(error)); }
   finally { button.disabled = false; }
 });
+initTheme();
 request('/api/admin/me').then(showPanel).catch(error => {
   showLogin();
   if (!(error instanceof RequestError && error.status === 401)) $('#login-status').textContent = message(error);
