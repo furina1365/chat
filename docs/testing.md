@@ -392,7 +392,7 @@ python3 scripts/test-context-length-exceeded.py \
   --reactor build-reactor/server --proactor build-proactor/server
 ```
 
-模拟上游按 OpenAI、DeepSeek、Responses、Anthropic 的格式拒绝超出上下文窗口的请求，另含 413 和两种普通上游错误。流式与普通 JSON 均核对错误码、提示文字和历史中保存的失败说明。[上下文超限测试](../scripts/test-context-length-exceeded.py)
+模拟上游按 OpenAI、DeepSeek、Responses、Anthropic 的格式拒绝超出上下文窗口的请求，另含不视为上下文超限的 413 和两种普通上游错误。流式与普通 JSON 均核对错误码、提示文字和历史中保存的失败说明，并检查超限后在原对话发送更短输入时，上下文不再包含被拒绝的问题。[上下文超限测试](../scripts/test-context-length-exceeded.py)
 
 ### 9.5 同一回复续写回归
 
