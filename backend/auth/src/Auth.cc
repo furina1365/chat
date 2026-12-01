@@ -132,7 +132,8 @@ namespace auth
                                       {
     if (input.size() > 254 || password.size() > 512) throw Error{ErrorCode::InvalidCredentials, "账号或密码不正确。"};
     auto identifier = detail::Lower(input);
-    impl_->Limit("login", identifier, true);
+    detail::LimitLogin(impl_->redis, impl_->config.key_namespace + ":login:", identifier,
+                       impl_->config.login_attempts, impl_->config.login_window);
     const auto &turnstile = impl_->config.turnstile;
     if (turnstile.enabled) impl_->turnstile.Verify(turnstile_token, "login");
     auto connection = db::Take(impl_->mysql.Acquire());

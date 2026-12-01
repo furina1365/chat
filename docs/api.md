@@ -45,6 +45,8 @@
 
 启用 Turnstile 后，注册和普通登录每次分别提交新取得的 `register` 和 `login` 动作令牌。缺少有效令牌、动作或域名不匹配及重复令牌返回 403 `turnstile_failed`。验证服务不可用时返回 503 `turnstile_unavailable`，带 `Retry-After: 1`。已有普通会话通过 `/api/auth/me` 恢复，无需新挑战。
 
+普通登录限流返回 `429 rate_limited`。可确定等待时间时，`Retry-After` 和错误提示使用同一个整数秒数，由当前阻塞重试的窗口中最长的剩余时间向上取整得到。
+
 启用 Turnstile 时，注册或普通登录成功会随新会话签发初始短期访问凭证。账号已确认创建但自动登录失败时，返回 `503 registration_session_failed`、`user` 和 `email_delivery`，用户可用新账号登录。投递失败仍可自动登录，注册时填写的邮箱需登录后验证并绑定。
 
 `POST /api/auth/chat-credential` 要求有效登录会话，并验证新取得的 `chat_credential` 动作令牌。服务端将短期访问凭证绑定当前登录会话，有效期从签发起固定计算，同一会话的页面共用剩余次数。已有凭证仍可用时，续签返回该凭证的信息并保留剩余次数和有效期。总开关关闭时返回 `403 chat_credential_disabled`，挑战失败返回 `403 turnstile_failed`，签发服务不可用返回 `503 turnstile_unavailable`。

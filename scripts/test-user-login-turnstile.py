@@ -4,8 +4,11 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
+from hashlib import sha256
+from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import runpy
@@ -137,6 +140,34 @@ def rate_limited_and_disabled(binary, ports, model, siteverify, env):
         assert siteverify.tokens == before, siteverify.tokens
 
 
+def overlapping_rate_limits(binary, ports, model, env):
+    config = CREDENTIAL["configuration"](ports, model, enabled=False)
+    config["auth"]["login_attempts"] = 1
+    with SSE.server_process(binary, config, env=env) as (port, process, _):
+        username = register(REGISTRATION["chat_ready"](port, process))
+        prefix = config["auth"]["key_namespace"] + ":login:"
+        global_key = prefix + "global"
+        identifier_key = prefix + sha256(username.encode()).hexdigest()
+        command = REGISTRATION["redis_command"]
+        for global_count, global_ttl, identifier_ttl, final_identifier_count in (
+            ("100", "3500", "8500", b"1"),
+            ("100", "8500", "3500", b"1"),
+            ("99", "8500", "3500", b"2"),
+        ):
+            assert command(ports[1], "SET", global_key, global_count, "PX", global_ttl) == b"+OK"
+            assert command(ports[1], "SET", identifier_key, "1", "PX", identifier_ttl) == b"+OK"
+            with closing(HTTPConnection(SSE.HOST, port, timeout=5)) as connection:
+                connection.request("POST", "/api/auth/login", json.dumps({"identifier": username, "password": PASSWORD}),
+                                   {"X-Chat-Request": "1", "Content-Type": "application/json"})
+                response = connection.getresponse()
+                body = json.loads(response.read())
+                assert response.status == 429 and body["code"] == "rate_limited", (response.status, body)
+                wait = int(response.getheader("Retry-After"))
+                assert 8 <= wait <= 9, wait
+                assert body["error"] == f"操作过于频繁，请在 {wait} 秒后重试。", body
+            assert command(ports[1], "GET", identifier_key) == final_identifier_count
+
+
 def browser_regression(binary, ports, model, env, browser, protected, screenshot):
     config = CREDENTIAL["configuration"](ports, model, enabled=protected)
     config["auth"]["secure_cookie"] = False
@@ -146,6 +177,18 @@ def browser_regression(binary, ports, model, env, browser, protected, screenshot
         args = ["node", HERE / "user-login-turnstile-browser.cjs", f"http://{SSE.HOST}:{port}/",
                 browser, "on" if protected else "off"]
         if protected and screenshot:
+            args.append(screenshot)
+        subprocess.run(args, check=True, timeout=60,
+                       env={**env, "CHAT_USER_TEST_USERNAME": username, "CHAT_USER_TEST_PASSWORD": PASSWORD})
+
+
+def browser_retry_after(binary, ports, model, env, browser, screenshot=None):
+    config = CREDENTIAL["configuration"](ports, model, enabled=False)
+    config["auth"].update(secure_cookie=False, login_attempts=1, login_window_seconds=5)
+    with SSE.server_process(binary, config, env=env, serve_frontend=True) as (port, process, _):
+        username = register(REGISTRATION["chat_ready"](port, process))
+        args = ["node", HERE / "user-login-turnstile-browser.cjs", f"http://{SSE.HOST}:{port}/", browser, "rate-limit"]
+        if screenshot:
             args.append(screenshot)
         subprocess.run(args, check=True, timeout=60,
                        env={**env, "CHAT_USER_TEST_USERNAME": username, "CHAT_USER_TEST_PASSWORD": PASSWORD})
@@ -178,10 +221,12 @@ def main():
                     enabled_login(binary, ports, model, env)
                     verification_does_not_block_history(binary, ports, model, siteverify, env)
                     rate_limited_and_disabled(binary, ports, model, siteverify, env)
+                    overlapping_rate_limits(binary, ports, model, env)
                     print(f"PASS {name}/http-user-login-turnstile", flush=True)
                 if args.browser and args.case != "http":
                     for protected in (True, False):
                         browser_regression(binary, ports, model, env, args.browser, protected, args.screenshot)
+                    browser_retry_after(binary, ports, model, env, args.browser)
                     print(f"PASS {name}/browser-user-login-turnstile", flush=True)
 
 

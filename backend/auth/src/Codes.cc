@@ -25,7 +25,7 @@ Status Auth::Impl::SendCode(UserId user_id, const std::string &input, EmailPurpo
     )";
     auto reply = db::Command(redis, {"EVAL", script, "3", key, key + ":cooldown", root + ":security_stamp",
         email, digest, std::to_string(config.code_timeout.count()), detail::Random(16), std::to_string(config.resend_interval.count())});
-    if (reply.integer != 1) throw Error{ErrorCode::RateLimited, "验证码已发送，请稍后再申请。"};
+    if (reply.integer != 1) throw Error{ErrorCode::RateLimited, "验证码已发送，请稍后再申请。", std::chrono::seconds{60}};
     auto result = mailer.Send(email, "Verification code", "您的验证码：" + code.str() +
         "\r\n用途：" + (purpose == EmailPurpose::Bind ? std::string("绑定或更换邮箱") : std::string("重置密码")) +
         "\r\n有效期：" + std::to_string(config.code_timeout.count()) + " 秒。请勿转发。");
