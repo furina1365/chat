@@ -41,6 +41,7 @@ namespace auth
   {
     ErrorCode code;
     std::string message; // 可向调用方展示的脱敏说明。
+    std::optional<std::chrono::seconds> retry_after = std::nullopt;
   };
 
   template <typename T>

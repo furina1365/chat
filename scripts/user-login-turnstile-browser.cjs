@@ -86,9 +86,46 @@ async function refreshStaleConfig(browser, mode) {
   }
 }
 
+async function checkRetryAfter(browser) {
+  const page = await browser.newPage();
+  await page.goto(url);
+  await page.locator('#auth-identifier').fill(process.env.CHAT_USER_TEST_USERNAME);
+  async function submit(password) {
+    await page.locator('#auth-password').fill(password);
+    const response = page.waitForResponse((reply) => reply.url().endsWith('/api/auth/login'));
+    await page.locator('#auth-submit').click();
+    return response;
+  }
+  async function limited(capture = false) {
+    const response = await submit(process.env.CHAT_USER_TEST_PASSWORD);
+    assert.equal(response.status(), 429);
+    assert.equal((await response.json()).code, 'rate_limited');
+    const status = page.locator('#auth-status');
+    await status.getByText(/操作过于频繁/).waitFor();
+    if (capture && screenshot) await page.screenshot({ path: screenshot });
+    const wait = Number(response.headers()['retry-after']);
+    assert.ok(Number.isInteger(wait) && wait >= 1 && wait <= 5, `unexpected Retry-After: ${wait}`);
+    assert.equal(await status.textContent(), `操作过于频繁，请在 ${wait} 秒后重试。`);
+    return wait;
+  }
+
+  assert.equal((await submit('wrong password')).status(), 401);
+  const initial = await limited(true);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const remaining = await limited();
+  assert.ok(remaining < initial, `Retry-After changed from ${initial} to ${remaining}`);
+  await new Promise((resolve) => setTimeout(resolve, remaining * 1000));
+  assert.equal((await submit(process.env.CHAT_USER_TEST_PASSWORD)).status(), 200);
+  await page.locator('#prompt:enabled').waitFor();
+}
+
 async function main() {
   const browser = await chromium.launch({ executablePath, headless: true });
   try {
+    if (mode === 'rate-limit') {
+      await checkRetryAfter(browser);
+      return;
+    }
     const context = await browser.newContext();
     const page = await context.newPage();
     page.setDefaultTimeout(5000);

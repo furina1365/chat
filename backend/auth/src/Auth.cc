@@ -42,9 +42,19 @@ namespace auth
   }
   void Auth::Impl::Limit(const std::string &operation, const std::string &identifier, bool login)
   {
+    const auto key = config.key_namespace + ":" + operation + ":" + detail::Hash(identifier);
     if (login)
-      detail::RateLimit(redis, config.key_namespace + ":login:global", config.login_attempts * 100, config.login_window);
-    detail::RateLimit(redis, config.key_namespace + ":" + operation + ":" + detail::Hash(identifier),
+    {
+      const auto global_key = config.key_namespace + ":login:global";
+      const auto global_maximum = config.login_attempts * 100;
+      if (operation == "login")
+      {
+        detail::LimitLogin(redis, global_key, key, global_maximum, config.login_attempts, config.login_window);
+        return;
+      }
+      detail::RateLimit(redis, global_key, global_maximum, config.login_window);
+    }
+    detail::RateLimit(redis, key,
                       login ? config.login_attempts : config.operation_attempts, login ? config.login_window : config.operation_window);
   }
   std::vector<std::optional<std::string>> Auth::Impl::LockedUser(db::MySql::Connection &connection, UserId id)
