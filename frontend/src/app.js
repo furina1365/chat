@@ -2134,7 +2134,8 @@
       createError = "";
       updateComposer();
       try {
-        const data = await api("/api/conversations", { title: text.replace(/\s+/g, " ").slice(0, 28) });
+        const title = Array.from(text.replace(/\s+/g, " ")).slice(0, 28).join("");
+        const data = await api("/api/conversations", { title });
         if (epoch !== authEpoch || !currentUser) return;
         conversation = { ...data.conversation, messages: [], loaded: true };
       } catch (error) {

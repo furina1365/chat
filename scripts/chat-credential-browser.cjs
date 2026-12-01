@@ -110,10 +110,16 @@ async function registerAndSend(context) {
   assert.equal(trace.registrations, 1);
   assert.equal(trace.logins, 0);
 
-  const firstReply = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/chat');
-  await send(page, 'first message after registration');
-  assert.equal((await firstReply).status(), 200);
+  const content = '123456789012345678901234567🙂你好';
+  const creation = page.waitForResponse((response) => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === '/api/conversations');
+  await send(page, content);
+  const created = await creation;
+  const result = await created.json();
+  assert.equal(created.status(), 201, result.error);
   await reply(page);
+  await page.getByRole('button', { name: '123456789012345678901234567🙂', exact: true }).waitFor();
+  await page.locator('#messages .user').getByText(content, { exact: true }).waitFor();
   assert.equal(trace.chat.length, 1);
   assert.equal(trace.signed, 0);
 }
