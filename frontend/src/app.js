@@ -611,10 +611,19 @@
       return unchanged ? existing : message;
     });
   }
+  function isReasoningEffort(value) {
+    return value === "high" || value === "max";
+  }
   function latestAssistantModel(messages) {
     for (let i = messages.length - 1; i >= 0; --i) {
       const message = messages[i];
-      if (message?.role === "assistant" && message.provider && message.model) return message;
+      if (message?.role === "assistant" && message.provider && message.model) {
+        return {
+          provider: message.provider,
+          model: message.model,
+          reasoningEffort: isReasoningEffort(message.reasoning_effort) ? message.reasoning_effort : void 0
+        };
+      }
     }
     return void 0;
   }
@@ -635,15 +644,9 @@
     if (forceModel || !conversation.modelManual) {
       conversation.modelManual = false;
       const latest = latestAssistantModel(data.messages);
-      if (latest) {
-        conversation.provider = latest.provider;
-        conversation.model = latest.model;
-        conversation.reasoningEffort = latest.reasoning_effort === "high" || latest.reasoning_effort === "max" ? latest.reasoning_effort : void 0;
-      } else {
-        conversation.provider = void 0;
-        conversation.model = void 0;
-        conversation.reasoningEffort = void 0;
-      }
+      conversation.provider = latest?.provider;
+      conversation.model = latest?.model;
+      conversation.reasoningEffort = latest?.reasoningEffort;
     }
     const action = pendingReplyActions.get(conversation.id);
     if (action && "answerId" in action && !pending.has(conversation.id) && !isGenerating(conversation) && !matchingPendingReplyAction(conversation)) {
@@ -1628,12 +1631,14 @@
   function modelKey(model) {
     return JSON.stringify([model.provider, model.model]);
   }
+  function findModel(choice) {
+    return choice?.provider && choice.model ? models.find((model) => model.provider === choice.provider && model.model === choice.model) || null : null;
+  }
   function matchedConversationModel(conversation) {
-    return conversation?.provider && conversation.model ? models.find((model) => model.provider === conversation.provider && model.model === conversation.model) || null : null;
+    return findModel(conversation);
   }
   function selectedModel(conversation = currentConversation()) {
-    if (conversation) return matchedConversationModel(conversation) || models[0] || null;
-    return defaultModel && models.find((model) => model.provider === defaultModel.provider && model.model === defaultModel.model) || models[0] || null;
+    return (conversation ? matchedConversationModel(conversation) : findModel(defaultModel)) || models[0] || null;
   }
   function selectedReasoningEffort(model, conversation = currentConversation()) {
     let effort;
@@ -1725,6 +1730,7 @@
             conversation.model = model.model;
             conversation.reasoningEffort = void 0;
             conversation.modelManual = true;
+            conversation.modelManualVersion = (conversation.modelManualVersion ?? 0) + 1;
           } else {
             defaultModel = model;
             defaultReasoningEffort = void 0;
@@ -1745,12 +1751,11 @@
     modelError = "";
     try {
       const data = await api("/api/models");
-      if (!Array.isArray(data.models) || !data.models.length || !data.models.every((item) => typeof item.provider === "string" && typeof item.model === "string" && (item.reasoning_efforts === void 0 || Array.isArray(item.reasoning_efforts) && item.reasoning_efforts.every((effort) => effort === "high" || effort === "max")))) {
+      if (!Array.isArray(data.models) || !data.models.length || !data.models.every((item) => typeof item.provider === "string" && typeof item.model === "string" && (item.reasoning_efforts === void 0 || Array.isArray(item.reasoning_efforts) && item.reasoning_efforts.every(isReasoningEffort)))) {
         throw new Error("\u6CA1\u6709\u53EF\u7528\u6A21\u578B\uFF0C\u8BF7\u68C0\u67E5\u540E\u7AEF\u914D\u7F6E\u3002");
       }
       models = data.models;
-      const defaultKey = defaultModel ? modelKey(defaultModel) : null;
-      if (!models.some((model) => modelKey(model) === defaultKey)) {
+      if (!findModel(defaultModel)) {
         defaultModel = models[0] ?? null;
         defaultReasoningEffort = void 0;
       }
@@ -1791,6 +1796,7 @@
       conversation.model = model.model;
       conversation.reasoningEffort = effort;
       conversation.modelManual = true;
+      conversation.modelManualVersion = (conversation.modelManualVersion ?? 0) + 1;
     } else defaultReasoningEffort = effort;
     syncModelSelect();
   });
@@ -2047,6 +2053,7 @@
     notices.delete(id);
     conversationErrors.delete(id);
     if (activeId === id) formError = "";
+    const manualVersion = conversation.modelManualVersion ?? 0;
     if (!retry && !continuing) {
       conversation.provider = request.model.provider;
       conversation.model = request.model.model;
@@ -2076,7 +2083,9 @@
           if (typeof data.user_message_id !== "string" || typeof data.assistant_message_id !== "string") throw new Error("\u56DE\u590D\u6D88\u606F ID \u5F02\u5E38\u3002");
           flight.assistantId = data.assistant_message_id;
           if (continuing && flight.assistantId !== request.answerId) throw new Error("\u56DE\u590D\u6D88\u606F ID \u5F02\u5E38\u3002");
-          if (!continuing) conversation.modelManual = false;
+          if (!continuing && !flight.regenerate && !retry && (conversation.modelManualVersion ?? 0) === manualVersion) {
+            conversation.modelManual = false;
+          }
           if ("content" in request) {
             clearConfirmedSend(id, request);
             if (!retry && !conversation.messages.some((message) => message.id === data.user_message_id)) {
@@ -2109,6 +2118,9 @@
           if (!flight.assistantId || data.assistant_message_id !== flight.assistantId) throw new Error("\u56DE\u590D\u6D88\u606F ID \u5F02\u5E38\u3002");
           if (!flight.text.trim() && data.finish_reason !== "refusal") throw new Error("\u6CA1\u6709\u6536\u5230\u6709\u6548\u56DE\u590D\uFF0C\u8BF7\u91CD\u8BD5\u3002");
           flight.finished = true;
+          if (flight.regenerate && !retry && (conversation.modelManualVersion ?? 0) === manualVersion) {
+            conversation.modelManual = false;
+          }
           if (!retry || continuing) {
             const reply = {
               ...prefix,
@@ -2246,9 +2258,9 @@
         }
       }
       conversations.unshift(conversation);
-      defaultModel = models[0] ?? null;
-      defaultReasoningEffort = void 0;
       if (creation.draftVersion === newDraftVersion) {
+        defaultModel = models[0] ?? null;
+        defaultReasoningEffort = void 0;
         writeDraft(null, "");
         if (activeId === null) {
           activeId = conversation.id;

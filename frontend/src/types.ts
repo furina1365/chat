@@ -81,6 +81,7 @@ export interface Conversation extends ConversationSummary {
   model?: string;
   reasoningEffort?: ReasoningEffort;
   modelManual?: boolean;
+  modelManualVersion?: number;
 }
 
 export interface HistoryCursor {

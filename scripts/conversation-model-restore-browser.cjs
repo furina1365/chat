@@ -308,6 +308,117 @@ async function runPrimary(browser) {
     await waitReady(reopened);
     await expectSelection(reopened, 'deepseek / deepseek-v4-pro', 'Max');
 
+    // 7. Failed regeneration after switching model preserves the newly selected model so clicking retry uses it
+    await reopened.locator('#new-chat').click();
+    await waitReady(reopened);
+    await chooseModel(reopened, 'openai / gpt-alt', null);
+    await sendAndCapture(reopened, 'regen fail-once prompt', 'reply[gpt-alt|none]: regen fail-once prompt');
+    const regenFailConvId = conversationIdFromUrl(reopened);
+
+    await chooseModel(reopened, 'deepseek / deepseek-v4-pro', 'Max');
+    const failRegenReqPromise = reopened.waitForRequest(
+      (req) => req.url().endsWith('/api/chat') && req.method() === 'POST',
+    );
+    const failRegenRefreshPromise = reopened.waitForResponse(
+      (res) => res.url().includes(`/api/conversation?id=${regenFailConvId}`) && res.status() === 200,
+    );
+    await reopened.locator('.message.assistant').last().locator('.regenerate-button').click();
+    const failRegenReq = (await failRegenReqPromise).postDataJSON();
+    await failRegenRefreshPromise;
+    await reopened.locator('#retry:visible').waitFor();
+    await waitReady(reopened);
+    assert.equal(failRegenReq.provider, 'deepseek');
+    assert.equal(failRegenReq.model, 'deepseek-v4-pro');
+    assert.equal(failRegenReq.reasoning_effort, 'max');
+    assert.ok(failRegenReq.regenerate_message_id);
+    // Failed regeneration MUST NOT revert picker to old reply's model (`openai / gpt-alt`)
+    await expectSelection(reopened, 'deepseek / deepseek-v4-pro', 'Max');
+
+    const retryRegenReqPromise = reopened.waitForRequest(
+      (req) => req.url().endsWith('/api/chat') && req.method() === 'POST',
+    );
+    const retryRegenRefreshPromise = reopened.waitForResponse(
+      (res) => res.url().includes(`/api/conversation?id=${regenFailConvId}`) && res.status() === 200,
+    );
+    await reopened.locator('#retry').click();
+    const retryRegenReq = (await retryRegenReqPromise).postDataJSON();
+    await retryRegenRefreshPromise;
+    await waitReady(reopened);
+    assert.equal(retryRegenReq.provider, 'deepseek');
+    assert.equal(retryRegenReq.model, 'deepseek-v4-pro');
+    assert.equal(retryRegenReq.reasoning_effort, 'max');
+    assert.ok(retryRegenReq.regenerate_message_id);
+    const retriedContent = await reopened.locator('.message.assistant').last().locator('.message-content').textContent();
+    assert.ok(
+      retriedContent.includes('reply[deepseek-v4-pro|max]: regen fail-once prompt'),
+      `expected retried deepseek-v4-pro reply, got ${retriedContent}`,
+    );
+    await expectSelection(reopened, 'deepseek / deepseek-v4-pro', 'Max');
+    await reopened.reload();
+    await waitReady(reopened);
+    await expectSelection(reopened, 'deepseek / deepseek-v4-pro', 'Max');
+
+    // 8. Switching model during an in-flight request BEFORE `meta` arrives preserves manual pick after completion
+    await reopened.locator('#new-chat').click();
+    await waitReady(reopened);
+    await chooseModel(reopened, 'openai / gpt-alt', null);
+    await sendAndCapture(reopened, 'pre-meta base turn', 'reply[gpt-alt|none]: pre-meta base turn');
+    const preMetaConvId = conversationIdFromUrl(reopened);
+
+    const chatHeld = Promise.withResolvers();
+    const releaseChat = Promise.withResolvers();
+    let heldPayload = null;
+    const chatPattern = /\/api\/chat$/;
+    await reopened.route(chatPattern, async (route) => {
+      if (route.request().method() === 'POST' && !heldPayload) {
+        heldPayload = route.request().postDataJSON();
+        chatHeld.resolve();
+        await releaseChat.promise;
+      }
+      await route.continue();
+    });
+    const previousCount = await reopened.locator('.message.assistant').count();
+    let preMetaRefreshPromise;
+    try {
+      await reopened.locator('#prompt').fill('pre-meta manual switch');
+      await reopened.locator('#send').click();
+      await chatHeld.promise;
+      await chooseModel(reopened, 'deepseek / deepseek-v4-flash', 'Max');
+      preMetaRefreshPromise = reopened.waitForResponse(
+        (res) => res.url().includes(`/api/conversation?id=${preMetaConvId}`) && res.status() === 200,
+      );
+    } finally {
+      releaseChat.resolve();
+    }
+    try {
+      await preMetaRefreshPromise;
+      await reopened.waitForFunction(
+        ({ count, fragment }) => {
+          const nodes = [...document.querySelectorAll('.message.assistant:not(.streaming) .message-content')];
+          return nodes.length > count && nodes.at(-1)?.textContent?.includes(fragment);
+        },
+        { count: previousCount, fragment: 'reply[gpt-alt|none]: pre-meta manual switch' },
+        { timeout: 10000 },
+      );
+      await waitReady(reopened);
+    } finally {
+      await reopened.unroute(chatPattern);
+    }
+    assert.equal(heldPayload.provider, 'openai');
+    assert.equal(heldPayload.model, 'gpt-alt');
+    assert.equal(heldPayload.reasoning_effort, undefined);
+    await expectSelection(reopened, 'deepseek / deepseek-v4-flash', 'Max');
+
+    const afterPreMeta = await sendAndCapture(
+      reopened, 'after pre-meta switch', 'reply[deepseek-v4-flash|max]: after pre-meta switch',
+    );
+    assert.equal(afterPreMeta.provider, 'deepseek');
+    assert.equal(afterPreMeta.model, 'deepseek-v4-flash');
+    assert.equal(afterPreMeta.reasoning_effort, 'max');
+    await reopened.reload();
+    await waitReady(reopened);
+    await expectSelection(reopened, 'deepseek / deepseek-v4-flash', 'Max');
+
     console.log(JSON.stringify({ plainConvId, maxConvId }));
   } finally {
     await context.close();

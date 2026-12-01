@@ -79,6 +79,21 @@ class MockUpstream(BaseHTTPRequestHandler):
             self.wfile.write(error_body)
             return
 
+        if "fail-once" in last_user and payload.get("model") == "deepseek-v4-pro":
+            should_fail = False
+            with self.server.lock:
+                if last_user not in self.server.failed_once:
+                    self.server.failed_once.add(last_user)
+                    should_fail = True
+            if should_fail:
+                error_body = b'{"error":{"message":"simulated transient failure"}}'
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(error_body)))
+                self.end_headers()
+                self.wfile.write(error_body)
+                return
+
         effort_tag = payload.get("reasoning_effort") or "none"
         reply_text = f"reply[{payload.get('model')}|{effort_tag}]: {last_user}"
         stream = bool(payload.get("stream"))
@@ -330,6 +345,9 @@ def verify_api_contract(chat, upstream, mysql_client):
 
 
 def run_browser_flows(binary, backend_name, upstream, mysql_client, mysql_port, redis_port, chromium):
+    with upstream.lock:
+        upstream.calls.clear()
+        upstream.failed_once.clear()
     primary_specs = [
         ("alpha", "default-plain", "openai-completions"),
         ("openai", "gpt-alt", "openai-completions"),
@@ -340,8 +358,6 @@ def run_browser_flows(binary, backend_name, upstream, mysql_client, mysql_port, 
     username = f"restore_{uuid.uuid4().hex[:12]}"
     namespace = f"restore-browser:{uuid.uuid4().hex}"
     node_env = {**os.environ}
-    if not node_env.get("NODE_PATH") and Path("/home/furina/code/application/node_modules").is_dir():
-        node_env["NODE_PATH"] = "/home/furina/code/application/node_modules"
 
     saved_state = {}
     with SSE["chat_server"](
@@ -435,6 +451,20 @@ def run_browser_flows(binary, backend_name, upstream, mysql_client, mysql_port, 
             require(call["model"] == expected_model and call["reasoning_effort"] == expected_effort,
                     f"upstream mismatch for {prompt_text!r}: {call}")
 
+    regen_fail_calls = [(c["model"], c["reasoning_effort"]) for c in calls if c["last_user"] == "regen fail-once prompt"]
+    require(regen_fail_calls == [
+        ("gpt-alt", None),
+        ("deepseek-v4-pro", "max"),
+        ("deepseek-v4-pro", "max"),
+    ], f"expected initial gpt-alt + failed/retried deepseek-v4-pro max calls, got {regen_fail_calls}")
+
+    pre_meta_calls = [(c["model"], c["reasoning_effort"]) for c in calls if c["last_user"] == "pre-meta manual switch"]
+    require(pre_meta_calls == [("gpt-alt", None)], f"expected pre-meta send on gpt-alt, got {pre_meta_calls}")
+
+    after_pre_meta_calls = [(c["model"], c["reasoning_effort"]) for c in calls if c["last_user"] == "after pre-meta switch"]
+    require(after_pre_meta_calls == [("deepseek-v4-flash", "max")],
+            f"expected follow-up send on deepseek-v4-flash max, got {after_pre_meta_calls}")
+
     # Phase 2: restart server with retired model (`gpt-alt` removed) and effort-stripped `deepseek-v4-pro`
     retired_specs = [
         ("deepseek", "deepseek-v4-flash", "openai-completions"),
@@ -481,14 +511,16 @@ def run_backend(backend_name, binary, upstream, mysql_client, mysql_port, redis_
 
     if chromium:
         run_browser_flows(binary, backend_name, upstream, mysql_client, mysql_port, redis_port, chromium)
+    else:
+        print(f"SKIP {backend_name}/browser-model-restore (pass --chromium to run browser tests)", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reactor", type=Path)
     parser.add_argument("--proactor", type=Path)
-    parser.add_argument("--chromium", default="/home/furina/.local/bin/google-chrome",
-                        help="path to Chromium/Chrome binary (pass empty string to skip browser tests)")
+    parser.add_argument("--chromium", default=None,
+                        help="path to Chromium/Chrome binary to also run browser regressions (requires playwright-core on NODE_PATH)")
     args = parser.parse_args()
     binaries = [(name, binary.resolve()) for name, binary in
                 (("reactor", args.reactor), ("proactor", args.proactor)) if binary]
@@ -500,6 +532,7 @@ def main():
         upstream = stack.enter_context(ThreadingHTTPServer((HOST, 0), MockUpstream))
         upstream.lock = threading.Lock()
         upstream.calls = []
+        upstream.failed_once = set()
         upstream.slow_started = threading.Event()
         upstream.slow_release = threading.Event()
         thread = threading.Thread(target=upstream.serve_forever, daemon=True)
