@@ -1266,9 +1266,10 @@ function createMessageView(conversation: Conversation, message: Message) {
   if (message.role === 'user') article.textContent = message.content;
   else {
     const hasBody = Boolean(message.content.trim());
+    const showRefusal = !hasBody && message.state === 'completed' && message.finish_reason === 'refusal';
     const content = document.createElement('div');
     content.className = 'message-content';
-    renderContent(content, message.content);
+    renderContent(content, showRefusal ? '模型拒绝回答此问题。' : message.content);
     const actions = document.createElement('div');
     actions.className = 'message-actions';
     const copy = document.createElement('button');
@@ -1328,7 +1329,7 @@ function createMessageView(conversation: Conversation, message: Message) {
         : interrupted && !hasBody ? 'interrupted' : 'done';
       article.append(reasoningBlock(message, message.reasoning, state));
     }
-    if (hasBody) article.append(content);
+    if (hasBody || showRefusal) article.append(content);
     if (message.error || message.truncated || interrupted) {
       const note = document.createElement('p');
       note.className = 'truncated-note';
@@ -1971,7 +1972,7 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
         if (!retry || continuing) {
           const reply: Message = {
             ...prefix, id: flight.assistantId, state: 'completed', role: 'assistant',
-            content: flight.text.trim() ? flight.text : flight.text + '模型拒绝回答此问题。', reasoning: flight.reasoning,
+            content: flight.text, reasoning: flight.reasoning,
             finish_reason: data.finish_reason, truncated: data.truncated === true,
             error: '', interrupted: false, continue_from: undefined,
           };

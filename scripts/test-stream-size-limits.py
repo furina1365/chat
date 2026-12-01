@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -20,6 +21,7 @@ MIB = 1024 * 1024
 DONE = b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
 REASONING_PART = "思" * 21845 + "."  # Exactly 64 KiB of UTF-8.
 CONTENT_PART = "a" * 65536
+REFUSAL = b'data: {"choices":[{"delta":{},"finish_reason":"content_filter"}]}\n\ndata: [DONE]\n\n'
 
 
 def delta(**text):
@@ -71,8 +73,9 @@ class Model(BaseHTTPRequestHandler):
                 payload = delta(reasoning_content=REASONING_PART)
                 for _ in range(64):
                     self.wfile.write(payload)
-                self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"content_filter"}]}\n\n'
-                                 b'data: [DONE]\n\n')
+                self.wfile.write(REFUSAL)
+            elif case == "refusal-with-body":
+                self.wfile.write(delta(content="模型提供的拒答说明。") + REFUSAL)
             else:
                 raise ValueError(f"unknown test case: {case}")
         except (BrokenPipeError, ConnectionResetError):
@@ -183,13 +186,21 @@ CASES = {
 }
 
 
-def run_backend(name, binary, model, ports, cases):
+def run_backend(name, binary, model, ports, cases, chromium):
     failures = 0
     for case in cases:
         options, check = CASES[case]
+        browser_case = chromium and case == "refusal-at-text-limit"
         try:
-            with SUITE["chat_server"](binary, model, *ports, model_options=options) as chat:
+            with SUITE["chat_server"](binary, model, *ports, model_options=options,
+                                      serve_frontend=bool(browser_case)) as chat:
                 check(chat)
+                if browser_case:
+                    subprocess.run([
+                        "node", Path(__file__).with_name("stream-size-limits-browser.cjs"),
+                        f"http://{HOST}:{chat.port}/", chromium,
+                    ], env={**os.environ, "CHAT_TEST_SESSION_COOKIE": chat.cookie}, check=True, timeout=60)
+                    print(f"PASS {name}/browser-refusal", flush=True)
             print(f"PASS {name}/{case}", flush=True)
         except Exception as error:
             print(f"FAIL {name}/{case}: {error}", flush=True)
@@ -202,6 +213,7 @@ def main():
     parser.add_argument("--reactor", type=Path, required=True)
     parser.add_argument("--proactor", type=Path, required=True)
     parser.add_argument("--case", action="append", choices=CASES, help="run only this case (repeatable)")
+    parser.add_argument("--chromium", help="run the refusal case and its browser regression with this Chromium executable")
     args = parser.parse_args()
     backends = {name: getattr(args, name).resolve() for name in ("reactor", "proactor")}
     for name, binary in backends.items():
@@ -212,9 +224,12 @@ def main():
         if result.stdout.strip() != name:
             parser.error(f"--{name} expects a {name} binary, got {result.stdout.strip()!r}")
     cases = tuple(dict.fromkeys(args.case)) if args.case else CASES
+    if args.chromium and "refusal-at-text-limit" not in cases:
+        cases += ("refusal-at-text-limit",)
     with ExitStack() as stack, model_server() as model, ThreadPoolExecutor(max_workers=2) as pool:
         ports = SUITE["start_databases"](stack)
-        futures = [pool.submit(run_backend, name, binary, model, ports, cases) for name, binary in backends.items()]
+        futures = [pool.submit(run_backend, name, binary, model, ports, cases, args.chromium)
+                   for name, binary in backends.items()]
         failures = sum(future.result() for future in futures)
     print(f"{2 * len(cases) - failures} passed, {failures} failed")
     return int(failures > 0)

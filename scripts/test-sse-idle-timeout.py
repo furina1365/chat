@@ -341,7 +341,7 @@ def timeout_models(port):
 
 @contextmanager
 def chat_server(binary, model, mysql_port, redis_port, *, server_options=None, model_options=None, models=None,
-                namespace=None):
+                namespace=None, serve_frontend=False):
     config = server_config(mysql_port, redis_port, pool_size=4)
     config["server"].update(host=HOST, io_threads=2, worker_threads=6, business_threads=2)
     if server_options:
@@ -360,7 +360,7 @@ def chat_server(binary, model, mysql_port, redis_port, *, server_options=None, m
         excluded = f"{HOST},{excluded}" if excluded else HOST
     env["no_proxy"] = env["NO_PROXY"] = excluded
 
-    with server_process(binary, config, env=env) as (port, process, _):
+    with server_process(binary, config, env=env, serve_frontend=serve_frontend) as (port, process, _):
         def ready():
             require(process.poll() is None, f"server exited with code {process.returncode}")
             try:
