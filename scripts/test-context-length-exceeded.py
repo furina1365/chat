@@ -16,7 +16,8 @@ import uuid
 SUITE = runpy.run_path(str(Path(__file__).with_name("test-sse-idle-timeout.py")))
 HOST = SUITE["HOST"]
 require = SUITE["require"]
-TOO_LONG = "对话内容超过模型上下文长度，请新建对话继续。"
+TOO_LONG = "对话内容超过模型上下文长度，请缩短本次输入，或新建对话继续。"
+TOO_LARGE = "模型服务拒绝了过大的请求，请缩短输入后重试。"
 GENERIC = "模型服务暂时不可用，请稍后重试。"
 
 # Error bodies as returned by the respective upstreams for an over-long prompt.
@@ -39,13 +40,31 @@ REJECTIONS = {
 }
 
 
+EXPECTED = {
+    "openai-code": ("context_length_exceeded", TOO_LONG),
+    "deepseek-message": ("context_length_exceeded", TOO_LONG),
+    "responses-window": ("context_length_exceeded", TOO_LONG),
+    "anthropic-prompt": ("context_length_exceeded", TOO_LONG),
+    # A byte limit on the request body says nothing about the model's context window.
+    "payload-too-large": ("generation_failed", TOO_LARGE),
+    "other-bad-request": ("generation_failed", GENERIC),
+    "server-error": ("generation_failed", GENERIC),
+}
+SEEN = []
+
+
 class Model(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        status, payload = REJECTIONS[request["messages"][-1]["content"]]
+        question = request["messages"][-1]["content"]
+        if question not in REJECTIONS:
+            SEEN.append([message["content"] for message in request["messages"]])
+            status, payload = 200, {"choices": [{"message": {"content": "short reply"}, "finish_reason": "stop"}]}
+        else:
+            status, payload = REJECTIONS[question]
         body = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -98,12 +117,24 @@ def check_json(chat, case, code, message):
     require(saved_reply(chat, conversation)["error"] == message, f"{case}: wrong saved JSON error")
 
 
+def check_recovery(chat):
+    # A shorter follow-up in the same conversation leaves out the rejected question.
+    data, _ = chat.api("/api/conversations", 201, {"title": "recovery"})
+    conversation = data["conversation"]["id"]
+    body = {"conversation_id": conversation, "provider": "local-test", "model": "long-timeout", "stream": False}
+    chat.api("/api/chat", 502, {**body, "request_id": uuid.uuid4().hex, "content": "openai-code"})
+    follow_up = f"short follow-up {uuid.uuid4().hex}"
+    result, _ = chat.api("/api/chat", 200, {**body, "request_id": uuid.uuid4().hex, "content": follow_up})
+    require(result["reply"] == "short reply", f"follow-up did not complete: {result}")
+    contexts = [context for context in SEEN if context[-1] == follow_up]
+    require(contexts == [[follow_up]], f"follow-up context still has the rejected turn: {contexts}")
+
+
 def check_all(chat):
-    for case in REJECTIONS:
-        exceeded = case not in {"other-bad-request", "server-error"}
-        code, message = ("context_length_exceeded", TOO_LONG) if exceeded else ("generation_failed", GENERIC)
+    for case, (code, message) in EXPECTED.items():
         check_stream(chat, case, code, message)
         check_json(chat, case, code, message)
+    check_recovery(chat)
 
 
 def run_backend(name, binary, model, ports):
