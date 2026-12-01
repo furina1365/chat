@@ -107,7 +107,7 @@
 
 如果 Redis 已扣次但服务端未能确认回执，服务端返回 503 并拒绝入队，凭证次数可能已减少。Redis 回执仍有效时，沿用原请求标识可避免重复扣次。
 
-发送和重新生成需要 `provider`、`model`，可以指定 `reasoning_effort`。继续生成发送 `continue_message_id`（当前助手回复 ID）和 `continue_from`（历史返回的回复版本标识），服务端沿用原模型和思考强度。
+发送和重新生成需要 `provider`、`model`，可以指定 `reasoning_effort`。继续生成发送 `continue_message_id`（当前助手回复 ID）和 `continue_from`（历史返回的回复版本标识），服务端沿用原模型和思考强度。`GET /api/conversation`、`POST /api/conversation/select`、`GET /api/conversation/messages` 和 `GET /api/conversation/context` 返回已记录模型的助手消息时，一并返回 `provider`、`model`，记录了思考强度时另返回 `reasoning_effort`；用户消息和未记录模型的历史消息省略这些字段。
 
 `GET /api/conversation` 和 `POST /api/conversation/select` 为当前可续写的回复返回 `continue_from`。配置为 `deepseek` / `openai-completions` 的 `deepseek-flash`、`deepseek-v4-pro`、`deepseek-v4-flash` 和 `deepseek-v4-flash-vision-exp` 支持正文续写。已有正文的回复在停止、中断、失败或长度截断后可续写，直到达到正文与思考的总上限。其中三个 Flash 模型名也支持仅有思考的回复续写。续写保持用户消息和助手回复 ID，使用原问题、上下文及已保存的前缀。正在生成、版本变化或选中另一条回复时，新续写请求返回 409。
 

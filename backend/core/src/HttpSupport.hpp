@@ -150,6 +150,13 @@ inline Json Message(const history::Message &value)
           {"state", state}, {"content", value.content}, {"reasoning", value.reasoning}, {"finish_reason", value.finish_reason},
           {"error", value.error}, {"interrupted", value.state != history::MessageState::Completed},
           {"truncated", value.finish_reason == "length"}};
+  if (value.role == history::Role::Assistant && !value.generation_model.provider.empty() && !value.generation_model.model.empty())
+  {
+    result["provider"] = value.generation_model.provider;
+    result["model"] = value.generation_model.model;
+    if (!value.generation_model.reasoning_effort.empty())
+      result["reasoning_effort"] = value.generation_model.reasoning_effort;
+  }
   if (value.versions)
     result["versions"] = {{"index", value.versions->index}, {"total", value.versions->total},
         {"previous_id", value.versions->previous_id ? Json(std::to_string(*value.versions->previous_id)) : Json(nullptr)},

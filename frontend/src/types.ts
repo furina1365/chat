@@ -54,6 +54,9 @@ export interface Message {
   interrupted?: boolean;
   truncated?: boolean;
   continue_from?: string;
+  provider?: string;
+  model?: string;
+  reasoning_effort?: ReasoningEffort;
   versions?: {
     index: number;
     total: number;
@@ -77,6 +80,7 @@ export interface Conversation extends ConversationSummary {
   provider?: string;
   model?: string;
   reasoningEffort?: ReasoningEffort;
+  modelManual?: boolean;
 }
 
 export interface HistoryCursor {

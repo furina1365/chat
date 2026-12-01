@@ -611,7 +611,14 @@
       return unchanged ? existing : message;
     });
   }
-  function applyConversation(conversation, data) {
+  function latestAssistantModel(messages) {
+    for (let i = messages.length - 1; i >= 0; --i) {
+      const message = messages[i];
+      if (message?.role === "assistant" && message.provider && message.model) return message;
+    }
+    return void 0;
+  }
+  function applyConversation(conversation, data, forceModel = false) {
     conversationErrors.delete(conversation.id);
     if (!conversation.loaded) {
       const draft = readDraft(conversation.id);
@@ -625,6 +632,19 @@
     }
     Object.assign(conversation, data.conversation, { loaded: true });
     updateConversationMessages(conversation, data.messages);
+    if (forceModel || !conversation.modelManual) {
+      conversation.modelManual = false;
+      const latest = latestAssistantModel(data.messages);
+      if (latest) {
+        conversation.provider = latest.provider;
+        conversation.model = latest.model;
+        conversation.reasoningEffort = latest.reasoning_effort === "high" || latest.reasoning_effort === "max" ? latest.reasoning_effort : void 0;
+      } else {
+        conversation.provider = void 0;
+        conversation.model = void 0;
+        conversation.reasoningEffort = void 0;
+      }
+    }
     const action = pendingReplyActions.get(conversation.id);
     if (action && "answerId" in action && !pending.has(conversation.id) && !isGenerating(conversation) && !matchingPendingReplyAction(conversation)) {
       pendingReplyActions.delete(conversation.id);
@@ -1246,6 +1266,8 @@
     ++newDraftVersion;
     writeDraft(null, "");
     createError = "";
+    defaultModel = models[0] ?? null;
+    defaultReasoningEffort = void 0;
     if (activeId === null) prompt.value = "";
     switchConversation(null);
   }
@@ -1333,7 +1355,7 @@
     try {
       const data = await api("/api/conversation/select", { conversation_id: conversation.id, message_id: messageId });
       if (!conversations.includes(conversation)) return;
-      applyConversation(conversation, data);
+      applyConversation(conversation, data, true);
       notices.delete(conversation.id);
     } catch (error) {
       if (currentUser && conversations.includes(conversation) && errorCode(error) !== "session_changed") {
@@ -1598,6 +1620,7 @@
   }
   function renderReplyProgress() {
     const follow = isNearEnd();
+    syncModelSelect();
     renderMessages();
     updateComposer();
     if (follow) scrollToEnd();
@@ -1605,12 +1628,21 @@
   function modelKey(model) {
     return JSON.stringify([model.provider, model.model]);
   }
+  function matchedConversationModel(conversation) {
+    return conversation?.provider && conversation.model ? models.find((model) => model.provider === conversation.provider && model.model === conversation.model) || null : null;
+  }
   function selectedModel(conversation = currentConversation()) {
-    const choice = conversation?.provider ? conversation : defaultModel;
-    return models.find((model) => choice && model.provider === choice.provider && model.model === choice.model) || null;
+    if (conversation) return matchedConversationModel(conversation) || models[0] || null;
+    return defaultModel && models.find((model) => model.provider === defaultModel.provider && model.model === defaultModel.model) || models[0] || null;
   }
   function selectedReasoningEffort(model, conversation = currentConversation()) {
-    const effort = conversation?.provider ? conversation.reasoningEffort : defaultReasoningEffort;
+    let effort;
+    if (conversation) {
+      const matched = matchedConversationModel(conversation);
+      effort = matched && matched.provider === model.provider && matched.model === model.model ? conversation.reasoningEffort : void 0;
+    } else {
+      effort = defaultReasoningEffort;
+    }
     return effort && model.reasoning_efforts?.includes(effort) ? effort : model.reasoning_efforts?.[0];
   }
   function syncModelSelect() {
@@ -1692,6 +1724,7 @@
             conversation.provider = model.provider;
             conversation.model = model.model;
             conversation.reasoningEffort = void 0;
+            conversation.modelManual = true;
           } else {
             defaultModel = model;
             defaultReasoningEffort = void 0;
@@ -1757,6 +1790,7 @@
       conversation.provider = model.provider;
       conversation.model = model.model;
       conversation.reasoningEffort = effort;
+      conversation.modelManual = true;
     } else defaultReasoningEffort = effort;
     syncModelSelect();
   });
@@ -2042,6 +2076,7 @@
           if (typeof data.user_message_id !== "string" || typeof data.assistant_message_id !== "string") throw new Error("\u56DE\u590D\u6D88\u606F ID \u5F02\u5E38\u3002");
           flight.assistantId = data.assistant_message_id;
           if (continuing && flight.assistantId !== request.answerId) throw new Error("\u56DE\u590D\u6D88\u606F ID \u5F02\u5E38\u3002");
+          if (!continuing) conversation.modelManual = false;
           if ("content" in request) {
             clearConfirmedSend(id, request);
             if (!retry && !conversation.messages.some((message) => message.id === data.user_message_id)) {
@@ -2190,7 +2225,15 @@
         const title = Array.from(text.replace(/\s+/g, " ")).slice(0, 28).join("");
         const data = await api("/api/conversations", { title });
         if (epoch !== authEpoch || !currentUser) return;
-        conversation = { ...data.conversation, messages: [], loaded: true };
+        conversation = {
+          ...data.conversation,
+          messages: [],
+          loaded: true,
+          provider: model.provider,
+          model: model.model,
+          reasoningEffort,
+          modelManual: true
+        };
       } catch (error) {
         if (epoch === authEpoch && creation.draftVersion === newDraftVersion && errorCode(error) !== "session_changed") {
           createError = error instanceof TypeError ? "\u8FDE\u63A5\u5931\u8D25\uFF0C\u8BF7\u786E\u8BA4\u540E\u7AEF\u670D\u52A1\u53EF\u7528\u3002" : errorMessage(error);
@@ -2203,6 +2246,8 @@
         }
       }
       conversations.unshift(conversation);
+      defaultModel = models[0] ?? null;
+      defaultReasoningEffort = void 0;
       if (creation.draftVersion === newDraftVersion) {
         writeDraft(null, "");
         if (activeId === null) {
