@@ -383,6 +383,15 @@ python3 scripts/test-stream-size-limits.py \
 
 用例覆盖大量小事件、三种独立的 SSE 上限、文本恰好达上限时拒答和普通 JSON 的响应上限。通过聊天事件和历史查询核对成功终态、超限原因及保留的正文和思考。支持用 `--case` 选跑。[大小上限测试](../scripts/test-stream-size-limits.py)
 
+### 9.4.1 上下文超限回归
+
+```bash
+python3 scripts/test-context-length-exceeded.py \
+  --reactor build-reactor/server --proactor build-proactor/server
+```
+
+模拟上游按 OpenAI、DeepSeek、Responses、Anthropic 的格式拒绝超出上下文窗口的请求，另含不视为上下文超限的 413 和两种普通上游错误。流式与普通 JSON 均核对错误码、提示文字和历史中保存的失败说明，并检查超限后在原对话发送更短输入时，上下文不再包含被拒绝的问题。[上下文超限测试](../scripts/test-context-length-exceeded.py)
+
 ### 9.5 同一回复续写回归
 
 ```bash

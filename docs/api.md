@@ -127,6 +127,8 @@ DeepSeek 原生续写使用同源的 `/beta/chat/completions`。配置了代理�
 
 原始 SSE 流、单条上游 SSE 事件、解包后的正文与思考合计大小分别计量。正文与思考合计上限为 4 MiB（UTF-8 字节）。上游流超出任一上限时发送 `error`，其 `code` 为 `generation_failed`，`error` 文本说明具体上限。历史保留已接收的合规增量，回复状态为 `failed`。
 
+上游因对话超出模型上下文窗口而拒绝请求（400 或 422，错误码为 `context_length_exceeded`，或说明含 context length / context window / prompt is too long）时，SSE `error` 事件和普通 JSON 错误的 `code` 均为 `context_length_exceeded`，回复状态为 `failed`，提示缩短本次输入或新建对话。下次构建上下文时，空的失败回复连同对应的用户输入一起跳过；只要其余历史仍在模型上下文内，在原对话发送更短的输入即可继续。超限由累积历史造成时只能新建对话。上游或代理返回 413 只说明请求体超过其字节上限，`code` 为 `generation_failed`，提示缩短输入。主动停止或客户端断开后回复状态为 `interrupted`，`code` 为 `generation_failed`，不报告停止前收到的上游错误码。
+
 上游流式调用超时时，SSE 的 `error` 事件以 `code` 标明原因。连接超时为 `upstream_connect_timeout`，等待上游响应体超出空闲时限为 `upstream_idle_timeout`，达到单次调用总时限为 `upstream_timeout`。历史保存超时前已收到的正文、思考、已知结束原因和错误说明。
 
 进度约每 250ms 或累计 32KiB 保存一次；生成标识区分同一回复上的每次调用，递增 sequence 防止写入顺序颠倒。生成租约默认 5 分钟（可通过 `server.generation_lease_ms` 调整），在排队与生成活跃期间定期续期，进度保存时也会续期；进程崩溃后过期的占位在读取或新请求时标为中断，旧生成不能提交覆盖新生成。进程退出或崩溃后，已提交内容保留。历史列表使用游标，期间有更新的会话可能移到更靠前位置，客户端按 ID 去重。

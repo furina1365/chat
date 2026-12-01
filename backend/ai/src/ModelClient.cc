@@ -60,6 +60,25 @@ namespace ai
              (text.find("not support") != std::string::npos || text.find("unsupported") != std::string::npos);
     }
 
+    // 上游拒绝超出上下文窗口的请求时多为 400，错误码或说明各家不同。
+    bool ContextLengthExceeded(long status, const std::string &body)
+    {
+      if (status != 400 && status != 422) return false;
+      const auto payload = Json::parse(body, nullptr, false);
+      if (!payload.is_object()) return false;
+      const auto error = payload.find("error");
+      if (error == payload.end() || !error->is_object()) return false;
+      const auto code = error->find("code");
+      if (code != error->end() && *code == "context_length_exceeded") return true;
+      const auto message = error->find("message");
+      if (message == error->end() || !message->is_string()) return false;
+      auto text = message->get<std::string>();
+      std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+      for (const auto *phrase : {"context length", "context_length", "context window", "prompt is too long"})
+        if (text.find(phrase) != std::string::npos) return true;
+      return false;
+    }
+
     std::string PrefixUrl(const std::string &base, const char *endpoint)
     {
       auto url = std::unique_ptr<CURLU, decltype(&curl_url_cleanup)>(curl_url(), curl_url_cleanup);
@@ -382,6 +401,11 @@ namespace ai
         else if (reasoning_prefix && IsPrefixValidationError(status) && code == CURLE_OK &&
                  ReasoningPrefixRejected(transfer.body))
           error = Failure(ErrorCode::UnsupportedReasoningPrefix, "当前模型不支持从思考继续生成，请重新生成。");
+        else if (ContextLengthExceeded(status, transfer.body))
+          error = Failure(ErrorCode::ContextLengthExceeded, "对话内容超过模型上下文长度，请缩短本次输入，或新建对话继续。");
+        else if (status == 413)
+          // 413 只说明请求体超过上游或代理的字节上限，与模型上下文窗口无关。
+          error = Failure(ErrorCode::ResourceLimit, "模型服务拒绝了过大的请求，请缩短输入后重试。");
         error.http_status = static_cast<int>(status);
         return with_accounting(std::move(error));
       }

@@ -454,6 +454,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
         break;
       case ai::ErrorCode::ConnectTimeout: error_code = "upstream_connect_timeout"; break;
       case ai::ErrorCode::StreamIdleTimeout: error_code = "upstream_idle_timeout"; break;
+      case ai::ErrorCode::ContextLengthExceeded: error_code = "context_length_exceeded"; break;
       case ai::ErrorCode::UnsupportedReasoningPrefix:
         error_code = "reasoning_prefix_unsupported";
         completion.reasoning_prefix_unsupported = true;
@@ -486,6 +487,8 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
   {
     completion.state = history::MessageState::Interrupted;
     completion.error = InterruptionMessage(manual_stop, response->cancelToken()->load());
+    // 错误码跟随最终状态，停止前收到的上游错误不再对外报告。
+    if (!completion.reasoning_prefix_unsupported) error_code = "generation_failed";
   }
   ++completion.sequence;
   auto saved = history.Finish(generation, completion);
@@ -500,7 +503,8 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
     auto message = completion.error.empty() ? "生成已中断。" : completion.error;
     if (stream) response->SendEvent("error", Json{{"code", error_code}, {"error", message}}.dump(), true);
     else detail::ReplyError(response, error_status,
-                            completion.reasoning_prefix_unsupported ? error_code : "generation_failed", message);
+                            completion.reasoning_prefix_unsupported || std::string_view(error_code) == "context_length_exceeded"
+                              ? error_code : "generation_failed", message);
     return;
   }
   auto body = Meta(conversation, turn);
