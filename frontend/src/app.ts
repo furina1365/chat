@@ -543,7 +543,25 @@ function updateConversationMessages(conversation: Conversation, messages: Messag
   });
 }
 
-function applyConversation(conversation: Conversation, data: GetResponses[`/api/conversation?${string}`]) {
+function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return value === 'high' || value === 'max';
+}
+
+function latestAssistantModel(messages: readonly Message[]) {
+  for (let i = messages.length - 1; i >= 0; --i) {
+    const message = messages[i];
+    if (message?.role === 'assistant' && message.provider && message.model) {
+      return {
+        provider: message.provider,
+        model: message.model,
+        reasoningEffort: isReasoningEffort(message.reasoning_effort) ? message.reasoning_effort : undefined,
+      };
+    }
+  }
+  return undefined;
+}
+
+function applyConversation(conversation: Conversation, data: GetResponses[`/api/conversation?${string}`], forceModel = false) {
   conversationErrors.delete(conversation.id);
   if (!conversation.loaded) {
     const draft = readDraft(conversation.id);
@@ -557,6 +575,13 @@ function applyConversation(conversation: Conversation, data: GetResponses[`/api/
   }
   Object.assign(conversation, data.conversation, { loaded: true });
   updateConversationMessages(conversation, data.messages);
+  if (forceModel || !conversation.modelManual) {
+    conversation.modelManual = false;
+    const latest = latestAssistantModel(data.messages);
+    conversation.provider = latest?.provider;
+    conversation.model = latest?.model;
+    conversation.reasoningEffort = latest?.reasoningEffort;
+  }
   const action = pendingReplyActions.get(conversation.id);
   if (action && 'answerId' in action && !pending.has(conversation.id) && !isGenerating(conversation)
     && !matchingPendingReplyAction(conversation)) {
@@ -1124,6 +1149,8 @@ function newConversation() {
   ++newDraftVersion;
   writeDraft(null, '');
   createError = '';
+  defaultModel = models[0] ?? null;
+  defaultReasoningEffort = undefined;
   if (activeId === null) prompt.value = '';
   switchConversation(null);
 }
@@ -1211,7 +1238,7 @@ async function selectReply(conversation: Conversation, messageId: string, previo
   try {
     const data = await api('/api/conversation/select', { conversation_id: conversation.id, message_id: messageId });
     if (!conversations.includes(conversation)) return;
-    applyConversation(conversation, data);
+    applyConversation(conversation, data, true);
     notices.delete(conversation.id);
   } catch (error) {
     if (currentUser && conversations.includes(conversation) && errorCode(error) !== 'session_changed') {
@@ -1489,18 +1516,33 @@ function isNearEnd() {
 
 function renderReplyProgress() {
   const follow = isNearEnd();
+  syncModelSelect();
   renderMessages();
   updateComposer();
   if (follow) scrollToEnd();
 }
 
 function modelKey(model: Model) { return JSON.stringify([model.provider, model.model]); }
+function findModel(choice?: { provider?: string; model?: string } | null) {
+  return choice?.provider && choice.model
+    ? models.find((model) => model.provider === choice.provider && model.model === choice.model) || null
+    : null;
+}
+function matchedConversationModel(conversation: Conversation | undefined) {
+  return findModel(conversation);
+}
 function selectedModel(conversation = currentConversation()) {
-  const choice = conversation?.provider ? conversation : defaultModel;
-  return models.find((model) => choice && model.provider === choice.provider && model.model === choice.model) || null;
+  return (conversation ? matchedConversationModel(conversation) : findModel(defaultModel)) || models[0] || null;
 }
 function selectedReasoningEffort(model: Model, conversation = currentConversation()): ReasoningEffort | undefined {
-  const effort = conversation?.provider ? conversation.reasoningEffort : defaultReasoningEffort;
+  let effort: ReasoningEffort | undefined;
+  if (conversation) {
+    const matched = matchedConversationModel(conversation);
+    effort = matched && matched.provider === model.provider && matched.model === model.model
+      ? conversation.reasoningEffort : undefined;
+  } else {
+    effort = defaultReasoningEffort;
+  }
   return effort && model.reasoning_efforts?.includes(effort) ? effort : model.reasoning_efforts?.[0];
 }
 function syncModelSelect() {
@@ -1589,6 +1631,8 @@ function renderModelOptions() {
           conversation.provider = model.provider;
           conversation.model = model.model;
           conversation.reasoningEffort = undefined;
+          conversation.modelManual = true;
+          conversation.modelManualVersion = (conversation.modelManualVersion ?? 0) + 1;
         } else {
           defaultModel = model;
           defaultReasoningEffort = undefined;
@@ -1612,12 +1656,11 @@ async function loadModels() {
     if (!Array.isArray(data.models) || !data.models.length || !data.models.every((item) =>
       typeof item.provider === 'string' && typeof item.model === 'string' &&
       (item.reasoning_efforts === undefined || (Array.isArray(item.reasoning_efforts) &&
-        item.reasoning_efforts.every((effort) => effort === 'high' || effort === 'max'))))) {
+        item.reasoning_efforts.every(isReasoningEffort))))) {
       throw new Error('没有可用模型，请检查后端配置。');
     }
     models = data.models;
-    const defaultKey = defaultModel ? modelKey(defaultModel) : null;
-    if (!models.some((model) => modelKey(model) === defaultKey)) {
+    if (!findModel(defaultModel)) {
       defaultModel = models[0] ?? null;
       defaultReasoningEffort = undefined;
     }
@@ -1657,6 +1700,8 @@ effortSlider.addEventListener('input', () => {
     conversation.provider = model.provider;
     conversation.model = model.model;
     conversation.reasoningEffort = effort;
+    conversation.modelManual = true;
+    conversation.modelManualVersion = (conversation.modelManualVersion ?? 0) + 1;
   } else defaultReasoningEffort = effort;
   syncModelSelect();
 });
@@ -1911,6 +1956,7 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
   pending.set(id, flight);
   failures.delete(id); notices.delete(id); conversationErrors.delete(id);
   if (activeId === id) formError = '';
+  const manualVersion = conversation.modelManualVersion ?? 0;
   if (!retry && !continuing) {
     conversation.provider = request.model.provider;
     conversation.model = request.model.model;
@@ -1938,6 +1984,9 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
         if (typeof data.user_message_id !== 'string' || typeof data.assistant_message_id !== 'string') throw new Error('回复消息 ID 异常。');
         flight.assistantId = data.assistant_message_id;
         if (continuing && flight.assistantId !== request.answerId) throw new Error('回复消息 ID 异常。');
+        if (!continuing && !flight.regenerate && !retry && (conversation.modelManualVersion ?? 0) === manualVersion) {
+          conversation.modelManual = false;
+        }
         if ('content' in request) {
           clearConfirmedSend(id, request);
           if (!retry && !conversation.messages.some((message) => message.id === data.user_message_id)) {
@@ -1968,6 +2017,9 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
         if (!flight.assistantId || data.assistant_message_id !== flight.assistantId) throw new Error('回复消息 ID 异常。');
         if (!flight.text.trim() && data.finish_reason !== 'refusal') throw new Error('没有收到有效回复，请重试。');
         flight.finished = true;
+        if (flight.regenerate && !retry && (conversation.modelManualVersion ?? 0) === manualVersion) {
+          conversation.modelManual = false;
+        }
         // 同一请求的回放可能来自其他分支，当前分支由历史接口更新。
         if (!retry || continuing) {
           const reply: Message = {
@@ -2075,7 +2127,10 @@ $('#chat-form').addEventListener('submit', async (event) => {
       const title = Array.from(text.replace(/\s+/g, ' ')).slice(0, 28).join('');
       const data = await api('/api/conversations', { title });
       if (epoch !== authEpoch || !currentUser) return;
-      conversation = { ...data.conversation, messages: [], loaded: true };
+      conversation = {
+        ...data.conversation, messages: [], loaded: true,
+        provider: model.provider, model: model.model, reasoningEffort, modelManual: true,
+      };
     } catch (error) {
       if (epoch === authEpoch && creation.draftVersion === newDraftVersion && errorCode(error) !== 'session_changed') {
         createError = error instanceof TypeError ? '连接失败，请确认后端服务可用。' : errorMessage(error);
@@ -2089,6 +2144,8 @@ $('#chat-form').addEventListener('submit', async (event) => {
     }
     conversations.unshift(conversation);
     if (creation.draftVersion === newDraftVersion) {
+      defaultModel = models[0] ?? null;
+      defaultReasoningEffort = undefined;
       writeDraft(null, '');
       if (activeId === null) {
         activeId = conversation.id;
