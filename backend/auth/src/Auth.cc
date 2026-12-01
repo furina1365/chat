@@ -70,7 +70,7 @@ namespace auth
   Auth::~Auth() = default;
   Result<Registration> Auth::Register(const std::string &input, const std::string &password,
                                       const std::optional<std::string> &input_email, const std::string &turnstile_token,
-                                      const std::string &user_agent, const std::string &replaced_token)
+                                      const std::string &user_agent, const SessionReplacement &replacement)
   {
     return detail::Guard<Registration>([&]
                                        {
@@ -98,11 +98,9 @@ namespace auth
       user = detail::ReadUser(row);
       if (user.disabled || db::Text(row, 5) != hash)
         throw Error{ErrorCode::Forbidden, "账号状态已变化。"};
-      return detail::Take(impl_->CreateSession(user.id, user_agent, replaced_token));
+      return detail::Take(impl_->CreateSession(user.id, user_agent, replacement));
     });
-    if (auto *ticket = std::get_if<SessionTicket>(&session))
-      return Registration{std::move(user), delivery, std::move(*ticket)};
-    return Registration{std::move(user), delivery, std::nullopt}; });
+    return Registration{std::move(user), delivery, std::move(session)}; });
   }
   bool Auth::ChatCredentialEnabled() const { return impl_->config.turnstile.enabled; }
   Result<ChatCredential> Auth::IssueChatCredential(const AuthContext &context, const std::string &turnstile_token)
@@ -128,7 +126,7 @@ namespace auth
   }
   Result<LoginResult> Auth::Login(const std::string &input, const std::string &password,
                                   const std::string &turnstile_token, const std::string &user_agent,
-                                  const std::string &replaced_token)
+                                  const SessionReplacement &replacement)
   {
     return detail::Guard<LoginResult>([&]
                                       {
@@ -150,7 +148,7 @@ namespace auth
     auto user = detail::ReadUser(rows.values.front());
     if (user.disabled) throw Error{ErrorCode::Forbidden, "账号已停用。"};
     // 持有用户行锁直到 Redis 完成会话切换，随后由连接析构释放锁。
-    auto ticket = detail::Take(impl_->CreateSession(user.id, user_agent, replaced_token));
+    auto ticket = detail::Take(impl_->CreateSession(user.id, user_agent, replacement));
     return LoginResult{user, ticket}; });
   }
   Result<User> Auth::Get(const AuthContext &context)

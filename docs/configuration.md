@@ -104,7 +104,7 @@
 | `password_verification_seconds` | `300` | `1`–`3600`（秒）；邮箱绑定/更换/解绑前的密码复验有效期，仅对当前会话有效 |
 | `session_namespace` | `"example:auth:session"` | Redis 会话键前缀 |
 | `session_idle_seconds` | `86400` | `>= 1`（秒）；普通会话闲置过期时间，有效请求自动滑动续期 |
-| `cookie_name` | `"example_chat_session"` | `1`–`64` 位 `[A-Za-z0-9_-]`；管理后台 Cookie 名自动追加 `_admin`（闲置 1 小时过期） |
+| `cookie_name` | `"example_chat_session"` | 普通主 Cookie 名，`1`–`64` 位 `[A-Za-z0-9_-]`。普通续期 Cookie 名追加 `_renewal`，管理后台 Cookie 名追加 `_admin`（闲置 1 小时过期） |
 | `secure_cookie` | `true` | 是否设置 Cookie `Secure` 属性；**本机 HTTP 调试请设为 `false`**，HTTPS 生产环境保持 `true` |
 | `allowed_origins` | `[]` | 跨域白名单数组，填写完整来源（如 `"http://localhost:8000"`），不含路径或通配符；同源部署保持 `[]` |
 

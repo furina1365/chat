@@ -9,6 +9,7 @@ function installTurnstileFixture() {
     render(container, options) {
       const widget = document.createElement('div');
       widget.id = crypto.randomUUID();
+      widget.dataset.siteKey = options.sitekey;
       for (const [label, callback] of [
         ['通过测试验证', () => options.callback(`${options.action}-${crypto.randomUUID()}`)],
         ['模拟验证服务不可用', () => options.callback(`${options.action}-unavailable`)],
@@ -26,6 +27,63 @@ function installTurnstileFixture() {
     reset: () => {},
     remove: (id) => document.getElementById(id)?.remove(),
   };
+}
+
+async function refreshStaleConfig(browser, mode) {
+  const page = await browser.newPage();
+  try {
+    let configRequests = 0;
+    let stale = true;
+    let siteKey;
+    await page.route('**/api/auth/config', async (route) => {
+      ++configRequests;
+      const response = await route.fetch();
+      const config = await response.json();
+      siteKey = config.turnstile.site_key;
+      if (stale) {
+        config.turnstile = mode === 'retry'
+          ? { enabled: true, site_key: 'stale-site-key' }
+          : { enabled: false, site_key: '' };
+      }
+      await route.fulfill({ response, json: config });
+    });
+    await page.route(SDK, (route) => route.fulfill({
+      contentType: 'text/javascript', body: `(${installTurnstileFixture})();`,
+    }));
+    await page.goto(url);
+    if (mode === 'register') await page.locator('#auth-switch').click();
+    const submit = page.locator('#auth-submit');
+    if (mode === 'retry') {
+      await page.locator('[data-site-key="stale-site-key"]').waitFor();
+      await page.getByRole('button', { name: '模拟验证超时' }).click();
+      stale = false;
+      await page.getByRole('button', { name: '重新验证' }).click();
+    } else {
+      if (mode === 'register') {
+        await page.locator('#auth-username').fill(`stale_${crypto.randomUUID().slice(0, 8)}`);
+        await page.locator('#auth-confirm').fill(process.env.CHAT_USER_TEST_PASSWORD);
+      } else {
+        await page.locator('#auth-identifier').fill(process.env.CHAT_USER_TEST_USERNAME);
+      }
+      await page.locator('#auth-password').fill(process.env.CHAT_USER_TEST_PASSWORD);
+      await page.locator('#auth-submit:enabled').waitFor();
+      stale = false;
+      const path = `/api/auth/${mode}`;
+      const [failure] = await Promise.all([page.waitForResponse((response) => response.url().endsWith(path)), submit.click()]);
+      assert.equal(failure.status(), 403);
+      assert.equal((await failure.json()).code, 'turnstile_failed');
+    }
+    await page.locator(`[data-site-key="${siteKey}"]`).waitFor({ timeout: 5000 });
+    assert.ok(configRequests >= 2);
+    assert.equal(await submit.isEnabled(), false);
+    if (mode !== 'retry') {
+      await page.getByRole('button', { name: '通过测试验证' }).click();
+      await submit.click();
+      await page.locator('#prompt:enabled').waitFor();
+    }
+  } finally {
+    await page.close();
+  }
 }
 
 async function main() {
@@ -130,6 +188,7 @@ async function main() {
       assert.equal(tokens.length, 4);
       assert.ok(tokens.every((token) => token.startsWith('login-')));
       assert.equal(new Set(tokens).size, 4);
+      for (const scenario of ['login', 'register', 'retry']) await refreshStaleConfig(browser, scenario);
     } else {
       assert.equal(sdkRequests, 0);
       assert.equal(attempts.length, 2);

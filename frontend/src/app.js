@@ -245,6 +245,7 @@
   }
   var authConfig;
   var authConfigRequest;
+  var recoverSession = false;
   var authChallenge;
   var chatTurnstile = $("#chat-turnstile");
   var chatVerification;
@@ -346,7 +347,7 @@
   }
   function updateAuthSubmit() {
     const challengeApplies = authMode === "login" || authMode === "register";
-    $("#auth-submit").disabled = Boolean($("#auth-form").dataset.busy) || challengeApplies && (!authConfig || authConfig.turnstile.enabled && !authChallenge?.token);
+    $("#auth-submit").disabled = Boolean($("#auth-form").dataset.busy) || challengeApplies && (!authChallenge?.configured || !authConfig || authConfig.turnstile.enabled && !authChallenge.token);
   }
   function authChallengeStatus(message, retry = false) {
     updateAuthSubmit();
@@ -373,11 +374,16 @@
   }
   async function mountAuthChallenge(action) {
     clearAuthChallenge();
-    const challenge = { token: "" };
+    const challenge = { configured: false, token: "" };
     authChallenge = challenge;
     try {
-      const config = await loadAuthConfig();
-      if (authChallenge !== challenge || !config.turnstile.enabled) return;
+      const config = await loadAuthConfig(true);
+      if (authChallenge !== challenge) return;
+      challenge.configured = true;
+      if (!config.turnstile.enabled) {
+        updateAuthSubmit();
+        return;
+      }
       $("#auth-turnstile").hidden = false;
       authChallengeStatus("\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026");
       const turnstile = await loadTurnstile();
@@ -420,7 +426,7 @@
     } catch (error) {
       if (authChallenge !== challenge) return;
       $("#auth-turnstile").hidden = false;
-      authChallengeStatus(authConfig ? errorMessage(error) : "\u65E0\u6CD5\u8BFB\u53D6\u767B\u5F55\u548C\u6CE8\u518C\u8BBE\u7F6E\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
+      authChallengeStatus(challenge.configured ? errorMessage(error) : "\u65E0\u6CD5\u8BFB\u53D6\u767B\u5F55\u548C\u6CE8\u518C\u8BBE\u7F6E\uFF0C\u8BF7\u91CD\u8BD5\u3002", true);
     }
   }
   function setAuthMode(mode, message = "") {
@@ -502,6 +508,7 @@
     render();
   }
   async function startSession({ user, session_id }) {
+    recoverSession = false;
     clearAuthChallenge();
     clearChatVerification();
     currentUser = user;
@@ -628,6 +635,30 @@
       if (reauthenticate) focusAccountView("email");
     }
   }
+  async function reconcileAuthAttempt(error, registeredUsername) {
+    let session;
+    recoverSession = false;
+    try {
+      session = await api("/api/auth/me");
+    } catch (lookupError) {
+      recoverSession = errorCode(lookupError) === "unauthenticated";
+      if (!recoverSession && !registeredUsername) throw lookupError;
+    }
+    if (session && (!registeredUsername || session.user.username === registeredUsername.toLowerCase())) {
+      await startSession(session);
+      return;
+    }
+    if (registeredUsername) {
+      setAuthMode("login", "\u8D26\u53F7\u5DF2\u521B\u5EFA\uFF0C\u8BF7\u767B\u5F55\u3002");
+      $("#auth-identifier").value = registeredUsername;
+      return;
+    }
+    const message = errorCode(error) === "session_changed" ? "\u767B\u5F55\u4F1A\u8BDD\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5\u3002" : "\u64CD\u4F5C\u7ED3\u679C\u5C1A\u672A\u786E\u8BA4\uFF0C\u8BF7\u91CD\u8BD5\u3002";
+    feedback($("#auth-status"), message);
+  }
+  function shouldReconcileAuthAttempt(error) {
+    return error instanceof TypeError || ["session_changed", "outcome_unknown", "registration_session_outcome_unknown"].includes(errorCode(error) ?? "");
+  }
   $("#auth-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     if ($("#auth-form").dataset.busy) return;
@@ -642,8 +673,9 @@
     const email = $("#auth-email").value.trim();
     const code = $("#auth-code").value.trim();
     const token = authChallenge?.token;
+    const verification = { ...token ? { turnstile_token: token } : {}, ...recoverSession ? { recover_session: true } : {} };
     if (mode === "login" || mode === "register") {
-      if (!authConfig) {
+      if (!authConfig || !authChallenge?.configured) {
         feedback($("#auth-status"), "\u8BF7\u5148\u8BFB\u53D6\u767B\u5F55\u548C\u6CE8\u518C\u8BBE\u7F6E\u3002");
         return;
       }
@@ -665,7 +697,15 @@
         return;
       }
       if (mode === "login") {
-        await startSession(await api("/api/auth/login", { identifier, password, ...token ? { turnstile_token: token } : {} }));
+        let session;
+        try {
+          session = await api("/api/auth/login", { identifier, password, ...verification });
+        } catch (error) {
+          if (!shouldReconcileAuthAttempt(error)) throw error;
+          await reconcileAuthAttempt(error);
+          return;
+        }
+        await startSession(session);
         return;
       }
       let registration;
@@ -674,15 +714,20 @@
           username,
           password,
           ...email ? { email } : {},
-          ...token ? { turnstile_token: token } : {}
+          ...verification
         });
       } catch (error) {
-        if (errorCode(error) === "registration_session_failed") {
+        const failure = errorCode(error);
+        if (failure === "registration_session_failed") {
           setAuthMode("login", errorMessage(error));
           $("#auth-identifier").value = username;
           return;
         }
-        if (errorCode(error) === "registration_closed" && authConfig) {
+        if (shouldReconcileAuthAttempt(error)) {
+          await reconcileAuthAttempt(error, failure === "session_changed" || failure === "registration_session_outcome_unknown" ? username : void 0);
+          return;
+        }
+        if (failure === "registration_closed" && authConfig) {
           authConfig.registration_enabled = false;
           setAuthMode("login");
         }

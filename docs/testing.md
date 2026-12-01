@@ -79,7 +79,7 @@ cmake --build build-proactor -j
 
 Postman 回归使用 [chat 集合](../postman/collections/chat.postman_collection.json)，覆盖账号、设备、历史、幂等、SSE 与回复版本；运行方法见 [Postman 说明](../postman/README.md)。
 
-前置条件：服务已启动、注册已开放、模型上游可用，安装 Bash、curl、jq、Python 3。以下命令在同一个 Bash 会话执行，默认访问本机 HTTP，执行一次非流式生成和一次流式生成。
+前置条件为服务已启动、注册已开放、模型上游可用，并安装 Bash、curl、jq、Python 3。以下无令牌命令要求隔离测试实例设置 `auth.turnstile.enabled=false`。命令在同一个 Bash 会话执行，默认访问本机 HTTP，执行一次非流式生成和一次流式生成。
 
 ```bash
 set -euo pipefail
@@ -188,7 +188,7 @@ printf '接口冒烟测试通过，测试账号：%s\n' "$TEST_USERNAME"
 | AUTH-10 | P0 | A1 撤销 B 的设备或不存在设备；再撤销自己 | 前两项统一 404；撤销自己后原 Cookie 失效 |
 | AUTH-11 | P0 | A1 调用 `/api/auth/logout/all`，分别在两个实例访问；再以原密码登录 | A 的所有旧 Cookie 在两个实例均为 401；B 有效；原密码仍可重新登录 |
 | AUTH-12 | P0 | 错误旧密码修改密码，再用正确旧密码修改 | 错误旧密码 401；成功后所有设备重新登录，旧密码失败、新密码成功 |
-| AUTH-13 | P1 | 缩短测试配置中的闲置会话时间；分别静置和持续访问，并模拟已登录超过 7 天 | 闲置超时后 401；持续访问可续期，普通 Cookie 由浏览器保留至登录设定的上限；登录超过 7 天仍可使用；过期会话不出现在设备列表 |
+| AUTH-13 | P1 | 缩短闲置会话时间，分别静置和持续访问。用浏览器等待升级前签发的短期主 Cookie 实际到期 | 闲置超时后返回 401，过期会话从设备列表移除。持续访问延长闲置期限，主 Cookie 到期后由续期 Cookie 恢复会话 |
 | MAIL-01 | P0 | 未验证密码就发送、绑定、解绑邮箱；A1 验证后由 A2 操作 | 均为 403 `reauthentication_required`；A1 验证不授权 A2 |
 | MAIL-02 | P0 | A1 验证密码、发送验证码、正确绑定，再用邮箱登录 | 验证返回 expires_in；验证码可达；成功后 user.email 更新，邮箱登录成功 |
 | MAIL-03 | P1 | 验证超时后操作邮箱；修改密码后重新登录再操作 | 邮箱操作要求再次验证；单纯验证过期不使登录会话失效 |
@@ -427,7 +427,7 @@ NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-chat-credenti
 
 ### 9.8 普通账号切换回归
 
-HTTP 用例验证切换失败保留会话和短期访问凭证，成功只撤销被替换的普通会话，以及普通会话按闲置时间续期和到期。浏览器用例验证旧页草稿和待重试生成被拦下，延迟返回的会话读取和退出响应无法改变新会话。
+HTTP 用例验证切换失败保留会话和短期访问凭证，成功撤销被替换的普通会话。并发登录和注册用例验证晚到的响应返回 `409 session_changed`，以及收到 401 后可以重新验证登录。Redis 故障注入覆盖会话写入成功但确认丢失、重试失败时的 API 结果。浏览器用例覆盖主 Cookie 实际到期后的续期、旧页草稿和待重试生成、延迟响应、会话切换后的恢复和重新登录。
 
 ```bash
 NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-account-switch.py \
@@ -437,7 +437,7 @@ NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-account-switc
 
 ### 9.9 普通登录 Turnstile 回归
 
-HTTP 用例覆盖登录动作令牌、失败后保留现有会话、退出后重新验证、限流先于 Siteverify、登录时签发初始短期访问凭证，以及慢速验证期间读取历史和会话。浏览器用例覆盖验证组件加载与重试、密码错误、首条消息、刷新与新标签页恢复登录和退出后重新登录。
+HTTP 用例覆盖登录动作令牌、失败后保留现有会话、退出后重新验证、限流先于 Siteverify、登录时签发初始短期访问凭证，以及慢速验证期间读取历史和会话。浏览器用例覆盖验证组件加载与重试、登录和注册失败后的公开设置刷新、手动重试读取新 Site Key、密码错误、首条消息、刷新与新标签页恢复登录和退出后重新登录。
 
 ```bash
 NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-user-login-turnstile.py \

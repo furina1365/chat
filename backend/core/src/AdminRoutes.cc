@@ -49,9 +49,7 @@ void RegisterAdminRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit
   router.Add("POST", "/api/admin/login", ApiHandler(auth, submit_login, config, Access::Public,
       [&auth, config](const auto &, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"password", "turnstile_token"});
-    const auto submitted_token = body.find("turnstile_token");
-    const auto token = submitted_token != body.end() && submitted_token->is_string() ? submitted_token->get<std::string>() : "";
-    auto ticket = detail::Take(auth.LoginAdmin(detail::String(body, "password"), token));
+    auto ticket = detail::Take(auth.LoginAdmin(detail::String(body, "password"), detail::TurnstileToken(body)));
     detail::Cookie(response, config, ticket.token, config.session_idle_timeout.count());
     response->Reply("200 OK", "{\"ok\":true}");
   }));

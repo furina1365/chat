@@ -17,7 +17,7 @@ namespace auth
     std::string dummy_hash;
     Impl(db::MySql &mysql, db::Redis &redis, const Config &config);
     Result<SessionTicket> CreateSession(UserId user_id, const std::string &user_agent,
-                                        const std::string &replaced_token);
+                                        const SessionReplacement &replacement);
     Status RevokeAll(UserId user_id);
     Status SendCode(UserId user_id, const std::string &email, EmailPurpose purpose);
     Status ConsumeCode(UserId user_id, const std::string &email, EmailPurpose purpose, const std::string &code);

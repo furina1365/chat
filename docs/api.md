@@ -35,7 +35,11 @@
 
 注册自动登录和普通登录成功时，撤销请求原先携带的普通会话及其短期访问凭证。登录失败保留原会话。其他设备和同一浏览器的管理会话保持有效。聊天页面从注册、登录或 `/api/auth/me` 读取 `session_id`，并用 `X-Chat-Session` 将后续受保护请求绑定到同一会话。此请求头可选，提交时若与有效 Cookie 所代表的会话不同，返回 `409 session_changed`。实际鉴权使用 HttpOnly Cookie。
 
-普通 Cookie 在建立会话时设置，浏览器保留上限为 400 天，有效请求在服务端续期闲置时间。退出、撤销和改密在服务端使相关会话失效，浏览器可能继续携带失效 Cookie，直到重新登录或 Cookie 到期。普通业务与退出响应不改写 Cookie，因此旧会话的响应晚到时，浏览器仍使用新会话。
+建立会话时设置普通主 Cookie，浏览器保留上限为 400 天。有效请求在 Redis 续期闲置时间，并用主 Cookie 名加 `_renewal` 设置闲置期限相同的续期 Cookie。客户端应保留两个 Cookie。服务端优先使用主 Cookie，主 Cookie 缺失时才使用续期 Cookie，因此升级前签发的主 Cookie 到期后仍可恢复已续期的会话。只有注册或登录成功写入普通主 Cookie。退出、撤销和改密会使相关 Redis 会话失效。
+
+同时提交多个登录或注册请求时，前一个成功切换会话后，仍带同一旧 Cookie 的请求在五分钟内收到 `409 session_changed`。客户端用 `/api/auth/me` 查询实际会话。收到 200 时恢复该会话，收到 401 时可以重新验证并手动发送新的注册或登录请求，附带可选字段 `recover_session: true`。此字段允许客户端携带已被切换的旧 Cookie 发起恢复。请求带有有效会话时按正常流程替换它。
+
+登录返回 `503 outcome_unknown` 时查询 `/api/auth/me` 确认浏览器状态。注册已创建账号但自动登录结果未确认时返回 `503 registration_session_outcome_unknown`，并附上 `user` 和 `email_delivery`。如果注册的自动登录与另一次切换冲突，返回 `409 session_changed`，也附上已创建的 `user` 和 `email_delivery`。两个场景都通过 `/api/auth/me` 确认新账号是否已登录。需要重新登录时使用已创建的账号。
 
 `turnstile.enabled` 同时控制注册、普通登录、管理登录和聊天生成的人机验证。关闭总开关时，注册、登录和聊天生成均可直接进行。注册是否开放由 `registration_enabled` 单独决定，关闭注册时返回 403 `registration_closed`。
 

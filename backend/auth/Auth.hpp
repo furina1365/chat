@@ -30,7 +30,7 @@ namespace auth
     // 账号确认创建后，分别报告邮件投递和自动登录结果。
     Result<Registration> Register(const std::string &username, const std::string &password,
                                   const std::optional<std::string> &email, const std::string &turnstile_token,
-                                  const std::string &user_agent, const std::string &replaced_token);
+                                  const std::string &user_agent, const SessionReplacement &replacement);
     // 从 Turnstile 队列调用。核销单次挑战后才能执行受保护的操作。
     bool ChatCredentialEnabled() const;
     Result<ChatCredential> IssueChatCredential(const AuthContext &context, const std::string &turnstile_token);
@@ -38,7 +38,7 @@ namespace auth
     Status AdmitChat(const AuthContext &context, const ChatAdmission &admission);
     Result<LoginResult> Login(const std::string &identifier, const std::string &password,
                               const std::string &turnstile_token, const std::string &user_agent,
-                              const std::string &replaced_token);
+                              const SessionReplacement &replacement);
 
     // 校验会话并原子续期；受保护操作的身份均来自此接口。
     Result<AuthContext> Authenticate(const std::string &token, const std::string &user_agent = {});

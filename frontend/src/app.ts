@@ -197,11 +197,13 @@ function feedback(target: HTMLElement, message: string, success = false) {
 
 let authConfig: AuthConfig | undefined;
 let authConfigRequest: Promise<AuthConfig> | undefined;
+let recoverSession = false;
 type AuthChallengeAction = Extract<AuthMode, 'login' | 'register'>;
 
 interface AuthChallenge {
   api?: TurnstileApi;
   widgetId?: string;
+  configured: boolean;
   token: string;
 }
 let authChallenge: AuthChallenge | undefined;
@@ -305,7 +307,7 @@ async function verifyChatForRequest(epoch: number, signal: AbortSignal): Promise
 function updateAuthSubmit() {
   const challengeApplies = authMode === 'login' || authMode === 'register';
   $('#auth-submit').disabled = Boolean($('#auth-form').dataset.busy) ||
-    (challengeApplies && (!authConfig || (authConfig.turnstile.enabled && !authChallenge?.token)));
+    (challengeApplies && (!authChallenge?.configured || !authConfig || (authConfig.turnstile.enabled && !authChallenge.token)));
 }
 
 function authChallengeStatus(message: string, retry = false) {
@@ -333,11 +335,13 @@ function resetAuthChallenge(message: string) {
 
 async function mountAuthChallenge(action: AuthChallengeAction) {
   clearAuthChallenge();
-  const challenge: AuthChallenge = { token: '' };
+  const challenge: AuthChallenge = { configured: false, token: '' };
   authChallenge = challenge;
   try {
-    const config = await loadAuthConfig();
-    if (authChallenge !== challenge || !config.turnstile.enabled) return;
+    const config = await loadAuthConfig(true);
+    if (authChallenge !== challenge) return;
+    challenge.configured = true;
+    if (!config.turnstile.enabled) { updateAuthSubmit(); return; }
     $('#auth-turnstile').hidden = false;
     authChallengeStatus('正在加载人机验证…');
     const turnstile = await loadTurnstile();
@@ -375,7 +379,7 @@ async function mountAuthChallenge(action: AuthChallengeAction) {
   } catch (error) {
     if (authChallenge !== challenge) return;
     $('#auth-turnstile').hidden = false;
-    authChallengeStatus(authConfig ? errorMessage(error) : '无法读取登录和注册设置，请重试。', true);
+    authChallengeStatus(challenge.configured ? errorMessage(error) : '无法读取登录和注册设置，请重试。', true);
   }
 }
 
@@ -433,6 +437,7 @@ function signedOut(message = '') {
   render();
 }
 async function startSession({ user, session_id }: AuthenticatedSession) {
+  recoverSession = false;
   clearAuthChallenge();
   clearChatVerification();
   currentUser = user;
@@ -559,6 +564,32 @@ async function withForm(form: HTMLFormElement, target: HTMLElement, action: () =
     if (reauthenticate) focusAccountView('email');
   }
 }
+async function reconcileAuthAttempt(error: unknown, registeredUsername?: string) {
+  let session: AuthenticatedSession | undefined;
+  recoverSession = false;
+  try {
+    session = await api('/api/auth/me');
+  } catch (lookupError) {
+    recoverSession = errorCode(lookupError) === 'unauthenticated';
+    if (!recoverSession && !registeredUsername) throw lookupError;
+  }
+  if (session && (!registeredUsername || session.user.username === registeredUsername.toLowerCase())) {
+    await startSession(session);
+    return;
+  }
+  if (registeredUsername) {
+    setAuthMode('login', '账号已创建，请登录。');
+    $('#auth-identifier').value = registeredUsername;
+    return;
+  }
+  const message = errorCode(error) === 'session_changed' ? '登录会话已变化，请重试。' : '操作结果尚未确认，请重试。';
+  feedback($('#auth-status'), message);
+}
+
+function shouldReconcileAuthAttempt(error: unknown) {
+  return error instanceof TypeError || ['session_changed', 'outcome_unknown', 'registration_session_outcome_unknown'].includes(errorCode(error) ?? '');
+}
+
 $('#auth-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   if ($('#auth-form').dataset.busy) return;
@@ -570,8 +601,9 @@ $('#auth-form').addEventListener('submit', async (event) => {
   const email = $('#auth-email').value.trim();
   const code = $('#auth-code').value.trim();
   const token = authChallenge?.token;
+  const verification = { ...(token ? { turnstile_token: token } : {}), ...(recoverSession ? { recover_session: true } : {}) };
   if (mode === 'login' || mode === 'register') {
-    if (!authConfig) { feedback($('#auth-status'), '请先读取登录和注册设置。'); return; }
+    if (!authConfig || !authChallenge?.configured) { feedback($('#auth-status'), '请先读取登录和注册设置。'); return; }
     if (authConfig.turnstile.enabled && !token) { feedback($('#auth-status'), '请先完成人机验证。'); return; }
     if (authChallenge) authChallenge.token = '';
   }
@@ -587,20 +619,32 @@ $('#auth-form').addEventListener('submit', async (event) => {
       return;
     }
     if (mode === 'login') {
-      await startSession(await api('/api/auth/login', { identifier, password, ...(token ? { turnstile_token: token } : {}) }));
+      let session: AuthenticatedSession;
+      try { session = await api('/api/auth/login', { identifier, password, ...verification }); }
+      catch (error) {
+        if (!shouldReconcileAuthAttempt(error)) throw error;
+        await reconcileAuthAttempt(error);
+        return;
+      }
+      await startSession(session);
       return;
     }
     let registration: Registration;
     try {
       registration = await api('/api/auth/register', { username, password,
-        ...(email ? { email } : {}), ...(token ? { turnstile_token: token } : {}) });
+        ...(email ? { email } : {}), ...verification });
     } catch (error) {
-      if (errorCode(error) === 'registration_session_failed') {
+      const failure = errorCode(error);
+      if (failure === 'registration_session_failed') {
         setAuthMode('login', errorMessage(error));
         $('#auth-identifier').value = username;
         return;
       }
-      if (errorCode(error) === 'registration_closed' && authConfig) {
+      if (shouldReconcileAuthAttempt(error)) {
+        await reconcileAuthAttempt(error, failure === 'session_changed' || failure === 'registration_session_outcome_unknown' ? username : undefined);
+        return;
+      }
+      if (failure === 'registration_closed' && authConfig) {
         authConfig.registration_enabled = false;
         setAuthMode('login');
       }

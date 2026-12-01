@@ -45,7 +45,7 @@ class Siteverify(BaseHTTPRequestHandler):
         if token.startswith("slow"):
             self.server.started.set()
             self.server.release.wait(5)
-        if token.startswith("login-slow-"):
+        if token.startswith(("login-slow-", "register-slow-")):
             self.server.login_waiting.wait(4)
             self.server.login_release.wait(5)
         if token.startswith("duplicate"):

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright-core');
 
-const [url, executablePath] = process.argv.slice(2);
+const [url, executablePath, scenario] = process.argv.slice(2);
 const first = process.env.CHAT_FIRST_ACCOUNT;
 const second = process.env.CHAT_SECOND_ACCOUNT;
 const password = process.env.CHAT_PASSWORD;
@@ -118,12 +118,100 @@ async function oldResponseAfterSwitch(browser, logout = false) {
   }
 }
 
+async function legacyCookieRenews(browser) {
+  const context = await browser.newContext();
+  try {
+    const response = await context.request.post(`${url}api/auth/login`, {
+      headers: { 'X-Chat-Request': '1' }, data: { identifier: first, password },
+    });
+    assert.equal(response.status(), 200);
+    const [primary] = await context.cookies(url);
+    assert.ok(primary.httpOnly);
+    const originalDeadline = Math.floor(Date.now() / 1000) + 2;
+    await context.addCookies([{ ...primary, expires: originalDeadline }]);
+
+    assert.equal(await currentAccount(context), first);
+    await new Promise((resolve) => setTimeout(resolve, originalDeadline * 1000 - Date.now() + 200));
+    const remaining = await context.cookies(url);
+    assert.ok(remaining.every((cookie) => cookie.name !== primary.name));
+    assert.equal(await currentAccount(context), first);
+    assert.ok(remaining.some((cookie) => cookie.name === `${primary.name}_renewal` && cookie.httpOnly));
+  } finally {
+    await context.close();
+  }
+}
+
+async function reconcileOverlappingAuth(browser, scenario) {
+  const lostResponse = scenario === 'lost';
+  const registration = scenario === 'register';
+  const path = registration ? '/api/auth/register' : '/api/auth/login';
+  const created = `created_${crypto.randomUUID().slice(0, 8)}`;
+  const context = await browser.newContext();
+  const winner = lostResponse ? await browser.newContext() : context;
+  try {
+    const latePage = await loginForm(context);
+    await login(await loginForm(context), first);
+    const cookies = await context.cookies(url);
+    if (lostResponse) await winner.addCookies(cookies);
+    const replacement = await winner.request.post(`${url}api/auth/login`, {
+      headers: { 'X-Chat-Request': '1' }, data: { identifier: second, password },
+    });
+    assert.equal(replacement.status(), 200);
+
+    const attempts = [];
+    latePage.on('request', (request) => {
+      if (request.url().endsWith(path)) attempts.push(request.postDataJSON());
+    });
+    await latePage.route(`**${path}`, async (route) => {
+      const headers = await route.request().allHeaders();
+      headers.cookie = cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
+      const response = await route.fetch({ headers });
+      await route.fulfill({ response });
+    }, { times: 1 });
+    if (registration) {
+      await latePage.locator('#auth-switch').click();
+      await latePage.locator('#auth-username').fill(created);
+      await latePage.locator('#auth-confirm').fill(password);
+    } else {
+      await latePage.locator('#auth-identifier').fill(first);
+    }
+    await latePage.locator('#auth-password').fill(password);
+    const observedMe = latePage.waitForResponse((response) => response.url().endsWith('/api/auth/me'));
+    await latePage.locator('#auth-submit').click();
+    assert.equal((await observedMe).status(), lostResponse ? 401 : 200);
+    if (registration) {
+      await latePage.getByText('账号已创建，请登录。').waitFor();
+      assert.equal(await latePage.locator('#auth-identifier').inputValue(), created);
+      assert.equal(await currentAccount(context), second);
+      await login(latePage, created);
+      assert.equal(await currentAccount(context), created);
+    } else if (lostResponse) {
+      await latePage.getByText('登录会话已变化，请重试。').waitFor();
+      await login(latePage, first);
+      assert.equal(await currentAccount(context), first);
+      assert.equal(await currentAccount(winner), second);
+      assert.deepEqual(attempts.map((body) => body.recover_session), [undefined, true]);
+    } else {
+      await account(latePage, second);
+      assert.equal(await currentAccount(context), second);
+      assert.deepEqual(attempts.map((body) => body.recover_session), [undefined]);
+    }
+  } finally {
+    await context.close();
+    if (lostResponse) await winner.close();
+  }
+}
+
 async function main() {
   const browser = await chromium.launch({ executablePath, headless: true });
   try {
-    await staleDraftAndRetry(browser);
-    await oldResponseAfterSwitch(browser);
-    await oldResponseAfterSwitch(browser, true);
+    if (scenario === 'legacy') await legacyCookieRenews(browser);
+    else {
+      await staleDraftAndRetry(browser);
+      await oldResponseAfterSwitch(browser);
+      await oldResponseAfterSwitch(browser, true);
+      for (const scenario of ['restored', 'lost', 'register']) await reconcileOverlappingAuth(browser, scenario);
+    }
   } finally {
     await browser.close();
   }

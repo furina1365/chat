@@ -51,8 +51,8 @@
 
 ### R6 会话按闲置时间到期并续期
 
-- 保证：有效普通会话在服务端认证时延长闲置有效期。闲置到期后须重新登录，已撤销会话不能通过续期恢复。普通 Cookie 的浏览器保留上限为 400 天。
-- 依据：`backend/auth/Config.hpp` 的 `Config`；`backend/auth/Auth.hpp` 的 `Auth::Authenticate` 注释；`backend/auth/src/Session.cc` 的 `Auth::Impl::CreateSession`、`Auth::Authenticate`（默认闲置 24 小时）。
+- 有效普通会话在服务端认证时延长闲置有效期。普通主 Cookie 的浏览器保留上限为 400 天。主 Cookie 到期后，浏览器仍可使用有效的 `<cookie_name>_renewal` Cookie 继续会话。闲置到期或撤销后须重新登录。
+- 依据为 `backend/auth/src/Session.cc` 的 `Auth::Authenticate` 和 `backend/core/src/Api.cc` 的 `ApiHandler`。
 - 来源：明确写在代码里的
 
 ### R7 查询自己的账号信息
