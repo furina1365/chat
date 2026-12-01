@@ -104,6 +104,46 @@ function enhanceCodeBlocks(fragment: DocumentFragment) {
       toolbar.append(label, toggle);
       pre.replaceWith(panel);
       panel.append(toolbar, pre);
+    } else {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'code-block';
+      const header = document.createElement('div');
+      header.className = 'code-header';
+      const lang = document.createElement('span');
+      lang.className = 'code-lang';
+      lang.textContent = language || 'text';
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'code-copy';
+      copy.textContent = '复制';
+      copy.setAttribute('aria-label', '复制代码');
+      let resetTimer: number | undefined;
+      copy.addEventListener('click', async () => {
+        try {
+          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(source);
+          else {
+            const field = document.createElement('textarea');
+            field.value = source;
+            field.style.position = 'fixed';
+            field.style.opacity = '0';
+            document.body.append(field);
+            field.select();
+            const ok = document.execCommand('copy');
+            field.remove();
+            if (!ok) throw new Error('copy failed');
+          }
+          copy.textContent = '已复制';
+          clearTimeout(resetTimer);
+          resetTimer = window.setTimeout(() => { copy.textContent = '复制'; }, 1600);
+        } catch {
+          copy.textContent = '复制失败';
+          clearTimeout(resetTimer);
+          resetTimer = window.setTimeout(() => { copy.textContent = '复制'; }, 1600);
+        }
+      });
+      header.append(lang, copy);
+      pre.replaceWith(wrapper);
+      wrapper.append(header, pre);
     }
   }
 }

@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#fcfcfb">
+  <meta name="theme-color" content="#ffffff">
   <title>Chat · 新对话</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/vendor/katex.css">
@@ -13,6 +13,10 @@
 
 <body>
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="icon-brand" viewBox="0 0 32 32">
+      <path fill-rule="evenodd" clip-rule="evenodd" fill="currentColor" stroke="none"
+        d="M16 2.5A13.5 13.5 0 1 0 16 29.5 13.5 13.5 0 0 0 16 2.5Zm2.8 4.4a6.7 6.7 0 1 0 0 13.4 6.7 6.7 0 0 0 0-13.4Z" />
+    </symbol>
     <symbol id="icon-chevron-down" viewBox="0 0 24 24">
       <path d="m6 9 6 6 6-6" />
     </symbol>
@@ -27,7 +31,7 @@
       <path d="M12 5v14M5 12h14" />
     </symbol>
     <symbol id="icon-stop" viewBox="0 0 24 24">
-      <rect x="6" y="6" width="12" height="12" rx="2" />
+      <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none" />
     </symbol>
     <symbol id="icon-arrow" viewBox="0 0 24 24">
       <path d="M12 19V5m-6 6 6-6 6 6" />
@@ -67,19 +71,30 @@
     <symbol id="icon-logout" viewBox="0 0 24 24">
       <path d="M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4m5-13 5 5-5 5M8 12h11" />
     </symbol>
+    <symbol id="icon-sun" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 3v2m0 14v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M3 12h2m14 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
+    </symbol>
+    <symbol id="icon-moon" viewBox="0 0 24 24">
+      <path d="M20.35 14.35A8.5 8.5 0 0 1 9.65 3.65a8.5 8.5 0 1 0 10.7 10.7Z" />
+    </symbol>
+    <symbol id="icon-edit" viewBox="0 0 24 24">
+      <path d="M12 20h9M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+    </symbol>
   </svg>
   <section class="auth-screen" id="auth-screen" aria-labelledby="auth-title" hidden>
     <div class="auth-card">
-      <a class="auth-brand" href="#">Chat<span>让想法继续。</span></a>
-      <h1 id="auth-title">欢迎回来</h1>
-      <p class="auth-intro" id="auth-intro">登录后，继续你的对话。</p>
-      <form id="auth-form" class="account-form">
-        <label id="auth-username-label" hidden>用户名<input id="auth-username" autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z][A-Za-z0-9_]{2,31}"></label>
-        <label id="auth-identifier-label">用户名或邮箱<input id="auth-identifier" autocomplete="username" maxlength="254" required></label>
-        <label id="auth-email-label" hidden>邮箱<span id="auth-email-hint">可选，验证后可用于登录和找回密码。</span><input id="auth-email" type="email" autocomplete="email" maxlength="254"></label>
-        <label id="auth-code-label" hidden>邮箱验证码<input id="auth-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
-        <label id="auth-password-label">密码<input id="auth-password" type="password" autocomplete="current-password" maxlength="128" required></label>
-        <label id="auth-confirm-label" hidden>确认密码<input id="auth-confirm" type="password" autocomplete="new-password" maxlength="128"></label>
+      <a class="auth-brand" href="#">
+        <span class="brand-mark" aria-hidden="true"><svg><use href="#icon-brand" /></svg></span>
+        <strong class="brand-wordmark">Chat</strong>
+      </a>
+      <div class="auth-header">
+        <h1 id="auth-title">欢迎回来</h1>
+        <p class="auth-intro" id="auth-intro" hidden></p>
+      </div>
+      <form id="auth-form" class="account-form" data-auth-mode="login">
+        <label id="auth-identifier-label">用户名或邮箱<input id="auth-identifier" name="username" autocomplete="username" maxlength="254" required></label>
+        <label id="auth-password-label">密码<input id="auth-password" name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
         <div id="auth-turnstile" hidden>
           <div id="auth-turnstile-widget"></div>
           <p id="auth-turnstile-status" role="status" aria-live="polite"></p>
@@ -88,6 +103,51 @@
         <p id="auth-status" role="status" aria-live="polite"></p>
         <button class="primary-button" id="auth-submit" type="submit">登录</button>
       </form>
+      <template id="auth-form-login">
+        <form id="auth-form" class="account-form" data-auth-mode="login">
+          <label id="auth-identifier-label">用户名或邮箱<input id="auth-identifier" name="username" autocomplete="username" maxlength="254" required></label>
+          <label id="auth-password-label">密码<input id="auth-password" name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+          <div id="auth-turnstile" hidden>
+            <div id="auth-turnstile-widget"></div>
+            <p id="auth-turnstile-status" role="status" aria-live="polite"></p>
+            <button class="text-button" id="auth-turnstile-retry" type="button" hidden>重新验证</button>
+          </div>
+          <p id="auth-status" role="status" aria-live="polite"></p>
+          <button class="primary-button" id="auth-submit" type="submit">登录</button>
+        </form>
+      </template>
+      <template id="auth-form-register">
+        <form id="auth-form" class="account-form" data-auth-mode="register">
+          <label id="auth-username-label">用户名<input id="auth-username" name="username" autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z][A-Za-z0-9_]{2,31}" required></label>
+          <label id="auth-email-label">邮箱<span id="auth-email-hint">可选，验证后可用于登录和找回密码。</span><input id="auth-email" name="email" type="email" autocomplete="email" maxlength="254"></label>
+          <label id="auth-password-label">密码<input id="auth-password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" placeholder="8–128 个字符" required></label>
+          <label id="auth-confirm-label">确认密码<input id="auth-confirm" name="confirm_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+          <div id="auth-turnstile" hidden>
+            <div id="auth-turnstile-widget"></div>
+            <p id="auth-turnstile-status" role="status" aria-live="polite"></p>
+            <button class="text-button" id="auth-turnstile-retry" type="button" hidden>重新验证</button>
+          </div>
+          <p id="auth-status" role="status" aria-live="polite"></p>
+          <button class="primary-button" id="auth-submit" type="submit">创建账号</button>
+        </form>
+      </template>
+      <template id="auth-form-forgot">
+        <form id="auth-form" class="account-form" data-auth-mode="forgot">
+          <label id="auth-email-label">邮箱<input id="auth-email" name="email" type="email" autocomplete="email" maxlength="254" required></label>
+          <p id="auth-status" role="status" aria-live="polite"></p>
+          <button class="primary-button" id="auth-submit" type="submit">发送找回验证码</button>
+        </form>
+      </template>
+      <template id="auth-form-reset">
+        <form id="auth-form" class="account-form" data-auth-mode="reset">
+          <label id="auth-email-label">邮箱<input id="auth-email" name="email" type="email" autocomplete="email" maxlength="254" required></label>
+          <label id="auth-code-label">邮箱验证码<input id="auth-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+          <label id="auth-password-label">密码<input id="auth-password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" placeholder="8–128 个字符" required></label>
+          <label id="auth-confirm-label">确认密码<input id="auth-confirm" name="confirm_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+          <p id="auth-status" role="status" aria-live="polite"></p>
+          <button class="primary-button" id="auth-submit" type="submit">重置密码</button>
+        </form>
+      </template>
       <div class="auth-links">
         <button class="text-button" id="auth-switch" type="button">创建账号</button>
         <span id="auth-registration-closed" hidden>暂未开放注册</span>
@@ -99,14 +159,19 @@
   <div class="app-shell" hidden>
     <aside class="sidebar" id="sidebar" aria-label="会话导航">
       <header class="sidebar-header">
+        <a class="brand" href="#" id="brand">
+          <span class="brand-mark" aria-hidden="true"><svg><use href="#icon-brand" /></svg></span>
+          <span>Chat</span>
+        </a>
         <button class="icon-button" id="close-sidebar" title="收起侧栏" aria-label="收起侧栏"><svg>
             <use href="#icon-panel" />
           </svg></button>
-        <a class="brand" href="#" id="brand">Chat</a>
       </header>
-      <button class="new-chat" id="new-chat"><svg>
-          <use href="#icon-plus" />
-        </svg>新对话</button>
+      <div class="sidebar-action">
+        <button class="new-chat" id="new-chat"><svg>
+            <use href="#icon-plus" />
+          </svg>新对话</button>
+      </div>
       <div class="history-section">
         <h2>最近对话</h2>
         <nav id="conversation-list" aria-label="历史对话"></nav>
@@ -115,17 +180,19 @@
       </div>
       <div class="sidebar-account">
         <div class="token-usage" role="status" aria-live="polite">
-          <div>最近 24 小时已确认用量</div>
-          <div>
+          <div class="token-usage-heading">24 小时 Token 用量</div>
+          <div class="token-usage-item">
             <div class="token-usage-row">
-              <span>个人 Token 额度</span><span id="personal-token-usage">正在读取…</span>
+              <span>个人</span><span id="personal-token-usage">正在读取…</span>
             </div>
+            <div class="token-bar" aria-hidden="true"><span id="personal-token-bar"></span></div>
             <p id="personal-token-usage-details" hidden></p>
           </div>
-          <div>
+          <div class="token-usage-item">
             <div class="token-usage-row">
-              <span>全站 Token 额度</span><span id="site-token-usage">正在读取…</span>
+              <span>全站</span><span id="site-token-usage">正在读取…</span>
             </div>
+            <div class="token-bar" aria-hidden="true"><span id="site-token-bar"></span></div>
             <p id="site-token-usage-details" hidden></p>
           </div>
         </div>
@@ -140,7 +207,7 @@
           <button type="button" data-account-view="email"><svg aria-hidden="true"><use href="#icon-mail" /></svg>邮箱</button>
           <button type="button" data-account-view="devices"><svg aria-hidden="true"><use href="#icon-devices" /></svg>已登录设备</button>
           <hr>
-          <button type="button" id="menu-logout"><svg aria-hidden="true"><use href="#icon-logout" /></svg>退出登录</button>
+          <button type="button" id="menu-logout" class="menu-danger"><svg aria-hidden="true"><use href="#icon-logout" /></svg>退出登录</button>
         </nav>
       </div>
     </aside>
@@ -152,13 +219,18 @@
             <use href="#icon-panel" />
           </svg></button>
         <span id="conversation-title">新对话</span>
-        <button class="text-button" id="rename-conversation" type="button" hidden>重命名</button>
+        <div class="topbar-actions">
+          <button class="ghost-button" id="rename-conversation" type="button" hidden><svg aria-hidden="true"><use href="#icon-edit" /></svg>重命名</button>
+          <button class="icon-button theme-toggle" id="theme-toggle" type="button" title="切换深色模式" aria-label="切换深色模式">
+            <svg class="theme-icon-moon" aria-hidden="true"><use href="#icon-moon" /></svg>
+            <svg class="theme-icon-sun" aria-hidden="true"><use href="#icon-sun" /></svg>
+          </button>
+        </div>
       </header>
       <div class="conversation-scroll" id="conversation-scroll">
         <section class="welcome" id="welcome">
-          <div class="welcome-heading"><svg class="welcome-icon" aria-hidden="true">
-              <use href="#icon-chat" />
-            </svg>
+          <div class="welcome-heading">
+            <span class="brand-mark welcome-mark" aria-hidden="true"><svg><use href="#icon-brand" /></svg></span>
             <h1>今天，有什么想聊的？</h1>
           </div>
         </section>
@@ -167,48 +239,58 @@
       <div class="composer-area">
         <form class="composer" id="chat-form">
           <label class="sr-only" for="prompt">发送给 AI 的消息</label>
-          <div class="composer-input">
-            <textarea id="prompt" rows="1" placeholder="有什么我可以帮你？" maxlength="20000" autocomplete="off"></textarea>
-            <button class="send-button stop-button" id="stop" type="button" title="停止生成" aria-label="停止生成" hidden><svg>
-                <use href="#icon-stop" />
-              </svg></button>
-            <button class="send-button" id="send" type="submit" title="发送消息" aria-label="发送消息" disabled><svg>
-                <use href="#icon-arrow" />
-              </svg></button>
+          <div class="composer-box">
+            <div class="composer-input">
+              <textarea id="prompt" rows="1" placeholder="有什么我可以帮你？" maxlength="20000" autocomplete="off"></textarea>
+            </div>
+            <div class="composer-bar">
+              <div class="model-picker">
+                <button id="model-select" type="button" aria-label="选择模型和思考强度" aria-haspopup="dialog"
+                  popovertarget="model-menu" aria-controls="model-menu" aria-expanded="false" disabled>
+                  <span id="model-label">正在加载模型…</span>
+                  <span id="model-effort-label" hidden></span>
+                  <svg class="model-chevron" aria-hidden="true"><use href="#icon-chevron-down" /></svg>
+                </button>
+                <div class="model-menu" id="model-menu" popover="auto" role="dialog" aria-label="模型和思考强度">
+                  <div class="effort-options" id="effort-options" hidden>
+                    <div class="effort-header">
+                      <span class="effort-caption">思考强度</span>
+                      <p id="effort-label" class="effort-label"></p>
+                    </div>
+                    <button id="model-options-toggle" class="model-options-toggle" type="button"
+                      aria-controls="model-options" aria-expanded="false">
+                      <span id="effort-model-label"></span>
+                      <svg aria-hidden="true"><use href="#icon-chevron-down" /></svg>
+                    </button>
+                    <div id="effort-control" class="effort-control">
+                      <input id="effort-slider" class="effort-slider" type="range" min="0" max="1" step="1"
+                        value="0" aria-label="思考强度" aria-valuetext="High">
+                      <div class="effort-scale" aria-hidden="true"><span>High</span><span>Max</span></div>
+                    </div>
+                  </div>
+                  <fieldset class="model-menu-group" id="model-options" hidden>
+                    <legend>选择模型</legend>
+                  </fieldset>
+                </div>
+                <button class="icon-button" id="reload-models" type="button" title="重新加载模型" aria-label="重新加载模型"
+                  hidden><svg>
+                    <use href="#icon-retry" />
+                  </svg></button>
+              </div>
+              <div class="composer-actions">
+                <button class="send-button stop-button" id="stop" type="button" title="停止生成" aria-label="停止生成" hidden><svg>
+                    <use href="#icon-stop" />
+                  </svg></button>
+                <button class="send-button" id="send" type="submit" title="发送消息" aria-label="发送消息" disabled><svg>
+                    <use href="#icon-arrow" />
+                  </svg></button>
+              </div>
+            </div>
           </div>
           <div class="composer-toolbar">
             <div class="composer-status">
               <p id="status" role="status" aria-live="polite"></p><button id="retry" class="text-button" type="button" hidden>重试</button>
             </div>
-            <div class="model-picker">
-              <button id="model-select" type="button" aria-label="选择模型和思考强度" aria-haspopup="dialog"
-                popovertarget="model-menu" aria-controls="model-menu" aria-expanded="false" disabled>
-                <span id="model-label">正在加载模型…</span>
-                <span id="model-effort-label" hidden></span>
-                <svg class="model-chevron" aria-hidden="true"><use href="#icon-chevron-down" /></svg>
-              </button>
-              <div class="model-menu" id="model-menu" popover="auto" role="dialog" aria-label="模型和思考强度">
-                <div class="effort-options" id="effort-options" hidden>
-                  <p id="effort-label" class="effort-label"></p>
-                  <button id="model-options-toggle" class="model-options-toggle" type="button"
-                    aria-controls="model-options" aria-expanded="false">
-                    <span id="effort-model-label"></span>
-                    <svg aria-hidden="true"><use href="#icon-chevron-down" /></svg>
-                  </button>
-                  <div id="effort-control" class="effort-control">
-                    <input id="effort-slider" class="effort-slider" type="range" min="0" max="1" step="1"
-                      value="0" aria-label="思考强度" aria-valuetext="High">
-                    <div class="effort-scale" aria-hidden="true"><span>High</span><span>Max</span></div>
-                  </div>
-                </div>
-                <fieldset class="model-menu-group" id="model-options" hidden>
-                  <legend>模型</legend>
-                </fieldset>
-              </div>
-              <button class="icon-button" id="reload-models" type="button" title="重新加载模型" aria-label="重新加载模型"
-                hidden><svg>
-                  <use href="#icon-retry" />
-                </svg></button></div>
           </div>
         </form>
       </div>
@@ -221,7 +303,7 @@
             <h2 id="account-title" tabindex="-1">账号设置</h2>
           </div>
           <button class="device-logout-all" id="devices-logout-all" type="button" data-account-view="logout-all" hidden>退出全部设备</button>
-          <button id="close-account" class="text-button account-close" type="button">返回对话</button>
+          <button id="close-account" class="secondary-button account-close" type="button">返回对话</button>
         </header>
         <p id="account-status" role="status" aria-live="polite"></p>
         <div id="account-home" class="account-home" data-account-panel="home">
@@ -280,15 +362,17 @@
           <form id="email-form" class="account-form">
             <label><span id="email-address-label">邮箱地址</span><input name="email" type="email" autocomplete="email" required maxlength="254"></label>
             <div class="verification-row"><label>验证码<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button class="secondary-button" id="email-send" type="button">发送验证码</button></div>
-            <div class="account-actions"><button class="primary-button" type="submit">验证并绑定</button><button class="text-button" id="email-unbind" type="button" hidden>解绑邮箱</button></div>
+            <div class="account-actions"><button class="primary-button" type="submit">验证并绑定</button><button class="text-button danger-text" id="email-unbind" type="button" hidden>解绑邮箱</button></div>
           </form>
         </section>
         <section class="account-panel" data-account-panel="devices" hidden>
           <p id="devices-status" class="field-hint" role="status" aria-live="polite"></p>
-          <table class="device-table" aria-label="已登录设备">
-            <thead><tr><th scope="col">设备</th><th scope="col">登录时间</th><th scope="col">最近活动</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
-            <tbody id="device-list"></tbody>
-          </table>
+          <div class="device-table-card">
+            <table class="device-table" aria-label="已登录设备">
+              <thead><tr><th scope="col">设备</th><th scope="col">登录时间</th><th scope="col">最近活动</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
+              <tbody id="device-list"></tbody>
+            </table>
+          </div>
           <div class="device-footer"><button id="devices-more" class="text-button" type="button" hidden>加载更多</button></div>
         </section>
         <section class="account-panel" data-account-panel="logout-device" hidden>

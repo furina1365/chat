@@ -17,6 +17,31 @@
     return input;
   }
 
+  // src/theme.ts
+  var THEME_KEY = "chat:theme";
+  function readStoredTheme() {
+    try {
+      return localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  }
+  function applyTheme(theme, instant = false) {
+    if (instant) document.documentElement.classList.add("theme-switching");
+    document.documentElement.dataset.theme = theme;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = theme === "dark" ? "#0f1012" : "#ffffff";
+    if (instant) {
+      void document.documentElement.offsetHeight;
+      document.documentElement.classList.remove("theme-switching");
+    }
+  }
+  function initTheme() {
+    const theme = readStoredTheme();
+    applyTheme(theme);
+    return theme;
+  }
+
   // src/turnstile.ts
   var loading;
   function loadTurnstile() {
@@ -373,6 +398,7 @@
       button.disabled = false;
     }
   });
+  initTheme();
   request("/api/admin/me").then(showPanel).catch((error) => {
     showLogin();
     if (!(error instanceof RequestError && error.status === 401)) $("#login-status").textContent = message(error);

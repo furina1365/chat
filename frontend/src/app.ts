@@ -1,4 +1,5 @@
 import { $, formInput } from './dom';
+import { bindThemeToggle } from './theme';
 import { loadTurnstile } from './turnstile';
 import type { TurnstileApi } from './turnstile';
 import type { AccountView, AuthConfig, AuthenticatedSession, AuthMode, ChatRequest, Conversation, DeviceSession, GetResponses, HistoryCursor, Message, Model, PendingContinue, PendingRegenerate, PendingReply, PendingSend, PostContracts, ReasoningEffort, ReasoningView, Registration, TokenUsage, User } from './types';
@@ -122,6 +123,13 @@ function renderTokenUsage(snapshot: GetResponses['/api/token-usage'] | undefined
     const usage: TokenUsage | undefined = snapshot?.[scope];
     $(`#${scope}-token-usage`).textContent = usage
       ? `${numberFormat.format(usage.confirmed_tokens)} / ${numberFormat.format(usage.limit)}` : placeholder;
+    const bar = document.querySelector<HTMLElement>(`#${scope}-token-bar`);
+    if (bar) {
+      const ratio = usage && usage.limit > 0 ? Math.min(1, Math.max(0, usage.confirmed_tokens / usage.limit)) : 0;
+      bar.style.width = `${Math.round(ratio * 100)}%`;
+      bar.classList.toggle('is-warn', ratio >= 0.8 && ratio < 1);
+      bar.classList.toggle('is-full', ratio >= 1);
+    }
     const details = $(`#${scope}-token-usage-details`);
     const messages = [];
     if (usage?.missing_usage) messages.push('部分调用用量缺报');
@@ -352,15 +360,18 @@ function updateAuthSubmit() {
 
 function authChallengeStatus(message: string, retry = false) {
   updateAuthSubmit();
-  $('#auth-turnstile-status').textContent = message;
-  $('#auth-turnstile-retry').hidden = !retry;
+  const status = document.querySelector<HTMLElement>('#auth-turnstile-status');
+  if (status) status.textContent = message;
+  const retryButton = document.querySelector<HTMLElement>('#auth-turnstile-retry');
+  if (retryButton) retryButton.hidden = !retry;
 }
 
 function clearAuthChallenge() {
   const challenge = authChallenge;
   authChallenge = undefined;
   if (challenge?.widgetId !== undefined) challenge.api?.remove(challenge.widgetId);
-  $('#auth-turnstile').hidden = true;
+  const section = document.querySelector<HTMLElement>('#auth-turnstile');
+  if (section) section.hidden = true;
   authChallengeStatus('');
 }
 
@@ -423,38 +434,36 @@ async function mountAuthChallenge(action: AuthChallengeAction) {
   }
 }
 
-function setAuthMode(mode: AuthMode, message = '') {
-  authMode = mode;
-  const labels = {
-    username: mode === 'register', identifier: mode === 'login',
-    email: ['register', 'forgot', 'reset'].includes(mode), code: mode === 'reset',
-    password: mode !== 'forgot', confirm: ['register', 'reset'].includes(mode),
-  };
-  for (const [name, visible] of Object.entries(labels)) {
-    $(`#auth-${name}-label`).hidden = !visible;
-    const input = $<HTMLInputElement>(`#auth-${name}`);
-    input.disabled = !visible;
-    input.required = visible && !(name === 'email' && mode === 'register');
+function mountAuthForm(mode: AuthMode) {
+  const previousEmail = document.querySelector<HTMLInputElement>('#auth-email')?.value ?? '';
+  const template = document.querySelector<HTMLTemplateElement>(`#auth-form-${mode}`);
+  const next = template?.content.firstElementChild?.cloneNode(true);
+  if (!(next instanceof HTMLFormElement)) throw new Error(`页面缺少表单模板：#auth-form-${mode}`);
+  $('#auth-form').replaceWith(next);
+  if ((mode === 'forgot' || mode === 'reset') && previousEmail) {
+    const emailInput = next.querySelector<HTMLInputElement>('#auth-email');
+    if (emailInput) emailInput.value = previousEmail;
   }
-  $('#auth-email-hint').hidden = mode !== 'register';
-  $('#auth-password').value = '';
-  $('#auth-confirm').value = '';
-  $('#auth-password').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
-  $('#auth-password').minLength = mode === 'login' ? 1 : 8;
-  $('#auth-password').placeholder = mode === 'login' ? '' : '8–128 个字符';
+}
+
+function setAuthMode(mode: AuthMode, message = '') {
+  clearAuthChallenge();
+  authMode = mode;
+  mountAuthForm(mode);
   $('#auth-title').textContent = { login: '欢迎回来', register: '创建你的账号', forgot: '找回密码', reset: '设置新密码' }[mode];
-  $('#auth-intro').textContent = {
-    login: '登录后，继续你的对话。', register: '用一个账号，保存每一次对话。',
+  const intro = {
+    login: '', register: '',
     forgot: '通过已绑定的邮箱接收找回验证码。', reset: '输入邮箱验证码，为账号设置新密码。',
   }[mode];
-  $('#auth-submit').textContent = { login: '登录', register: '创建账号', forgot: '发送找回验证码', reset: '重置密码' }[mode];
+  $('#auth-intro').textContent = intro;
+  $('#auth-intro').hidden = !intro;
   $('#auth-switch').textContent = mode === 'login' ? '创建账号' : '返回登录';
   updateRegistrationAvailability();
   $('#auth-forgot').hidden = mode !== 'login';
   $('#auth-reset').hidden = mode !== 'forgot';
   feedback($('#auth-status'), message);
   if (mode === 'login' || mode === 'register') void mountAuthChallenge(mode);
-  else clearAuthChallenge();
+  else updateAuthSubmit();
 }
 function signedOut(message = '') {
   clearStoredDrafts();
@@ -636,7 +645,10 @@ async function withForm(form: HTMLFormElement, target: HTMLElement, action: () =
     if (errorCode(error) === 'reauthentication_required' && owner.id === 'account-page') {
       showAccountView('email', false); reauthenticate = true;
     }
-    if (errorCode(error) !== 'session_changed') feedback(target, error instanceof TypeError ? '无法连接服务，请稍后重试。' : errorMessage(error));
+    if (errorCode(error) !== 'session_changed') {
+      const statusTarget = target.isConnected ? target : form.id === 'auth-form' ? $('#auth-status') : target;
+      feedback(statusTarget, error instanceof TypeError ? '无法连接服务，请稍后重试。' : errorMessage(error));
+    }
   }
   finally {
     delete owner.dataset.busy; controls.forEach((element) => { element.disabled = false; });
@@ -670,16 +682,25 @@ function shouldReconcileAuthAttempt(error: unknown) {
   return error instanceof TypeError || ['session_changed', 'outcome_unknown', 'registration_session_outcome_unknown'].includes(errorCode(error) ?? '');
 }
 
-$('#auth-form').addEventListener('submit', async (event) => {
+function authInputValue(form: HTMLFormElement, id: string): string {
+  return form.querySelector<HTMLInputElement>(`#${id}`)?.value ?? '';
+}
+
+$('#auth-screen').addEventListener('submit', async (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || form.id !== 'auth-form') return;
   event.preventDefault();
-  if ($('#auth-form').dataset.busy) return;
+  if (form.dataset.busy) return;
   const mode = authMode;
-  const password = $('#auth-password').value;
-  if (['register', 'reset'].includes(mode) && password !== $('#auth-confirm').value) { feedback($('#auth-status'), '两次输入的密码不一致。'); return; }
-  const identifier = $('#auth-identifier').value.trim();
-  const username = $('#auth-username').value.trim();
-  const email = $('#auth-email').value.trim();
-  const code = $('#auth-code').value.trim();
+  const password = authInputValue(form, 'auth-password');
+  if (['register', 'reset'].includes(mode) && password !== authInputValue(form, 'auth-confirm')) {
+    feedback($('#auth-status'), '两次输入的密码不一致。');
+    return;
+  }
+  const identifier = authInputValue(form, 'auth-identifier').trim();
+  const username = authInputValue(form, 'auth-username').trim();
+  const email = authInputValue(form, 'auth-email').trim();
+  const code = authInputValue(form, 'auth-code').trim();
   const token = authChallenge?.token;
   const verification = { ...(token ? { turnstile_token: token } : {}), ...(recoverSession ? { recover_session: true } : {}) };
   if (mode === 'login' || mode === 'register') {
@@ -687,7 +708,7 @@ $('#auth-form').addEventListener('submit', async (event) => {
     if (authConfig.turnstile.enabled && !token) { feedback($('#auth-status'), '请先完成人机验证。'); return; }
     if (authChallenge) authChallenge.token = '';
   }
-  await withForm($('#auth-form'), $('#auth-status'), async () => {
+  await withForm(form, $('#auth-status'), async () => {
     if (mode === 'forgot') {
       const data = await api('/api/auth/password/forgot', { email });
       setAuthMode('reset', data.message);
@@ -738,15 +759,12 @@ $('#auth-form').addEventListener('submit', async (event) => {
     }
   });
   if ((mode === 'login' || mode === 'register') && mode === authMode && !currentUser) void mountAuthChallenge(mode);
-  // 模式切换后重新应用隐藏字段的 disabled / required。
-  for (const label of $('#auth-form').querySelectorAll('label')) {
-    const input = label.querySelector('input');
-    if (label.hidden && input) input.disabled = true;
-  }
 });
 $('#auth-switch').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'register' : 'login'));
-$('#auth-turnstile-retry').addEventListener('click', () => {
-  if (authMode === 'login' || authMode === 'register') void mountAuthChallenge(authMode);
+$('#auth-screen').addEventListener('click', (event) => {
+  if ((event.target as Element | null)?.closest('#auth-turnstile-retry') && (authMode === 'login' || authMode === 'register')) {
+    void mountAuthChallenge(authMode);
+  }
 });
 $('#auth-forgot').addEventListener('click', () => setAuthMode('forgot'));
 $('#auth-reset').addEventListener('click', () => setAuthMode('reset'));
@@ -2241,6 +2259,7 @@ document.addEventListener('keydown', (event) => {
   } else closeSidebar();
 });
 window.addEventListener('resize', () => { closeModelMenu(); closeSidebar(); resizePrompt(); });
+bindThemeToggle($('#theme-toggle'));
 closeSidebar();
 render();
 resizePrompt();
