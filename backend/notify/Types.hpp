@@ -24,7 +24,6 @@ enum class ErrorOrigin
   Redis,
   Turnstile,
   Smtp,
-  Upstream,
   Internal
 };
 
@@ -87,6 +86,7 @@ struct SummaryEnvelope
   std::vector<TopEntry> top_entries;
   std::uint64_t other_entries_count = 0;
   std::uint64_t other_events_total = 0;
+  bool overflow_truncated = false;
 };
 
 std::string NormalizeSourcePath(const char *raw_file);
@@ -94,7 +94,6 @@ std::string StripQueryString(std::string_view path);
 std::string FormatUtcTime(std::chrono::system_clock::time_point tp);
 std::string ResolveInstanceName(const std::string &configured, const std::string &host, std::uint16_t port);
 const char *SeverityLabel(Severity severity) noexcept;
-const char *SeverityKey(Severity severity) noexcept;
 } // namespace notify
 
 #define CHAT_NOTIFY_LOC ::notify::SourceLocation{__FILE__, __LINE__, __func__}

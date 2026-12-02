@@ -1,5 +1,6 @@
 #include "common/BuildInfo.hpp"
 #include "core/Chat.hpp"
+#include "db/Types.hpp"
 #include "notify/Notify.hpp"
 #include "ServerConfig.hpp"
 #include "net/Config.hpp"
@@ -69,11 +70,13 @@ int main(int argc, char **argv)
                                CHAT_NOTIFY_LOC, SanitizeStartupFailureSummary(error.what()));
     return 1;
   }
-  catch (const db::Error &)
+  catch (const db::Error &error)
   {
     std::cerr << "Database unavailable; startup failed.\n";
     notify::SendStartupFailure(config.notifications, config.host, config.port,
-                               CHAT_NOTIFY_LOC, "Database unavailable; startup failed.");
+                               error.location.Empty() ? CHAT_NOTIFY_LOC : error.location,
+                               "Database unavailable; startup failed.",
+                               db::FormatDbCode(error), error.sql_state);
     return 1;
   }
 }

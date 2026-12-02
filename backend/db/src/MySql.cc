@@ -127,12 +127,24 @@ struct MySql::Impl
                 + " charset=utf8mb4 connect_timeout=" + std::to_string(config.connect_timeout.count())
                 + " read_timeout=" + std::to_string(config.io_timeout.count())
                 + " write_timeout=" + std::to_string(config.io_timeout.count());
-            auto session = std::make_unique<soci::session>(soci::mysql, options);
-            session->set_query_context_logging_mode(soci::log_context::never);
-            // SOCI 使用 mysql_real_escape_string；仅调整当前连接的兼容模式。
-            *session << "SET SESSION sql_mode = TRIM(BOTH ',' FROM REPLACE("
-                        "CONCAT(',', @@SESSION.sql_mode, ','), ',NO_BACKSLASH_ESCAPES,', ','))";
-            return session.release();
+            try
+            {
+              auto session = std::make_unique<soci::session>(soci::mysql, options);
+              session->set_query_context_logging_mode(soci::log_context::never);
+              // SOCI 使用 mysql_real_escape_string；仅调整当前连接的兼容模式。
+              *session << "SET SESSION sql_mode = TRIM(BOTH ',' FROM REPLACE("
+                          "CONCAT(',', @@SESSION.sql_mode, ','), ',NO_BACKSLASH_ESCAPES,', ','))";
+              return session.release();
+            }
+            catch (const soci::mysql_soci_error &error)
+            {
+              throw MakeMySqlError(ErrorCode::Unavailable, "MySQL 连接不可用", CHAT_NOTIFY_LOC,
+                                   static_cast<unsigned int>(error.get_backend_error_code()));
+            }
+            catch (const soci::soci_error &)
+            {
+              throw MakeMySqlError(ErrorCode::Unavailable, "MySQL 连接不可用", CHAT_NOTIFY_LOC);
+            }
           }, [](soci::session *session) { InitThread(); delete session; }) {}
 };
 
@@ -176,6 +188,7 @@ Result<MySql::Connection> MySql::Acquire()
     if (!lease) return MakeMySqlError(ErrorCode::PoolExhausted, "MySQL 连接池繁忙", CHAT_NOTIFY_LOC);
     return Connection(std::make_unique<Connection::Impl>(std::move(*lease)));
   }
+  catch (const Error &error) { return error; }
   catch (...) { return MakeMySqlError(ErrorCode::Unavailable, "MySQL 连接不可用", CHAT_NOTIFY_LOC); }
 }
 

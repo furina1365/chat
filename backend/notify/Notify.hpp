@@ -49,11 +49,6 @@ private:
     std::uint64_t suppressed = 0;
   };
 
-  struct SummaryBucket
-  {
-    TopEntry entry;
-  };
-
   void Run();
   void ProcessEvent(Event event);
   void FlushSummaryIfDue();
@@ -80,7 +75,7 @@ private:
 
   // Worker-thread-only state (accessed only on worker_ once started).
   std::map<Fingerprint, CooldownEntry> cooldowns_;
-  std::map<Fingerprint, SummaryBucket> summary_buckets_;
+  std::map<Fingerprint, TopEntry> summary_buckets_;
   std::chrono::system_clock::time_point window_start_{};
   std::chrono::steady_clock::time_point next_summary_at_{};
   std::uint64_t window_critical_total_ = 0;
@@ -89,12 +84,12 @@ private:
   std::uint64_t window_suppressed_count_ = 0;
   std::uint64_t window_delivery_failed_count_ = 0;
   std::uint64_t window_overflow_events_ = 0;
-  std::uint64_t window_overflow_keys_ = 0;
 
   std::thread worker_;
 };
 
 // Perform a single bounded synchronous critical notification for startup failures.
 bool SendStartupFailure(const Config &config, const std::string &server_host, std::uint16_t server_port,
-                        SourceLocation location, const std::string &summary) noexcept;
+                        SourceLocation location, const std::string &summary,
+                        const std::string &db_code = {}, const std::string &sql_state = {}) noexcept;
 } // namespace notify

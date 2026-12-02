@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -210,8 +211,16 @@ Json BuildSummaryCardPayload(const SummaryEnvelope &summary)
     }
     if (summary.other_entries_count > 0 || summary.other_events_total > 0)
     {
-      md << "\n其余 " << summary.other_entries_count << " 项合计 "
-         << summary.other_events_total << " 次。";
+      if (summary.overflow_truncated)
+      {
+        md << "\n其余至少 " << (summary.other_entries_count + 1) << " 项合计 "
+           << summary.other_events_total << " 次（含超出上限归并事件）。";
+      }
+      else
+      {
+        md << "\n其余 " << summary.other_entries_count << " 项合计 "
+           << summary.other_events_total << " 次。";
+      }
     }
   }
 
@@ -228,6 +237,17 @@ Json BuildSummaryCardPayload(const SummaryEnvelope &summary)
           })}
       }}
   };
+}
+
+std::optional<int> ExtractFeishuApiCode(const Json &parsed)
+{
+  for (const char *key : {"code", "StatusCode"})
+  {
+    const auto it = parsed.find(key);
+    if (it != parsed.end() && it->is_number_integer())
+      return it->get<int>();
+  }
+  return std::nullopt;
 }
 
 class FeishuChannel final : public Channel
@@ -322,24 +342,15 @@ private:
         return false;
       }
 
-      if (parsed.contains("code") && parsed["code"].is_number_integer())
+      const auto api_code = ExtractFeishuApiCode(parsed);
+      if (!api_code)
       {
-        const int api_code = parsed["code"].get<int>();
-        if (api_code == 0)
-          return true;
-        LogFailure("feishu_api_error", 0, http_status, api_code);
+        LogFailure("missing_api_code", 0, http_status, -1);
         return false;
       }
-      if (parsed.contains("StatusCode") && parsed["StatusCode"].is_number_integer())
-      {
-        const int api_code = parsed["StatusCode"].get<int>();
-        if (api_code == 0)
-          return true;
-        LogFailure("feishu_api_error", 0, http_status, api_code);
-        return false;
-      }
-
-      LogFailure("missing_api_code", 0, http_status, -1);
+      if (*api_code == 0)
+        return true;
+      LogFailure("feishu_api_error", 0, http_status, *api_code);
       return false;
     }
     catch (...)

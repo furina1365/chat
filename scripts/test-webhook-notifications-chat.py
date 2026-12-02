@@ -636,7 +636,7 @@ def check_model_queue_full(binary, mysql_port, redis_port, model, feishu):
         verify_feishu_signature(reqs[0]["payload"], SECRET_WARN)
         require(reqs[0]["payload"]["card"]["header"]["template"] == "orange", "expected orange header")
         md = extract_card_markdown(reqs[0]["payload"])
-        require("chat / worker_queue_full" in md, f"missing chat / worker_queue_full:\n{md}")
+        require("http / worker_queue_full" in md, f"missing http / worker_queue_full:\n{md}")
         require("route=POST /api/chat" in md, f"missing route=POST /api/chat:\n{md}")
         require("http_status=503" in md, f"missing http_status=503:\n{md}")
         loc_file, _ = assert_relative_code_location(md)

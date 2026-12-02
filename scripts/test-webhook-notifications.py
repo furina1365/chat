@@ -286,7 +286,12 @@ def check_startup_failed_and_sanitization(binary, database_ports, feishu, versio
     require(version_text in md, f"card missing build version {version_text!r}:\n{md}")
     require("test-instance-startup" in md, f"card missing instance name:\n{md}")
     require("core / startup_failed" in md, f"card missing component/event:\n{md}")
-    assert_relative_code_location(md)
+    loc_file, _ = assert_relative_code_location(md)
+    require(
+        loc_file.startswith("backend/db/src/MySql.cc:") or loc_file.startswith("backend/db/src/Redis.cc:"),
+        f"expected originating DB source location in startup_failed card, got {loc_file}:\n{md}",
+    )
+    require("db_code=" in md, f"expected db_code metadata in startup_failed card:\n{md}")
     raw_card = json.dumps(payload, ensure_ascii=False)
     require(SUITE["DB_PASSWORD"] not in raw_card, "DB password leaked into startup_failed card")
     require(secret not in raw_card, "webhook secret leaked into startup_failed card")

@@ -168,7 +168,7 @@ void Service::ProcessEvent(Event event)
   auto bucket_it = summary_buckets_.find(fp);
   if (bucket_it != summary_buckets_.end())
   {
-    ++bucket_it->second.entry.count;
+    ++bucket_it->second.count;
   }
   else if (summary_buckets_.size() < kMaxTrackedEntries)
   {
@@ -180,13 +180,11 @@ void Service::ProcessEvent(Event event)
     entry.function = event.location.function ? event.location.function : "";
     entry.extra_key = extra_key;
     entry.count = 1;
-    summary_buckets_.emplace(fp, SummaryBucket{std::move(entry)});
+    summary_buckets_.emplace(fp, std::move(entry));
   }
   else
   {
     ++window_overflow_events_;
-    if (window_overflow_keys_ < kMaxTrackedEntries)
-      ++window_overflow_keys_;
   }
 
   Channel *channel = event.severity == Severity::Critical ? critical_channel_.get() : warning_channel_.get();
@@ -281,7 +279,7 @@ void Service::FlushSummaryIfDue()
   std::vector<TopEntry> sorted;
   sorted.reserve(summary_buckets_.size());
   for (const auto &kv : summary_buckets_)
-    sorted.push_back(kv.second.entry);
+    sorted.push_back(kv.second);
   std::sort(sorted.begin(), sorted.end(), [](const TopEntry &a, const TopEntry &b) {
     if (a.count != b.count)
       return a.count > b.count;
@@ -302,8 +300,11 @@ void Service::FlushSummaryIfDue()
     for (std::size_t i = kTopSummaryEntries; i < sorted.size(); ++i)
       envelope.other_events_total += sorted[i].count;
   }
-  envelope.other_entries_count += window_overflow_keys_;
-  envelope.other_events_total += window_overflow_events_;
+  if (window_overflow_events_ > 0)
+  {
+    envelope.other_events_total += window_overflow_events_;
+    envelope.overflow_truncated = true;
+  }
 
   // Reset window before sending so next window tracks fresh data.
   summary_buckets_.clear();
@@ -315,7 +316,6 @@ void Service::FlushSummaryIfDue()
   window_suppressed_count_ = 0;
   window_delivery_failed_count_ = 0;
   window_overflow_events_ = 0;
-  window_overflow_keys_ = 0;
 
   if (!has_events && !summary_send_when_empty_)
     return;
@@ -329,7 +329,8 @@ void Service::FlushSummaryIfDue()
 }
 
 bool SendStartupFailure(const Config &config, const std::string &server_host, std::uint16_t server_port,
-                        SourceLocation location, const std::string &summary) noexcept
+                        SourceLocation location, const std::string &summary,
+                        const std::string &db_code, const std::string &sql_state) noexcept
 {
   if (!config.channels.critical.Enabled())
     return false;
@@ -345,6 +346,8 @@ bool SendStartupFailure(const Config &config, const std::string &server_host, st
     envelope.event.component = "core";
     envelope.event.location = location;
     envelope.event.summary = summary.empty() ? "Server startup failed." : summary;
+    envelope.event.db_code = db_code;
+    envelope.event.sql_state = sql_state;
     envelope.event.occurred_at = std::chrono::system_clock::now();
     envelope.instance = ResolveInstanceName(config.instance, server_host, server_port);
     envelope.version = build::VersionString();

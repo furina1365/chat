@@ -374,14 +374,14 @@ const char *InterruptionMessage(bool manual_stop, bool client_disconnected)
   return "生成已中断。";
 }
 
-void ReportReplySaveFailed(notify::Service *notifications, const history::GenerationModel &model,
-                           const char *summary, const history::Error *error,
-                           notify::SourceLocation fallback_loc) noexcept
+void ReportChatHistoryFailure(notify::Service *notifications, const char *event_code,
+                              const history::GenerationModel &model, const char *summary,
+                              const history::Error *error, notify::SourceLocation fallback_loc) noexcept
 {
   if (!notifications) return;
   notify::Event event;
   event.severity = notify::Severity::Critical;
-  event.event_code = "reply_save_failed";
+  event.event_code = event_code;
   event.component = "chat";
   event.location = (error && !error->location.Empty()) ? error->location : fallback_loc;
   event.summary = summary;
@@ -397,25 +397,35 @@ void ReportReplySaveFailed(notify::Service *notifications, const history::Genera
   notifications->Report(std::move(event));
 }
 
+void ReportReplySaveFailed(notify::Service *notifications, const history::GenerationModel &model,
+                           const char *summary, const history::Error *error,
+                           notify::SourceLocation fallback_loc) noexcept
+{
+  ReportChatHistoryFailure(notifications, "reply_save_failed", model, summary, error, fallback_loc);
+}
+
 void ReportLeaseLost(notify::Service *notifications, const history::GenerationModel &model,
                      const history::Error *error, notify::SourceLocation fallback_loc) noexcept
+{
+  ReportChatHistoryFailure(notifications, "generation_lease_lost", model,
+                           "Generation lease lost before completion", error, fallback_loc);
+}
+
+void ReportChatInternalError(notify::Service *notifications, const history::GenerationModel &model,
+                             notify::SourceLocation location) noexcept
 {
   if (!notifications) return;
   notify::Event event;
   event.severity = notify::Severity::Critical;
-  event.event_code = "generation_lease_lost";
-  event.component = "chat";
-  event.location = (error && !error->location.Empty()) ? error->location : fallback_loc;
-  event.summary = "Generation lease lost before completion";
+  event.event_code = "unhandled_internal_error";
+  event.component = "http";
+  event.location = location;
+  event.summary = "Unhandled exception during chat generation";
   event.provider = model.provider;
   event.model = model.model;
   event.http_method = "POST";
   event.http_path = "/api/chat";
-  if (error)
-  {
-    event.db_code = error->db_code;
-    event.sql_state = error->sql_state;
-  }
+  event.http_status = 500;
   notifications->Report(std::move(event));
 }
 
@@ -499,7 +509,7 @@ void ReportModelQueueFull(notify::Service *notifications, notify::SourceLocation
   notify::Event event;
   event.severity = notify::Severity::Warning;
   event.event_code = "worker_queue_full";
-  event.component = "chat";
+  event.component = "http";
   event.location = location;
   event.summary = "Chat request rejected because model worker queue is full";
   event.http_method = "POST";
@@ -664,6 +674,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
   }
   catch (...)
   {
+    ReportChatInternalError(notifications, assistant.generation_model, CHAT_NOTIFY_LOC);
     completion.error = "处理回复失败，请重试。";
     completion.state = history::MessageState::Failed;
   }
@@ -987,9 +998,10 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
           lease->CommitAdmission();
         };
       if (!model_tasks([&history, &quota, generation, turn, client, request, stream, response, lease, credential_enabled, notifications] {
+        static const HttpRequest chat_route{"POST", "/api/chat", {}, {}};
         detail::Safely(response, [&] {
           Generate(history, quota, generation, turn, client, request, stream, response, lease, credential_enabled, notifications);
-        }, notifications);
+        }, notifications, &chat_route);
       }, std::move(authorize), response, stream))
       {
         ReportModelQueueFull(notifications, CHAT_NOTIFY_LOC);

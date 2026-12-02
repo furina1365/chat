@@ -56,11 +56,22 @@ struct Redis::Impl
   explicit Impl(const RedisConfig &config)
       : pool(std::make_shared<sw::redis::ConnectionPool>(PoolOptions(config), Options(config)))
   {
-    sw::redis::SafeConnection lease(*pool);
-    sw::redis::CmdArgs command;
-    command.append("PING");
-    lease.connection().send(command);
-    lease.connection().recv();
+    try
+    {
+      sw::redis::SafeConnection lease(*pool);
+      sw::redis::CmdArgs command;
+      command.append("PING");
+      lease.connection().send(command);
+      lease.connection().recv();
+    }
+    catch (const sw::redis::TimeoutError &)
+    {
+      throw MakeRedisError(ErrorCode::Timeout, "Redis 连接超时", CHAT_NOTIFY_LOC);
+    }
+    catch (const sw::redis::Error &)
+    {
+      throw MakeRedisError(ErrorCode::Unavailable, "Redis 连接不可用", CHAT_NOTIFY_LOC);
+    }
   }
 };
 struct Redis::Connection::Impl

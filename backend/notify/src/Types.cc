@@ -85,9 +85,4 @@ const char *SeverityLabel(Severity severity) noexcept
 {
   return severity == Severity::Critical ? "CRITICAL" : "WARNING";
 }
-
-const char *SeverityKey(Severity severity) noexcept
-{
-  return severity == Severity::Critical ? "critical" : "warning";
-}
 } // namespace notify

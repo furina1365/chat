@@ -28,6 +28,46 @@ using Json = nlohmann::json;
 inline void ReplyError(const std::shared_ptr<HttpResponse> &response, const std::string &status,
                        const std::string &code, const std::string &message)
 { response->Reply(status, Json{{"code", code}, {"error", message}}.dump()); }
+inline bool PopulateServiceErrorEvent(notify::Event &event, const HttpRequest *request,
+                                      notify::SourceLocation location, int http_status,
+                                      const std::string &db_code, const std::string &sql_state,
+                                      notify::ErrorOrigin origin, bool is_internal, const char *domain)
+{
+  event.location = location;
+  event.http_status = http_status;
+  event.db_code = db_code;
+  event.sql_state = sql_state;
+  if (request)
+  {
+    event.http_method = request->method;
+    event.http_path = notify::StripQueryString(request->path);
+  }
+  if (origin == notify::ErrorOrigin::MySql)
+  {
+    event.severity = notify::Severity::Critical;
+    event.event_code = "mysql_unavailable";
+    event.component = "db";
+    event.summary = std::string("MySQL operation failed during ") + domain + " request";
+    return true;
+  }
+  if (origin == notify::ErrorOrigin::Redis)
+  {
+    event.severity = notify::Severity::Critical;
+    event.event_code = "redis_unavailable";
+    event.component = "db";
+    event.summary = std::string("Redis operation failed during ") + domain + " request";
+    return true;
+  }
+  if (is_internal || origin == notify::ErrorOrigin::Internal)
+  {
+    event.severity = notify::Severity::Critical;
+    event.event_code = "unhandled_internal_error";
+    event.component = domain;
+    event.summary = std::string("Internal error in ") + domain + " service";
+    return true;
+  }
+  return false;
+}
 inline void ReportAuthError(notify::Service *notifications, const HttpRequest *request,
                             const auth::Error &error, int http_status) noexcept
 {
@@ -55,56 +95,31 @@ inline void ReportAuthError(notify::Service *notifications, const HttpRequest *r
   }
 
   notify::Event event;
-  event.location = error.location.Empty() ? CHAT_NOTIFY_LOC : error.location;
-  event.http_status = http_status;
-  event.db_code = error.db_code;
-  event.sql_state = error.sql_state;
-  if (request)
+  const auto location = error.location.Empty() ? CHAT_NOTIFY_LOC : error.location;
+  if (!PopulateServiceErrorEvent(event, request, location, http_status,
+                                 error.db_code, error.sql_state,
+                                 error.origin, error.code == C::Internal, "auth"))
   {
-    event.http_method = request->method;
-    event.http_path = notify::StripQueryString(request->path);
-  }
-
-  if (error.origin == notify::ErrorOrigin::MySql)
-  {
-    event.severity = notify::Severity::Critical;
-    event.event_code = "mysql_unavailable";
-    event.component = "db";
-    event.summary = "MySQL operation failed during auth request";
-  }
-  else if (error.origin == notify::ErrorOrigin::Redis)
-  {
-    event.severity = notify::Severity::Critical;
-    event.event_code = "redis_unavailable";
-    event.component = "db";
-    event.summary = "Redis operation failed during auth request";
-  }
-  else if (error.origin == notify::ErrorOrigin::Turnstile ||
-           error.code == C::TurnstileUnavailable ||
-           error.code == C::ChatCredentialUnavailable)
-  {
-    event.severity = notify::Severity::Warning;
-    event.event_code = "turnstile_unavailable";
-    event.component = "auth";
-    event.summary = "Cloudflare Turnstile verification service unavailable";
-  }
-  else if (error.origin == notify::ErrorOrigin::Smtp)
-  {
-    event.severity = notify::Severity::Warning;
-    event.event_code = "email_delivery_failed";
-    event.component = "auth";
-    event.summary = "SMTP email delivery failed";
-  }
-  else if (error.code == C::Internal || error.origin == notify::ErrorOrigin::Internal)
-  {
-    event.severity = notify::Severity::Critical;
-    event.event_code = "unhandled_internal_error";
-    event.component = "auth";
-    event.summary = "Internal error in auth service";
-  }
-  else
-  {
-    return;
+    if (error.origin == notify::ErrorOrigin::Turnstile ||
+        error.code == C::TurnstileUnavailable ||
+        error.code == C::ChatCredentialUnavailable)
+    {
+      event.severity = notify::Severity::Warning;
+      event.event_code = "turnstile_unavailable";
+      event.component = "auth";
+      event.summary = "Cloudflare Turnstile verification service unavailable";
+    }
+    else if (error.origin == notify::ErrorOrigin::Smtp)
+    {
+      event.severity = notify::Severity::Warning;
+      event.event_code = "email_delivery_failed";
+      event.component = "auth";
+      event.summary = "SMTP email delivery failed";
+    }
+    else
+    {
+      return;
+    }
   }
 
   notifications->Report(std::move(event));
@@ -126,41 +141,11 @@ inline void ReportHistoryError(notify::Service *notifications, const HttpRequest
   }
 
   notify::Event event;
-  event.location = error.location.Empty() ? CHAT_NOTIFY_LOC : error.location;
-  event.http_status = http_status;
-  event.db_code = error.db_code;
-  event.sql_state = error.sql_state;
-  if (request)
-  {
-    event.http_method = request->method;
-    event.http_path = notify::StripQueryString(request->path);
-  }
-
-  if (error.origin == notify::ErrorOrigin::MySql)
-  {
-    event.severity = notify::Severity::Critical;
-    event.event_code = "mysql_unavailable";
-    event.component = "db";
-    event.summary = "MySQL operation failed during history request";
-  }
-  else if (error.origin == notify::ErrorOrigin::Redis)
-  {
-    event.severity = notify::Severity::Critical;
-    event.event_code = "redis_unavailable";
-    event.component = "db";
-    event.summary = "Redis operation failed during history request";
-  }
-  else if (error.code == C::Internal || error.origin == notify::ErrorOrigin::Internal)
-  {
-    event.severity = notify::Severity::Critical;
-    event.event_code = "unhandled_internal_error";
-    event.component = "history";
-    event.summary = "Internal error in history service";
-  }
-  else
-  {
+  const auto location = error.location.Empty() ? CHAT_NOTIFY_LOC : error.location;
+  if (!PopulateServiceErrorEvent(event, request, location, http_status,
+                                 error.db_code, error.sql_state,
+                                 error.origin, error.code == C::Internal, "history"))
     return;
-  }
 
   notifications->Report(std::move(event));
 }
