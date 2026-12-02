@@ -79,6 +79,32 @@
       "password": ""
     }
   },
+  "notifications": {
+    "instance": "",
+    "timeout_ms": 5000,
+    "queue_size": 256,
+    "critical_cooldown_seconds": 60,
+    "warning_cooldown_seconds": 300,
+    "summary_interval_seconds": 3600,
+    "summary_send_when_empty": false,
+    "channels": {
+      "critical": {
+        "type": "feishu",
+        "webhook_url": "",
+        "secret": ""
+      },
+      "warning": {
+        "type": "feishu",
+        "webhook_url": "",
+        "secret": ""
+      },
+      "summary": {
+        "type": "feishu",
+        "webhook_url": "",
+        "secret": ""
+      }
+    }
+  },
   "models": [
     {
       "provider": "example-provider",

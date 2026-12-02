@@ -13,6 +13,7 @@
 - [redis（会话、限流与验证码）](#redis会话限流与验证码)
 - [auth（认证、Cookie 与管理密码）](#auth认证cookie-与管理密码)
 - [email（验证码与 SMTP）](#email验证码与-smtp)
+- [notifications（线上分级通知与周期汇总）](#notifications线上分级通知与周期汇总)
 - [models（模型协议与上游参数）](#models模型协议与上游参数)
 - [编译期选项与运行时边界](#编译期选项与运行时边界)
 
@@ -26,7 +27,7 @@
 | --- | --- | --- | --- |
 | `host` | `"127.0.0.1"` | `"127.0.0.1"` | `127.0.0.1` 监听本机 IPv4，`0.0.0.0` 监听全部 IPv4，`::1` 监听本机 IPv6（通过 `http://[::1]:53411` 访问）。本机主机名绑定解析出的首个 IPv4/IPv6 地址。 |
 | `port` | `53411` | `53411` | 整数 `1`–`65535` |
-| `enable_test_routes` | `false` | `false` | 布尔值。仅在隔离回归环境中设为 `true`，以启用 `GET /api/hello` 和 `POST /api/echo`。 |
+| `enable_test_routes` | `false` | `false` | 布尔值。仅在隔离回归环境中设为 `true`，以启用 `GET /api/hello`、`POST /api/echo` 和 `GET /api/test/error`。 |
 | `io_threads` | `0` | `14` | `>= 0`；`0` 表示按 CPU 逻辑核数自动配置，正整数指定连接 IO 线程数（不含主接入线程） |
 | `worker_threads` | `2` | `16` | `>= 1`；上游 LLM 模型调用工作线程数 |
 | `business_threads` | `4` | `4` | `1`–`128`；账号、scrypt 密码哈希、邮件与历史查询业务线程数 |
@@ -159,6 +160,34 @@
 
 ---
 
+## `notifications`（线上分级通知与周期汇总）
+
+完全可选配置段。省略 `notifications` 或将三个级别的 `webhook_url` 均留空时，通知功能完全关闭，不启动后台线程也不发起任何 Webhook 请求。
+
+三个级别（`critical`、`warning`、`summary`）各自独立配置飞书自定义机器人 Webhook 与可选签名校验密钥：可以指向不同群机器人、复用同一机器人地址，或仅开启其中一两个级别（例如仅开启 `summary` 时，实时事件静默跳过但照常计入周期汇总）。
+
+| 字段 | 代码默认值 | 示例模板值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `instance` | `""` | `""` | 实例标识（最长 128 个可打印字符）；留空时自动取 `<hostname>:<port>` |
+| `timeout_ms` | `5000` | `5000` | `500`–`30000`（毫秒）；单次 Webhook 请求总超时，建连超时取 `min(timeout_ms, 3000)` |
+| `queue_size` | `256` | `256` | `16`–`4096`；异步通知有界队列容量，队列满时静默丢弃并计入统计，绝不阻塞主业务链路 |
+| `critical_cooldown_seconds` | `60` | `60` | `0`–`86400`（秒）；`critical` 级别同指纹冷却去重窗口，`0` 表示不冷却 |
+| `warning_cooldown_seconds` | `300` | `300` | `0`–`86400`（秒）；`warning` 级别同指纹冷却去重窗口，`0` 表示不冷却 |
+| `summary_interval_seconds` | `3600` | `3600` | `1`–`86400`（秒）；周期汇总卡片发送间隔 |
+| `summary_send_when_empty` | `false` | `false` | 布尔值；窗口内 0 异常时默认静默，设为 `true` 则发送无异常巡检卡片 |
+| `channels.<level>.type` | `"feishu"` | `"feishu"` | `<level>` 为 `critical`、`warning` 或 `summary`；当前支持 `"feishu"` |
+| `channels.<level>.webhook_url` | `""` | `""` | 留空关闭该级别；非空时须为合法 `http://` 或 `https://` URL，禁止内嵌凭据、fragment 或控制字符。生产环境飞书机器人请使用 `https://`，`http://` 仅用于本地测试或内网转发 |
+| `channels.<level>.secret` | `""` | `""` | 可选的飞书自定义机器人「签名校验」密钥；非空时自动按飞书规范附带 `timestamp` 与 HMAC-SHA256 Base64 `sign` |
+
+**汇总与非阻塞说明：**
+- `summary` 卡片按 `summary_interval_seconds` 定期输出 UTC 统计窗口、版本 Tag、实例标识、Critical / Warning 总数、实际推送数、冷却折叠数、队列满丢弃数、Webhook 投递失败数以及按次数降序排列的 Top 10 异常代码位置明细（超出上限归入溢出汇总）；卡片颜色按窗口结果自动选用红色（含 Critical）、橙色（仅 Warning 或存在队列丢弃）或绿色（0 异常巡检）。
+- 通知投递在独立后台线程异步执行，队列满时丢弃并计数，绝不阻塞主业务请求；收到 `SIGTERM` / `SIGINT` 时立即中断在途 Webhook 传输并快速退出。
+
+> [!TIP]
+> 每条通知卡片均携带编译期注入的版本 Tag 与短 Commit（可通过 `./build/server --version` 查看）以及规范化的仓库相对路径 `file:line` 与函数名；通知载荷经过严格脱敏，不包含对话正文、用户凭据、邮箱、Cookie、Session、Turnstile Token、模型 API Key 或 Webhook 密钥。
+
+---
+
 ## `models`（模型协议与上游参数）
 
 `models` 为必填数组，允许配置 `1`–`128` 个模型，`(provider, model)` 组合必须唯一。
@@ -237,6 +266,7 @@ DeepSeek 长回复可在 `models` 数组中配置 10 分钟总时限和 60 秒�
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `NET_BACKEND` | `proactor` | `proactor`（Linux `io_uring`）或 `reactor`（Linux `epoll`），缓存在构建目录中 |
+| `CHAT_BUILD_TAG` / `CHAT_BUILD_COMMIT` | 自动取 Git Tag / 短 Commit（无 Git 时回退 `dev` / `unknown`） | 注入二进制版本标识，供 `--version` 与通知卡片展示 |
 | `CHAT_LOGGING`（`CMakeLists.txt`） | `OFF` | `OFF` 编译为 `LOGGING_RELEASE`（零日志开销，连接空闲超时 **60 秒**）；改为 `ON` 编译为 `LOGGING_DEBUG`（打印调试日志，连接空闲超时 **30 秒**） |
 
 > [!IMPORTANT]

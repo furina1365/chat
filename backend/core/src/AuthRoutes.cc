@@ -46,6 +46,7 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
       }
       else
       {
+        detail::ReportAuthError(config.notifications, &request, *failure, 503);
         const auto unknown = failure->code == auth::ErrorCode::OutcomeUnknown;
         payload["code"] = unknown ? "registration_session_outcome_unknown" : "registration_session_failed";
         payload["error"] = unknown ? "账号已创建，自动登录结果尚未确认。" : "账号已创建，自动登录失败，请登录。";
@@ -74,12 +75,14 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
     response->Reply("200 OK", detail::Json{{"user", detail::User(result.user)}, {"session_id", result.session.context.session_id}}.dump());
   }));
   // 先响应统一的受理结果，再在同一业务任务中查账号、投递邮件。
-  route("POST", "/api/auth/password/forgot", Access::Public, [&auth](const auto &, const HttpRequest &request, const auto &response) {
+  route("POST", "/api/auth/password/forgot", Access::Public, [&auth, notifications = config.notifications](const auto &, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"email"});
     auto email = detail::String(body, "email");
     if (email.size() > 254) throw std::invalid_argument("email");
     response->Reply("202 Accepted", "{\"message\":\"如果该邮箱已绑定账号，将会收到找回验证码。\"}");
-    auth.ForgotPassword(email);
+    auto status = auth.ForgotPassword(email);
+    if (const auto *failure = std::get_if<auth::Error>(&status))
+      detail::ReportAuthError(notifications, &request, *failure, 202);
   });
   route("POST", "/api/auth/password/reset", Access::Public, [&auth](const auto &, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"email", "code", "new_password"});

@@ -218,6 +218,24 @@ class ReleaseBundleTest(unittest.TestCase):
                 "config.json.example",
                 lambda cfg: cfg["email"]["smtp"].__setitem__("ca_file", "/etc/ssl/certs/ca.pem"),
             ),
+            "notifications_webhook_url": (
+                "config.json.example",
+                lambda cfg: cfg["notifications"]["channels"]["critical"].__setitem__(
+                    "webhook_url", "https://open.feishu.cn/open-apis/bot/v2/hook/secret"
+                ),
+            ),
+            "notifications_secret": (
+                "config.json.example",
+                lambda cfg: cfg["notifications"]["channels"]["warning"].__setitem__("secret", "feishu-secret"),
+            ),
+            "notifications_instance": (
+                "config.json.example",
+                lambda cfg: cfg["notifications"].__setitem__("instance", "prod-1"),
+            ),
+            "notifications_summary_send_when_empty": (
+                "config.json.example",
+                lambda cfg: cfg["notifications"].__setitem__("summary_send_when_empty", True),
+            ),
         }
 
         for name, (rel_file, mutator) in mutations.items():
@@ -515,6 +533,14 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
         self.assertIn("org.opencontainers.image.version=", build_job)
         self.assertIn("org.opencontainers.image.revision=", build_job)
         self.assertIn("org.opencontainers.image.created=", build_job)
+        self.assertEqual(build_job.count("CHAT_BUILD_TAG=${{ github.ref_name }}"), 2)
+        self.assertEqual(build_job.count("CHAT_BUILD_COMMIT=${{ github.sha }}"), 2)
+
+        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("ARG CHAT_BUILD_TAG=dev", dockerfile)
+        self.assertIn("ARG CHAT_BUILD_COMMIT=unknown", dockerfile)
+        self.assertIn('-DCHAT_BUILD_TAG="${CHAT_BUILD_TAG}"', dockerfile)
+        self.assertIn('-DCHAT_BUILD_COMMIT="${CHAT_BUILD_COMMIT}"', dockerfile)
 
         for key_expr in (
             "index:org.opencontainers.image.title=chat",

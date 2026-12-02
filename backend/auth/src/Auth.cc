@@ -20,8 +20,8 @@ namespace auth
         throw Error{ErrorCode::InvalidCredentials, "账号或密码不正确。"};
     }
   }
-  Auth::Impl::Impl(db::MySql &mysql, db::Redis &redis, const Config &config)
-      : mysql(mysql), redis(redis), config(config), turnstile(redis, this->config),
+  Auth::Impl::Impl(db::MySql &mysql, db::Redis &redis, const Config &config, notify::Service *notifications)
+      : mysql(mysql), redis(redis), config(config), notifications(notifications), turnstile(redis, this->config),
         mailer(config.smtp), dummy_hash(detail::PasswordHash(detail::Random()))
   {
     if (!config.min_password_length || config.max_password_length < config.min_password_length || config.max_password_length > 128)
@@ -32,6 +32,20 @@ namespace auth
       throw std::invalid_argument("Invalid session configuration");
     if (config.code_timeout.count() <= 0 || config.resend_interval.count() <= 0 || !config.max_code_attempts)
       throw std::invalid_argument("Invalid verification code configuration");
+  }
+  void Auth::Impl::ReportEmailDeliveryFailure(const Error &error, const char *http_path, const char *summary) const noexcept
+  {
+    if (!notifications || config.smtp.host.empty() || error.origin != notify::ErrorOrigin::Smtp)
+      return;
+    notify::Event event;
+    event.severity = notify::Severity::Warning;
+    event.event_code = "email_delivery_failed";
+    event.component = "auth";
+    event.location = error.location.Empty() ? CHAT_NOTIFY_LOC : error.location;
+    event.summary = summary;
+    event.http_method = "POST";
+    event.http_path = http_path;
+    notifications->Report(std::move(event));
   }
   std::vector<std::optional<std::string>> Auth::Impl::LockedUser(db::MySql::Connection &connection, UserId id,
                                                              const std::string &password)
@@ -75,8 +89,8 @@ namespace auth
     if (proof.type != db::RedisReply::Type::String || proof.text != detail::Hash(db::Text(row, 5)))
       throw Error{ErrorCode::ReauthenticationRequired, "请先验证当前密码，再管理邮箱。"};
   }
-  Auth::Auth(db::MySql &mysql, db::Redis &redis, const Config &config)
-      : impl_(std::make_unique<Impl>(mysql, redis, config)) {}
+  Auth::Auth(db::MySql &mysql, db::Redis &redis, const Config &config, notify::Service *notifications)
+      : impl_(std::make_unique<Impl>(mysql, redis, config, notifications)) {}
   Auth::~Auth() = default;
   Result<Registration> Auth::Register(const std::string &input, const std::string &password,
                                       const std::optional<std::string> &input_email, const std::string &turnstile_token,
@@ -100,7 +114,17 @@ namespace auth
       user = {result.insert_id, username, std::nullopt, TimePoint(std::chrono::milliseconds(now)), TimePoint(std::chrono::milliseconds(now))};
     }
     auto delivery = EmailDelivery::NotRequested;
-    if (email) delivery = std::holds_alternative<Error>(impl_->SendCode(user.id, *email, EmailPurpose::Bind)) ? EmailDelivery::Failed : EmailDelivery::Sent;
+    if (email)
+    {
+      auto sent = impl_->SendCode(user.id, *email, EmailPurpose::Bind);
+      if (const auto *failure = std::get_if<Error>(&sent))
+      {
+        impl_->ReportEmailDeliveryFailure(*failure, "/api/auth/register", "Failed to send registration verification email");
+        delivery = EmailDelivery::Failed;
+      }
+      else
+        delivery = EmailDelivery::Sent;
+    }
     auto session = detail::Guard<SessionTicket>([&] {
       auto connection = db::Take(impl_->mysql.Acquire());
       db::Take(connection.Begin());
@@ -212,7 +236,15 @@ namespace auth
       db::Take(connection.Execute("UPDATE users SET password_hash=?,updated_at=? WHERE id=?", {hash, db::NowMs(), context.user_id}));
       db::Take(connection.Commit());
     }
-    if (email && std::holds_alternative<Error>(impl_->NotifyPasswordChanged(*email))) std::cerr << "Failed to send the password change notification\n";
+    if (email)
+    {
+      auto notified = impl_->NotifyPasswordChanged(*email);
+      if (const auto *failure = std::get_if<Error>(&notified))
+      {
+        impl_->ReportEmailDeliveryFailure(*failure, "/api/auth/password", "Failed to send password change notification email");
+        std::cerr << "Failed to send the password change notification\n";
+      }
+    }
     return std::monostate{}; });
   }
   Result<std::chrono::seconds> Auth::VerifyPassword(const AuthContext &context, const std::string &password)
@@ -306,7 +338,14 @@ namespace auth
       db::Take(connection.Execute("UPDATE users SET password_hash=?,updated_at=? WHERE id=? AND email=?", {hash, db::NowMs(), id, email}));
       db::Take(connection.Commit());
     }
-    if (std::holds_alternative<Error>(impl_->NotifyPasswordChanged(email))) std::cerr << "Failed to send the password change notification\n";
+    {
+      auto notified = impl_->NotifyPasswordChanged(email);
+      if (const auto *failure = std::get_if<Error>(&notified))
+      {
+        impl_->ReportEmailDeliveryFailure(*failure, "/api/auth/password/reset", "Failed to send password change notification email");
+        std::cerr << "Failed to send the password change notification\n";
+      }
+    }
     return std::monostate{}; });
   }
 } // namespace auth

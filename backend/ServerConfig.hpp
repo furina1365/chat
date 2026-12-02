@@ -3,6 +3,7 @@
 #include "db/MySql.hpp"
 #include "db/Redis.hpp"
 #include "auth/Config.hpp"
+#include "notify/Config.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -25,6 +26,7 @@ struct ServerConfig
   db::MySqlConfig mysql;
   db::RedisConfig redis;
   auth::Config auth;
+  notify::Config notifications;
   std::string cookie_name = "session";
   bool secure_cookie = true;
   std::vector<std::string> allowed_origins;

@@ -33,9 +33,24 @@ namespace auth::detail
       return {ErrorCode::TurnstileFailed, "人机验证无效或已过期，请重新验证。"};
     }
 
-    Error Unavailable()
+    Error Unavailable(notify::SourceLocation location)
     {
-      return {ErrorCode::TurnstileUnavailable, "人机验证服务暂不可用，请稍后重试。"};
+      return {ErrorCode::TurnstileUnavailable, "人机验证服务暂不可用，请稍后重试。",
+              std::nullopt, location, notify::ErrorOrigin::Turnstile};
+    }
+
+    Error UnavailableFromDb(const db::Error &error, notify::SourceLocation fallback)
+    {
+      return {ErrorCode::TurnstileUnavailable, "人机验证服务暂不可用，请稍后重试。",
+              std::nullopt, error.location.Empty() ? fallback : error.location,
+              error.origin == notify::ErrorOrigin::None ? notify::ErrorOrigin::Redis : error.origin,
+              db::FormatDbCode(error), error.sql_state};
+    }
+
+    Error UnavailableRedis(notify::SourceLocation location)
+    {
+      return {ErrorCode::TurnstileUnavailable, "人机验证服务暂不可用，请稍后重试。",
+              std::nullopt, location, notify::ErrorOrigin::Redis};
     }
 
     Error LoggedOut()
@@ -48,9 +63,18 @@ namespace auth::detail
       return {ErrorCode::ChatCredentialRequired, "请完成人机验证后再生成回复。"};
     }
 
-    Error CredentialUnavailable()
+    Error CredentialUnavailable(notify::SourceLocation location)
     {
-      return {ErrorCode::ChatCredentialUnavailable, "聊天人机验证暂不可用，请稍后重试。"};
+      return {ErrorCode::ChatCredentialUnavailable, "聊天人机验证暂不可用，请稍后重试。",
+              std::nullopt, location, notify::ErrorOrigin::Redis};
+    }
+
+    Error CredentialUnavailableFromDb(const db::Error &error, notify::SourceLocation fallback)
+    {
+      return {ErrorCode::ChatCredentialUnavailable, "聊天人机验证暂不可用，请稍后重试。",
+              std::nullopt, error.location.Empty() ? fallback : error.location,
+              error.origin == notify::ErrorOrigin::None ? notify::ErrorOrigin::Redis : error.origin,
+              db::FormatDbCode(error), error.sql_state};
     }
 
     std::string VerificationUrl()
@@ -72,7 +96,7 @@ namespace auth::detail
     std::string Escape(CURL *curl, const std::string &value)
     {
       std::unique_ptr<char, decltype(&curl_free)> encoded(curl_easy_escape(curl, value.data(), value.size()), curl_free);
-      if (!encoded) throw Unavailable();
+      if (!encoded) throw Unavailable(CHAT_NOTIFY_LOC);
       return encoded.get();
     }
 
@@ -89,7 +113,7 @@ namespace auth::detail
     {
       transport::InitCurl();
       std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
-      if (!curl) throw Unavailable();
+      if (!curl) throw Unavailable(CHAT_NOTIFY_LOC);
       const auto form = "secret=" + Escape(curl.get(), config.secret_key) + "&response=" + Escape(curl.get(), token);
       std::string body;
       const long timeout = config.timeout.count();
@@ -103,12 +127,12 @@ namespace auth::detail
 #ifdef CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT
       curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "127.0.0.1");
 #endif
-      if (curl_easy_perform(curl.get()) != CURLE_OK) throw Unavailable();
+      if (curl_easy_perform(curl.get()) != CURLE_OK) throw Unavailable(CHAT_NOTIFY_LOC);
       long status = 0;
       curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
-      if (status < 200 || status >= 300) throw Unavailable();
+      if (status < 200 || status >= 300) throw Unavailable(CHAT_NOTIFY_LOC);
       auto reply = Json::parse(body, nullptr, false);
-      if (!reply.is_object() || !reply.contains("success") || !reply["success"].is_boolean()) throw Unavailable();
+      if (!reply.is_object() || !reply.contains("success") || !reply["success"].is_boolean()) throw Unavailable(CHAT_NOTIFY_LOC);
       return reply;
     }
   }
@@ -125,17 +149,17 @@ namespace auth::detail
     {
       if (const auto errors = reply.find("error-codes"); errors != reply.end())
       {
-        if (!errors->is_array()) throw Unavailable();
+        if (!errors->is_array()) throw Unavailable(CHAT_NOTIFY_LOC);
         for (const auto &error : *errors)
         {
           if (!error.is_string() || error == "internal-error" || error == "invalid-input-secret" ||
-              error == "missing-input-secret" || error == "bad-request") throw Unavailable();
+              error == "missing-input-secret" || error == "bad-request") throw Unavailable(CHAT_NOTIFY_LOC);
         }
       }
       throw Failed();
     }
     if (!reply.contains("hostname") || !reply["hostname"].is_string() ||
-        !reply.contains("action") || !reply["action"].is_string()) throw Unavailable();
+        !reply.contains("action") || !reply["action"].is_string()) throw Unavailable(CHAT_NOTIFY_LOC);
     const auto &hostname = reply["hostname"].get_ref<const std::string &>();
     const auto &hostnames = config_.turnstile.expected_hostnames;
     if (reply["action"] != action || std::find(hostnames.begin(), hostnames.end(), hostname) == hostnames.end())
@@ -149,9 +173,9 @@ namespace auth::detail
     // 与 Turnstile 令牌有效期一致，从本次核销起保留 300 秒。
     db::RedisReply consumed;
     try { consumed = db::Command(redis_, {"SET", challenge, "1", "NX", "EX", std::to_string(challenge_lifetime_seconds)}); }
-    catch (const db::Error &) { throw Unavailable(); }
+    catch (const db::Error &error) { throw UnavailableFromDb(error, CHAT_NOTIFY_LOC); }
     if (consumed.type == db::RedisReply::Type::Nil) throw Failed();
-    if (consumed.type != db::RedisReply::Type::String || consumed.text != "OK") throw Unavailable();
+    if (consumed.type != db::RedisReply::Type::String || consumed.text != "OK") throw UnavailableRedis(CHAT_NOTIFY_LOC);
   }
 
   ChatCredential Turnstile::Issue(const AuthContext &context, const std::string &turnstile_token) const
@@ -175,7 +199,7 @@ namespace auth::detail
           config_.session_namespace + ":user:" + user, challenge, user, std::to_string(challenge_lifetime_seconds),
           crypto::Random(), std::to_string(chat.credential_ttl.count()), std::to_string(chat.credential_max_generations)});
     }
-    catch (const db::Error &) { throw Unavailable(); }
+    catch (const db::Error &error) { throw UnavailableFromDb(error, CHAT_NOTIFY_LOC); }
     if (issued.type == db::RedisReply::Type::Integer)
     {
       if (issued.integer == -1) throw LoggedOut();
@@ -183,7 +207,7 @@ namespace auth::detail
     }
     using Type = db::RedisReply::Type;
     if (issued.type != Type::Array || issued.elements.size() != 2 ||
-        issued.elements[0].type != Type::Integer || issued.elements[1].type != Type::Integer) throw Unavailable();
+        issued.elements[0].type != Type::Integer || issued.elements[1].type != Type::Integer) throw UnavailableRedis(CHAT_NOTIFY_LOC);
     return {std::chrono::seconds(issued.elements[0].integer), static_cast<int>(issued.elements[1].integer)};
   }
 
@@ -224,12 +248,12 @@ namespace auth::detail
         authorized = db::Command(redis_, args);
       }
     }
-    catch (const db::Error &) { throw CredentialUnavailable(); }
-    if (authorized.type != db::RedisReply::Type::Integer) throw CredentialUnavailable();
+    catch (const db::Error &error) { throw CredentialUnavailableFromDb(error, CHAT_NOTIFY_LOC); }
+    if (authorized.type != db::RedisReply::Type::Integer) throw CredentialUnavailable(CHAT_NOTIFY_LOC);
     if (authorized.integer == -1) throw LoggedOut();
     if (authorized.integer == -2) throw Error{ErrorCode::Conflict, "同一请求标识不能用于不同的生成操作。"};
     if (authorized.integer == 0) throw CredentialRequired();
-    if (authorized.integer != 1) throw CredentialUnavailable();
+    if (authorized.integer != 1) throw CredentialUnavailable(CHAT_NOTIFY_LOC);
   }
 
   std::string Turnstile::AdmissionKey(UserId user, const ChatAdmission &admission) const

@@ -7,6 +7,10 @@ namespace db
 {
 namespace
 {
+Error MakeRedisError(ErrorCode code, std::string message, notify::SourceLocation location)
+{
+  return Error{code, std::move(message), 0, {}, location, notify::ErrorOrigin::Redis};
+}
 RedisReply Convert(const redisReply &reply)
 {
   RedisReply value;
@@ -52,11 +56,22 @@ struct Redis::Impl
   explicit Impl(const RedisConfig &config)
       : pool(std::make_shared<sw::redis::ConnectionPool>(PoolOptions(config), Options(config)))
   {
-    sw::redis::SafeConnection lease(*pool);
-    sw::redis::CmdArgs command;
-    command.append("PING");
-    lease.connection().send(command);
-    lease.connection().recv();
+    try
+    {
+      sw::redis::SafeConnection lease(*pool);
+      sw::redis::CmdArgs command;
+      command.append("PING");
+      lease.connection().send(command);
+      lease.connection().recv();
+    }
+    catch (const sw::redis::TimeoutError &)
+    {
+      throw MakeRedisError(ErrorCode::Timeout, "Redis 连接超时", CHAT_NOTIFY_LOC);
+    }
+    catch (const sw::redis::Error &)
+    {
+      throw MakeRedisError(ErrorCode::Unavailable, "Redis 连接不可用", CHAT_NOTIFY_LOC);
+    }
   }
 };
 struct Redis::Connection::Impl
@@ -76,20 +91,20 @@ Result<Redis::Connection> Redis::Acquire()
   {
     return Connection(std::make_unique<Connection::Impl>(impl_->pool));
   }
-  catch (const sw::redis::TimeoutError &) { return Error{ErrorCode::Timeout, "Redis 连接超时"}; }
+  catch (const sw::redis::TimeoutError &) { return MakeRedisError(ErrorCode::Timeout, "Redis 连接超时", CHAT_NOTIFY_LOC); }
   catch (const sw::redis::Error &error)
   {
     // 1.3.15 的连接池等待超时抛通用 Error，尚未提供独立异常类型。
     if (std::string(error.what()).find("Failed to fetch a connection in ") == 0)
-      return Error{ErrorCode::PoolExhausted, "Redis 连接池繁忙"};
-    return Error{ErrorCode::Unavailable, "Redis 连接不可用"};
+      return MakeRedisError(ErrorCode::PoolExhausted, "Redis 连接池繁忙", CHAT_NOTIFY_LOC);
+    return MakeRedisError(ErrorCode::Unavailable, "Redis 连接不可用", CHAT_NOTIFY_LOC);
   }
-  catch (...) { return Error{ErrorCode::Unavailable, "Redis 连接不可用"}; }
+  catch (...) { return MakeRedisError(ErrorCode::Unavailable, "Redis 连接不可用", CHAT_NOTIFY_LOC); }
 }
 Result<RedisReply> Redis::Connection::Command(const std::vector<std::string> &args)
 {
-  if (args.empty() || args.size() > 1024) return Error{ErrorCode::InvalidArgument, "无效 Redis 命令"};
-  if (impl_->lease.connection().broken()) return Error{ErrorCode::Unavailable, "Redis 连接不可用"};
+  if (args.empty() || args.size() > 1024) return MakeRedisError(ErrorCode::InvalidArgument, "无效 Redis 命令", CHAT_NOTIFY_LOC);
+  if (impl_->lease.connection().broken()) return MakeRedisError(ErrorCode::Unavailable, "Redis 连接不可用", CHAT_NOTIFY_LOC);
   try
   {
     sw::redis::CmdArgs command;
@@ -98,12 +113,12 @@ Result<RedisReply> Redis::Connection::Command(const std::vector<std::string> &ar
     auto reply = impl_->lease.connection().recv();
     return Convert(*reply);
   }
-  catch (const sw::redis::ReplyError &) { return Error{ErrorCode::Query, "Redis 命令执行失败"}; }
+  catch (const sw::redis::ReplyError &) { return MakeRedisError(ErrorCode::Query, "Redis 命令执行失败", CHAT_NOTIFY_LOC); }
   catch (const sw::redis::Error &)
   {
     impl_->lease.connection().invalidate();
-    return Error{ErrorCode::OutcomeUnknown, "Redis 命令结果未知"};
+    return MakeRedisError(ErrorCode::OutcomeUnknown, "Redis 命令结果未知", CHAT_NOTIFY_LOC);
   }
-  catch (...) { return Error{ErrorCode::Internal, "读取 Redis 结果失败"}; }
+  catch (...) { return MakeRedisError(ErrorCode::Internal, "读取 Redis 结果失败", CHAT_NOTIFY_LOC); }
 }
 } // namespace db

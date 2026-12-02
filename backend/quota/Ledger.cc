@@ -1,5 +1,6 @@
 #include "Ledger.hpp"
 #include "db/src/Support.hpp"
+#include "notify/Notify.hpp"
 
 #include <iostream>
 
@@ -92,16 +93,16 @@ Usage ParseUsage(const db::RedisReply &result, std::uint64_t limit)
   if (fields.size() != 3 || fields[0].type != db::RedisReply::Type::Integer ||
       fields[1].type != db::RedisReply::Type::Integer || fields[2].type != db::RedisReply::Type::Integer ||
       fields[0].integer < 0 || fields[1].integer < 0 || fields[2].integer < 0)
-    throw db::Error{db::ErrorCode::Internal, "Invalid token quota totals"};
+    throw db::Error{db::ErrorCode::Internal, "Invalid token quota totals", 0, {}, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Redis};
   return {static_cast<std::uint64_t>(fields[0].integer), limit, fields[1].integer > 0,
           fields[2].integer ? std::optional<std::int64_t>(fields[2].integer) : std::nullopt};
 }
 }
 
 Ledger::Ledger(db::Redis &redis, std::string key_namespace, std::uint64_t personal_limit,
-               std::uint64_t site_limit)
+               std::uint64_t site_limit, notify::Service *notifications)
     : redis_(redis), key_namespace_(std::move(key_namespace)), personal_limit_(personal_limit), site_limit_(site_limit),
-      retry_([this] { RetryPending(); }) {}
+      notifications_(notifications), retry_([this] { RetryPending(); }) {}
 
 Ledger::~Ledger()
 {
@@ -134,23 +135,23 @@ UsageSnapshot Ledger::Read(std::uint64_t user, bool estimate_recovery) const
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (!pending_.empty())
-        throw db::Error{unavailable, "Token quota settlement pending"};
+        throw db::Error{unavailable, "Token quota settlement pending", 0, {}, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Redis};
       revision = pending_revision_;
     }
     auto result = db::Command(redis_, args);
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (!pending_.empty())
-        throw db::Error{unavailable, "Token quota settlement pending"};
+        throw db::Error{unavailable, "Token quota settlement pending", 0, {}, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Redis};
       // The Redis result can predate a settlement that queued and finished during the read.
       if (revision != pending_revision_) continue;
     }
     if (result.elements.size() == 2)
       return {ParseUsage(result.elements[0], personal_limit_), ParseUsage(result.elements[1], site_limit_)};
     if (result.type != db::RedisReply::Type::Array || !result.elements.empty())
-      throw db::Error{db::ErrorCode::Internal, "Invalid token quota totals"};
+      throw db::Error{db::ErrorCode::Internal, "Invalid token quota totals", 0, {}, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Redis};
   }
-  throw db::Error{unavailable, "Token quota read could not catch up"};
+  throw db::Error{unavailable, "Token quota read could not catch up", 0, {}, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Redis};
 }
 
 void Ledger::Settle(std::uint64_t user, std::uint64_t message_id, const std::string &generation_id,
@@ -168,16 +169,31 @@ void Ledger::Settle(std::uint64_t user, std::uint64_t message_id, const std::str
     }
   }
   try { Write(settlement); }
-  catch (const db::Error &)
+  catch (const db::Error &error)
   {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (pending_.empty())
+    bool entered_pending = false;
     {
-      ++pending_revision_;
-      std::cerr << "Token quota settlement pending for message " << message_id << '\n';
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (pending_.empty())
+      {
+        ++pending_revision_;
+        entered_pending = true;
+        std::cerr << "Token quota settlement pending for message " << message_id << '\n';
+      }
+      pending_.push_back(std::move(settlement));
+      retry_ready_.notify_one();
     }
-    pending_.push_back(std::move(settlement));
-    retry_ready_.notify_one();
+    if (entered_pending && notifications_)
+    {
+      notify::Event event;
+      event.severity = notify::Severity::Warning;
+      event.event_code = "quota_settlement_pending";
+      event.component = "quota";
+      event.location = CHAT_NOTIFY_LOC;
+      event.summary = "Token quota settlement failed and entered pending retry queue";
+      event.db_code = db::FormatDbCode(error);
+      notifications_->Report(std::move(event));
+    }
   }
 }
 
@@ -190,7 +206,7 @@ void Ledger::Write(const Settlement &settlement) const
   args.push_back(std::to_string(settlement.time));
   auto result = db::Command(redis_, args);
   if (result.type != db::RedisReply::Type::Integer || result.integer != 1)
-    throw db::Error{db::ErrorCode::Internal, "Invalid token quota settlement response"};
+    throw db::Error{db::ErrorCode::Internal, "Invalid token quota settlement response", 0, {}, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Redis};
 }
 
 void Ledger::RetryPending()

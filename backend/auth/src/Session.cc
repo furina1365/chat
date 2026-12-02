@@ -85,9 +85,10 @@ namespace auth
       if (reply.type != db::RedisReply::Type::Integer || reply.integer <= 0) throw error;
     }
     if (reply.type != db::RedisReply::Type::Integer)
-      throw Error{ErrorCode::Unavailable, "服务暂不可用，请稍后重试。"};
+      throw Error{ErrorCode::Unavailable, "服务暂不可用，请稍后重试。", std::nullopt, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Redis};
     if (reply.integer == -1) throw Error{ErrorCode::SessionChanged, "浏览器的登录会话已变化。"};
-    if (reply.integer <= 0) throw Error{ErrorCode::Unavailable, "服务暂不可用，请稍后重试。"};
+    if (reply.integer <= 0)
+      throw Error{ErrorCode::Unavailable, "服务暂不可用，请稍后重试。", std::nullopt, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Redis};
     return SessionTicket{{user_id, id}, token, TimePoint(std::chrono::milliseconds(reply.integer))}; });
   }
   Result<AuthContext> Auth::Authenticate(const std::string &token, const std::string &user_agent)
