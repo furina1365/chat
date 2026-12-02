@@ -21,7 +21,7 @@ namespace ai
     {
       const auto status = value.value("status", "");
       if (status == "failed" || status == "cancelled")
-        state.failure = Failure(ErrorCode::Upstream, "模型未能完成回复。");
+        state.failure = Failure(ErrorCode::Upstream, "模型未能完成回复。", CHAT_NOTIFY_LOC);
       else if (status == "incomplete")
       {
         auto details = value.value("incomplete_details", Json::object());
@@ -29,7 +29,7 @@ namespace ai
           details = Json::object();
         state.response.finish_reason = Reason(details.value("reason", ""));
         if (state.response.finish_reason == FinishReason::Other)
-          state.failure = Failure(ErrorCode::Upstream, "模型回复未完整生成。");
+          state.failure = Failure(ErrorCode::Upstream, "模型回复未完整生成。", CHAT_NOTIFY_LOC);
       }
       else if (status == "completed")
       {
@@ -37,7 +37,7 @@ namespace ai
           state.response.finish_reason = FinishReason::Stop;
       }
       else
-        state.failure = Failure(ErrorCode::InvalidResponse, "模型回复缺少完成状态。");
+        state.failure = Failure(ErrorCode::InvalidResponse, "模型回复缺少完成状态。", CHAT_NOTIFY_LOC);
     }
 
   }
@@ -99,7 +99,7 @@ namespace ai
     }
     if (value.contains("error") || type == "error" || failed)
     {
-      state.failure = Failure(ErrorCode::Upstream, "模型服务返回错误，请稍后重试。");
+      state.failure = Failure(ErrorCode::Upstream, "模型服务返回错误，请稍后重试。", CHAT_NOTIFY_LOC);
       return false;
     }
     if (type == "response.reasoning_summary_text.delta")

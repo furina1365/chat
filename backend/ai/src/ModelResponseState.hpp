@@ -27,7 +27,7 @@ namespace ai
     bool Append(const std::string &text, bool reasoning = false);
   };
 
-  Error Failure(ErrorCode code, std::string text);
+  Error Failure(ErrorCode code, std::string text, notify::SourceLocation location = {});
   const char *RoleName(Role role);
   FinishReason Reason(const std::string &value);
 } // namespace ai

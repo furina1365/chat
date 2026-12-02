@@ -83,7 +83,7 @@ namespace ai
     if (event.data == "[DONE]")
     {
       if (!state.finish_seen)
-        state.failure = Failure(ErrorCode::InvalidResponse, "模型流缺少结束原因。");
+        state.failure = Failure(ErrorCode::InvalidResponse, "模型流缺少结束原因。", CHAT_NOTIFY_LOC);
       state.terminal = true;
       return false;
     }
@@ -93,7 +93,7 @@ namespace ai
     const auto type = value.value("type", event.event);
     if (value.contains("error") || type == "error" || type == "response.failed")
     {
-      state.failure = Failure(ErrorCode::Upstream, "模型服务返回错误，请稍后重试。");
+      state.failure = Failure(ErrorCode::Upstream, "模型服务返回错误，请稍后重试。", CHAT_NOTIFY_LOC);
       return false;
     }
     if (!value.contains("choices") || !value["choices"].is_array()) return true;

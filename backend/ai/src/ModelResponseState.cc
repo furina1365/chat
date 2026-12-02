@@ -5,9 +5,11 @@
 
 namespace ai
 {
-  Error Failure(ErrorCode code, std::string text)
+  Error Failure(ErrorCode code, std::string text, notify::SourceLocation location)
   {
-    return {code, std::move(text), {}, {}};
+    Error error{code, std::move(text), {}, {}};
+    error.location = location;
+    return error;
   }
   const char *RoleName(Role role)
   {
@@ -39,7 +41,7 @@ namespace ai
   {
     if (text.size() > remaining_text_bytes)
     {
-      failure = Failure(ErrorCode::ResourceLimit, "模型回复正文与思考合计超过大小限制。");
+      failure = Failure(ErrorCode::ResourceLimit, "模型回复正文与思考合计超过大小限制。", CHAT_NOTIFY_LOC);
       return false;
     }
     (reasoning ? response.reasoning : response.reply) += text;
@@ -47,7 +49,7 @@ namespace ai
     const auto *callback = reasoning ? reasoning_sink : sink;
     if (!text.empty() && callback && !(*callback)(text))
     {
-      failure = Failure(ErrorCode::Cancelled, "生成已停止。");
+      failure = Failure(ErrorCode::Cancelled, "生成已停止。", CHAT_NOTIFY_LOC);
       return false;
     }
     return true;

@@ -153,7 +153,7 @@ namespace ai
       {
         if (t.cancel && t.cancel->load())
         {
-          t.failure = Failure(ErrorCode::Cancelled, "生成已停止。");
+          t.failure = Failure(ErrorCode::Cancelled, "生成已停止。", CHAT_NOTIFY_LOC);
           return 0;
         }
         if (t.sink && t.config.stream_idle_timeout && length)
@@ -167,7 +167,7 @@ namespace ai
         {
           if (accepted != length)
           {
-            t.failure = Failure(ErrorCode::ResourceLimit, "模型响应超过大小限制。");
+            t.failure = Failure(ErrorCode::ResourceLimit, "模型响应超过大小限制。", CHAT_NOTIFY_LOC);
             return 0;
           }
           if (success) t.body.append(data, length);
@@ -180,25 +180,25 @@ namespace ai
         }
         if (t.content_type.find("text/event-stream") == std::string::npos)
         {
-          t.failure = Failure(ErrorCode::InvalidResponse, "模型未返回 SSE 流。");
+          t.failure = Failure(ErrorCode::InvalidResponse, "模型未返回 SSE 流。", CHAT_NOTIFY_LOC);
           return 0;
         }
         // 同一次写入回调可能同时包含合规的完整事件和超限数据。
         auto status = t.parser->Feed(std::string_view(data, accepted));
         if (status == SseParser::Status::LimitExceeded)
-          t.failure = Failure(ErrorCode::ResourceLimit, "模型 SSE 事件超过大小限制。");
+          t.failure = Failure(ErrorCode::ResourceLimit, "模型 SSE 事件超过大小限制。", CHAT_NOTIFY_LOC);
         if (status == SseParser::Status::CallbackError && !t.failure)
-          t.failure = Failure(ErrorCode::Internal, "处理模型事件失败。");
+          t.failure = Failure(ErrorCode::Internal, "处理模型事件失败。", CHAT_NOTIFY_LOC);
         if (status == SseParser::Status::Ok && accepted != length)
         {
-          t.failure = Failure(ErrorCode::ResourceLimit, "模型 SSE 流超过大小限制。");
+          t.failure = Failure(ErrorCode::ResourceLimit, "模型 SSE 流超过大小限制。", CHAT_NOTIFY_LOC);
           return 0;
         }
         return status == SseParser::Status::Ok ? length : 0;
       }
       catch (...)
       {
-        t.failure = Failure(ErrorCode::Internal, "接收模型响应失败。");
+        t.failure = Failure(ErrorCode::Internal, "接收模型响应失败。", CHAT_NOTIFY_LOC);
         return 0;
       }
     }
@@ -299,22 +299,22 @@ namespace ai
     try
     {
       if (cancel && cancel->load())
-        return Failure(ErrorCode::Cancelled, "生成已停止。");
+        return Failure(ErrorCode::Cancelled, "生成已停止。", CHAT_NOTIFY_LOC);
       if (request.reasoning_effort && !SupportsReasoningEffort())
-        return Failure(ErrorCode::UnsupportedFeature, "该模型不支持设置思考强度。");
+        return Failure(ErrorCode::UnsupportedFeature, "该模型不支持设置思考强度。", CHAT_NOTIFY_LOC);
       auto text_budget = chat::kMaxAssistantTextBytes;
       const bool reasoning_prefix = request.prefix && !chat::HasMeaningfulText(request.prefix->content);
       if (request.prefix)
       {
         if (!SupportsPrefixCompletion(reasoning_prefix))
-          return Failure(ErrorCode::UnsupportedFeature, "该模型不支持继续生成。");
+          return Failure(ErrorCode::UnsupportedFeature, "该模型不支持继续生成。", CHAT_NOTIFY_LOC);
         const auto saved_bytes = request.prefix->content.size() + request.prefix->reasoning.size();
         if (saved_bytes >= text_budget)
-          return Failure(ErrorCode::ResourceLimit, "模型回复正文与思考合计超过大小限制。");
+          return Failure(ErrorCode::ResourceLimit, "模型回复正文与思考合计超过大小限制。", CHAT_NOTIFY_LOC);
         text_budget -= saved_bytes;
       }
       if (sink && !*sink)
-        return Failure(ErrorCode::InvalidRequest, "流式回调为空。");
+        return Failure(ErrorCode::InvalidRequest, "流式回调为空。", CHAT_NOTIFY_LOC);
       if (request.messages.empty() || request.messages.size() > 200)
         throw std::invalid_argument("消息数量无效");
       for (const auto &message : request.messages)
@@ -325,7 +325,7 @@ namespace ai
       const auto payload = RequestBody(request, sink != nullptr).dump();
       auto curl = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>(curl_easy_init(), curl_easy_cleanup);
       if (!curl)
-        return Failure(ErrorCode::Internal, "无法创建模型请求。");
+        return Failure(ErrorCode::Internal, "无法创建模型请求。", CHAT_NOTIFY_LOC);
       auto headers = std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>(nullptr, curl_slist_free_all);
       auto add_header = [&headers](const std::string &line)
       {
@@ -345,10 +345,10 @@ namespace ai
         auto parse_event = [this, &transfer](const SseEvent &event)
         {
           try { return ParseEvent(event, transfer); }
-          catch (const std::domain_error &) { transfer.failure = Failure(ErrorCode::UnsupportedFeature, "当前只支持文字回复。"); }
-          catch (const Json::exception &) { transfer.failure = Failure(ErrorCode::InvalidResponse, "模型流数据格式异常。"); }
-          catch (const std::invalid_argument &) { transfer.failure = Failure(ErrorCode::InvalidResponse, "模型流数据格式异常。"); }
-          catch (...) { transfer.failure = Failure(ErrorCode::Internal, "流式回调执行失败。"); }
+          catch (const std::domain_error &) { transfer.failure = Failure(ErrorCode::UnsupportedFeature, "当前只支持文字回复。", CHAT_NOTIFY_LOC); }
+          catch (const Json::exception &) { transfer.failure = Failure(ErrorCode::InvalidResponse, "模型流数据格式异常。", CHAT_NOTIFY_LOC); }
+          catch (const std::invalid_argument &) { transfer.failure = Failure(ErrorCode::InvalidResponse, "模型流数据格式异常。", CHAT_NOTIFY_LOC); }
+          catch (...) { transfer.failure = Failure(ErrorCode::Internal, "流式回调执行失败。", CHAT_NOTIFY_LOC); }
           return false;
         };
         transfer.parser = std::make_unique<SseParser>(parse_event, config.max_sse_event_bytes);
@@ -382,30 +382,30 @@ namespace ai
         ReadUsage(body, transfer);
       }
       if (cancel && cancel->load())
-        return with_accounting(Failure(ErrorCode::Cancelled, "生成已停止。"));
+        return with_accounting(Failure(ErrorCode::Cancelled, "生成已停止。", CHAT_NOTIFY_LOC));
       if (sink && code == CURLE_OPERATION_TIMEDOUT)
       {
         if (transfer.idle_timed_out)
-          return with_accounting(Failure(ErrorCode::StreamIdleTimeout, "模型流式响应空闲超时，请重试。"));
+          return with_accounting(Failure(ErrorCode::StreamIdleTimeout, "模型流式响应空闲超时，请重试。", CHAT_NOTIFY_LOC));
         if (config.connect_timeout < config.timeout && !TransferStarted(curl.get()))
-          return with_accounting(Failure(ErrorCode::ConnectTimeout, "连接模型服务超时，请重试。"));
-        return with_accounting(Failure(ErrorCode::Timeout, "模型请求超时：已达到单次调用总时限，请重试。"));
+          return with_accounting(Failure(ErrorCode::ConnectTimeout, "连接模型服务超时，请重试。", CHAT_NOTIFY_LOC));
+        return with_accounting(Failure(ErrorCode::Timeout, "模型请求超时：已达到单次调用总时限，请重试。", CHAT_NOTIFY_LOC));
       }
       if (status >= 300)
       {
-        auto error = Failure(ErrorCode::Upstream, "模型服务暂时不可用，请稍后重试。");
+        auto error = Failure(ErrorCode::Upstream, "模型服务暂时不可用，请稍后重试。", CHAT_NOTIFY_LOC);
         if (status == 401 || status == 403)
-          error = Failure(ErrorCode::Authentication, "模型认证失败，请检查后端密钥配置。");
+          error = Failure(ErrorCode::Authentication, "模型认证失败，请检查后端密钥配置。", CHAT_NOTIFY_LOC);
         else if (status == 429)
-          error = Failure(ErrorCode::RateLimited, "模型请求过于频繁，请稍后重试。");
+          error = Failure(ErrorCode::RateLimited, "模型请求过于频繁，请稍后重试。", CHAT_NOTIFY_LOC);
         else if (reasoning_prefix && IsPrefixValidationError(status) && code == CURLE_OK &&
                  ReasoningPrefixRejected(transfer.body))
-          error = Failure(ErrorCode::UnsupportedReasoningPrefix, "当前模型不支持从思考继续生成，请重新生成。");
+          error = Failure(ErrorCode::UnsupportedReasoningPrefix, "当前模型不支持从思考继续生成，请重新生成。", CHAT_NOTIFY_LOC);
         else if (ContextLengthExceeded(status, transfer.body))
-          error = Failure(ErrorCode::ContextLengthExceeded, "对话内容超过模型上下文长度，请缩短本次输入，或新建对话继续。");
+          error = Failure(ErrorCode::ContextLengthExceeded, "对话内容超过模型上下文长度，请缩短本次输入，或新建对话继续。", CHAT_NOTIFY_LOC);
         else if (status == 413)
           // 413 只说明请求体超过上游或代理的字节上限，与模型上下文窗口无关。
-          error = Failure(ErrorCode::ResourceLimit, "模型服务拒绝了过大的请求，请缩短输入后重试。");
+          error = Failure(ErrorCode::ResourceLimit, "模型服务拒绝了过大的请求，请缩短输入后重试。", CHAT_NOTIFY_LOC);
         error.http_status = static_cast<int>(status);
         return with_accounting(std::move(error));
       }
@@ -414,21 +414,21 @@ namespace ai
       if (code != CURLE_OK && !(sink && transfer.terminal && code == CURLE_WRITE_ERROR))
       {
         if (code == CURLE_OPERATION_TIMEDOUT)
-          return with_accounting(Failure(ErrorCode::Timeout, "模型请求超时，请重试。"));
+          return with_accounting(Failure(ErrorCode::Timeout, "模型请求超时，请重试。", CHAT_NOTIFY_LOC));
         if (sink && status >= 200 && status < 300 && transfer.content_type.find("text/event-stream") != std::string::npos)
-          return with_accounting(Failure(ErrorCode::Transport, "模型流意外中断，请重试。"));
-        return with_accounting(Failure(ErrorCode::Transport, "无法连接模型服务或传输中断，请重试。"));
+          return with_accounting(Failure(ErrorCode::Transport, "模型流意外中断，请重试。", CHAT_NOTIFY_LOC));
+        return with_accounting(Failure(ErrorCode::Transport, "无法连接模型服务或传输中断，请重试。", CHAT_NOTIFY_LOC));
       }
       if (sink)
       {
         transfer.parser->Finish();
         if (!transfer.terminal)
-          return with_accounting(Failure(ErrorCode::InvalidResponse, "模型流意外中断，请重试。"));
+          return with_accounting(Failure(ErrorCode::InvalidResponse, "模型流意外中断，请重试。", CHAT_NOTIFY_LOC));
       }
       else
       {
         if (body.is_discarded())
-          return with_accounting(Failure(ErrorCode::InvalidResponse, "模型回复格式异常。"));
+          return with_accounting(Failure(ErrorCode::InvalidResponse, "模型回复格式异常。", CHAT_NOTIFY_LOC));
         ParseBody(body, transfer);
       }
       if (transfer.failure)
@@ -436,24 +436,24 @@ namespace ai
       if (!chat::HasMeaningfulText(transfer.response.reply) && (!request.prefix || reasoning_prefix) &&
           transfer.response.finish_reason != FinishReason::Refusal
           && transfer.response.finish_reason != FinishReason::Length)
-        return with_accounting(Failure(ErrorCode::InvalidResponse, "模型没有返回文字回复。"));
+        return with_accounting(Failure(ErrorCode::InvalidResponse, "模型没有返回文字回复。", CHAT_NOTIFY_LOC));
       return std::move(transfer.response);
     }
     catch (const std::domain_error &)
     {
-      return with_accounting(Failure(ErrorCode::UnsupportedFeature, "当前模型不支持此消息格式。"));
+      return with_accounting(Failure(ErrorCode::UnsupportedFeature, "当前模型不支持此消息格式。", CHAT_NOTIFY_LOC));
     }
     catch (const Json::exception &)
     {
-      return with_accounting(Failure(ErrorCode::InvalidResponse, "模型回复格式异常。"));
+      return with_accounting(Failure(ErrorCode::InvalidResponse, "模型回复格式异常。", CHAT_NOTIFY_LOC));
     }
     catch (const std::invalid_argument &)
     {
-      return with_accounting(Failure(ErrorCode::InvalidRequest, "消息格式无效。"));
+      return with_accounting(Failure(ErrorCode::InvalidRequest, "消息格式无效。", CHAT_NOTIFY_LOC));
     }
     catch (...)
     {
-      return with_accounting(Failure(ErrorCode::Internal, "模型调用失败，请重试。"));
+      return with_accounting(Failure(ErrorCode::Internal, "模型调用失败，请重试。", CHAT_NOTIFY_LOC));
     }
   }
 
