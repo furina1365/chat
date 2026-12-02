@@ -1,5 +1,7 @@
 #pragma once
 
+#include "notify/Types.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -133,6 +135,7 @@ struct Error
   std::optional<FinishReason> finish_reason = std::nullopt;
   TokenUsage usage{};
   bool upstream_called = false;
+  notify::SourceLocation location{};
 };
 
 template <typename T>

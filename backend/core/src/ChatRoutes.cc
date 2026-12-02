@@ -6,6 +6,7 @@
 #include "common/Crypto.hpp"
 #include "history/History.hpp"
 #include "http/HttpRouter.hpp"
+#include "notify/Notify.hpp"
 #include "quota/Ledger.hpp"
 #include <algorithm>
 #include <condition_variable>
@@ -373,15 +374,54 @@ const char *InterruptionMessage(bool manual_stop, bool client_disconnected)
   return "生成已中断。";
 }
 
+void ReportReplySaveFailed(notify::Service *notifications, const history::GenerationModel &model,
+                           const char *summary, notify::SourceLocation location) noexcept
+{
+  if (!notifications) return;
+  notify::Event event;
+  event.severity = notify::Severity::Critical;
+  event.event_code = "reply_save_failed";
+  event.component = "chat";
+  event.location = location;
+  event.summary = summary;
+  event.provider = model.provider;
+  event.model = model.model;
+  event.http_method = "POST";
+  event.http_path = "/api/chat";
+  notifications->Report(std::move(event));
+}
+
+void ReportLeaseLost(notify::Service *notifications, const history::GenerationModel &model,
+                     notify::SourceLocation location) noexcept
+{
+  if (!notifications) return;
+  notify::Event event;
+  event.severity = notify::Severity::Critical;
+  event.event_code = "generation_lease_lost";
+  event.component = "chat";
+  event.location = location;
+  event.summary = "Generation lease lost before completion";
+  event.provider = model.provider;
+  event.model = model.model;
+  event.http_method = "POST";
+  event.http_path = "/api/chat";
+  notifications->Report(std::move(event));
+}
+
 bool FinishIfCancelled(history::History &history, const history::GenerationRef &generation,
-                       const history::Message &message, const HttpResponse &response, bool manual_stop = false)
+                       const history::Message &message, const HttpResponse &response,
+                       bool manual_stop = false, notify::Service *notifications = nullptr)
 {
   if (!response.cancelToken()->load())
     return false;
   const auto saved = FinishUnstarted(history, generation, message, history::MessageState::Interrupted,
                                      InterruptionMessage(manual_stop, true));
   if (std::holds_alternative<history::Error>(saved))
+  {
+    ReportReplySaveFailed(notifications, message.generation_model,
+                          "Failed to save interrupted chat turn", CHAT_NOTIFY_LOC);
     std::cerr << "Failed to save an interrupted turn\n";
+  }
   return true;
 }
 
@@ -393,16 +433,81 @@ void SendHistoryError(const std::shared_ptr<HttpResponse> &response, bool stream
     detail::HistoryError(response, error);
 }
 
+const char *ModelErrorSummary(ai::ErrorCode code) noexcept
+{
+  switch (code)
+  {
+    case ai::ErrorCode::Timeout: return "Upstream model request timed out";
+    case ai::ErrorCode::ConnectTimeout: return "Upstream model connection timed out";
+    case ai::ErrorCode::StreamIdleTimeout: return "Upstream model stream idle timed out";
+    case ai::ErrorCode::Authentication: return "Upstream model authentication failed";
+    case ai::ErrorCode::RateLimited: return "Upstream model rate limited";
+    case ai::ErrorCode::Transport: return "Upstream model transport failed";
+    case ai::ErrorCode::Upstream: return "Upstream model returned an error";
+    case ai::ErrorCode::InvalidResponse: return "Upstream model returned an invalid response";
+    case ai::ErrorCode::ResourceLimit: return "Upstream model resource limit exceeded";
+    case ai::ErrorCode::InvalidRequest: return "Upstream model request was invalid";
+    case ai::ErrorCode::UnsupportedFeature: return "Upstream model feature is unsupported";
+    case ai::ErrorCode::Internal: return "Internal error during upstream model call";
+    case ai::ErrorCode::Cancelled:
+    case ai::ErrorCode::ContextLengthExceeded:
+    case ai::ErrorCode::UnsupportedReasoningPrefix:
+      return "Upstream model call did not complete";
+  }
+  return "Upstream model call failed";
+}
+
+void ReportModelError(notify::Service *notifications, const history::GenerationModel &model,
+                      const ai::Error &error, notify::SourceLocation fallback_loc) noexcept
+{
+  if (!notifications) return;
+  if (error.code == ai::ErrorCode::Cancelled ||
+      error.code == ai::ErrorCode::ContextLengthExceeded ||
+      error.code == ai::ErrorCode::UnsupportedReasoningPrefix)
+    return;
+  const bool is_timeout = error.code == ai::ErrorCode::Timeout ||
+                          error.code == ai::ErrorCode::ConnectTimeout ||
+                          error.code == ai::ErrorCode::StreamIdleTimeout;
+  notify::Event event;
+  event.severity = notify::Severity::Warning;
+  event.event_code = is_timeout ? "upstream_model_timeout" : "upstream_model_failed";
+  event.component = "ai";
+  event.location = error.location.Empty() ? fallback_loc : error.location;
+  event.summary = ModelErrorSummary(error.code);
+  event.provider = model.provider;
+  event.model = model.model;
+  event.upstream_status = error.http_status.value_or(0);
+  event.http_method = "POST";
+  event.http_path = "/api/chat";
+  notifications->Report(std::move(event));
+}
+
+void ReportModelQueueFull(notify::Service *notifications, notify::SourceLocation location) noexcept
+{
+  if (!notifications) return;
+  notify::Event event;
+  event.severity = notify::Severity::Warning;
+  event.event_code = "worker_queue_full";
+  event.component = "chat";
+  event.location = location;
+  event.summary = "Chat request rejected because model worker queue is full";
+  event.http_method = "POST";
+  event.http_path = "/api/chat";
+  event.http_status = 503;
+  notifications->Report(std::move(event));
+}
+
 void Generate(history::History &history, const quota::Ledger &quota, const history::GenerationRef &generation,
               history::Turn turn, const ai::ModelClient *client, ai::ChatRequest request,
               bool stream, const std::shared_ptr<HttpResponse> &response,
-              const std::shared_ptr<LeaseRenewer::Handle> &lease, bool credential_enabled)
+              const std::shared_ptr<LeaseRenewer::Handle> &lease, bool credential_enabled,
+              notify::Service *notifications)
 {
   const auto conversation = generation.conversation_id;
   if (response->cancelToken()->load())
   {
     lease->Stop();
-    FinishIfCancelled(history, generation, turn.assistant_message, *response, lease->ManualStopRequested());
+    FinishIfCancelled(history, generation, turn.assistant_message, *response, lease->ManualStopRequested(), notifications);
     return;
   }
   auto model_cancel = lease->modelCancel();
@@ -413,7 +518,9 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
   completion.content = assistant.content;
   completion.reasoning = assistant.reasoning;
   bool save_failed = false;
+  notify::SourceLocation save_fail_loc{};
   bool saved_meaningful_output = false;
+  std::optional<ai::Error> model_error;
   const char *error_status = "502 Bad Gateway";
   const char *error_code = "generation_failed";
   auto last_save = std::chrono::steady_clock::now();
@@ -425,6 +532,11 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
     if (auto *error = std::get_if<history::Error>(&started))
     {
       lease->Stop();
+      if (lease->LostError())
+        ReportLeaseLost(notifications, assistant.generation_model, CHAT_NOTIFY_LOC);
+      else
+        ReportReplySaveFailed(notifications, assistant.generation_model,
+                              "Failed to save initial chat progress", CHAT_NOTIFY_LOC);
       SendHistoryError(response, stream, *error);
       return;
     }
@@ -441,7 +553,12 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
       {
         auto saved = history.SaveProgress(generation,
             {++completion.sequence, completion.content, completion.reasoning});
-        if (std::holds_alternative<history::Error>(saved)) { save_failed = true; return false; }
+        if (std::holds_alternative<history::Error>(saved))
+        {
+          save_failed = true;
+          save_fail_loc = CHAT_NOTIFY_LOC;
+          return false;
+        }
         lease->Touch();
         saved_meaningful_output |= first_meaningful_output;
         saved_size = size;
@@ -456,7 +573,11 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
         auto restored = history.RestoreUnstartedContinuation(generation, turn, completion.sequence, credential_enabled);
         lease->Stop();
         if (auto *error = std::get_if<history::Error>(&restored))
+        {
+          ReportReplySaveFailed(notifications, assistant.generation_model,
+                                "Failed to restore continuation turn state", CHAT_NOTIFY_LOC);
           SendHistoryError(response, stream, *error);
+        }
         else
           ReplyQuotaError(response, stream, *rejection);
         return;
@@ -467,7 +588,11 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
       completion.error = rejection->message;
       auto saved = history.Finish(generation, completion);
       if (auto *error = std::get_if<history::Error>(&saved))
+      {
+        ReportReplySaveFailed(notifications, assistant.generation_model,
+                              "Failed to save quota-rejected chat turn", CHAT_NOTIFY_LOC);
         SendHistoryError(response, stream, *error);
+      }
       else
         ReplyQuotaError(response, stream, *rejection);
       return;
@@ -499,6 +624,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
     else
     {
       const auto &error = std::get<ai::Error>(result);
+      model_error = error;
       if (error.finish_reason) completion.finish_reason = FinishName(*error.finish_reason);
       else if (request.prefix && completion.content == assistant.content && completion.reasoning == assistant.reasoning)
         completion.finish_reason = assistant.finish_reason;
@@ -533,12 +659,15 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
   lease->Stop();
   if (auto lost = lease->LostError())
   {
+    ReportLeaseLost(notifications, assistant.generation_model, CHAT_NOTIFY_LOC);
     if (!response->cancelToken()->load())
       SendHistoryError(response, stream, *lost);
     std::cerr << "Generation lease lost before completion\n";
     return;
   }
   const bool manual_stop = lease->ManualStopRequested();
+  if (model_error && !save_failed && !manual_stop && !response->cancelToken()->load())
+    ReportModelError(notifications, assistant.generation_model, *model_error, CHAT_NOTIFY_LOC);
   if (manual_stop || (completion.state == history::MessageState::Interrupted && !save_failed))
   {
     completion.state = history::MessageState::Interrupted;
@@ -550,9 +679,19 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
   auto saved = history.Finish(generation, completion);
   if (auto *error = std::get_if<history::Error>(&saved))
   {
+    ReportReplySaveFailed(notifications, assistant.generation_model,
+                          save_failed ? "Failed to save chat reply progress and completion"
+                                      : "Failed to save final chat reply",
+                          save_failed && !save_fail_loc.Empty() ? save_fail_loc : CHAT_NOTIFY_LOC);
     SendHistoryError(response, stream, *error);
     std::cerr << "Failed to save the final reply\n";
     return;
+  }
+  if (save_failed)
+  {
+    ReportReplySaveFailed(notifications, assistant.generation_model,
+                          "Failed to save mid-stream chat reply progress",
+                          save_fail_loc.Empty() ? CHAT_NOTIFY_LOC : save_fail_loc);
   }
   if (completion.state != history::MessageState::Completed)
   {
@@ -803,7 +942,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     {
       if (credential_enabled && response->cancelToken()->load())
         throw history::Error{history::ErrorCode::Unavailable, "请求在入队前已取消。"};
-      if (!credential_enabled && FinishIfCancelled(history, generation, assistant, *response))
+      if (!credential_enabled && FinishIfCancelled(history, generation, assistant, *response, false, notifications))
         return;
       lease = LeaseRenewer::Track(leases, generation, response->cancelToken(), credential_enabled);
       if (continuing) request.prefix = ai::AssistantPrefix{assistant.content, assistant.reasoning};
@@ -835,9 +974,13 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
         };
       if (!model_tasks([&history, &quota, generation, turn, client, request, stream, response, lease, credential_enabled, notifications] {
         detail::Safely(response, [&] {
-          Generate(history, quota, generation, turn, client, request, stream, response, lease, credential_enabled);
+          Generate(history, quota, generation, turn, client, request, stream, response, lease, credential_enabled, notifications);
         }, notifications);
-      }, std::move(authorize), response, stream)) throw history::Error{history::ErrorCode::Unavailable, "模型任务队列已满，请稍后重试。"};
+      }, std::move(authorize), response, stream))
+      {
+        ReportModelQueueFull(notifications, CHAT_NOTIFY_LOC);
+        throw history::Error{history::ErrorCode::Unavailable, "模型任务队列已满，请稍后重试。"};
+      }
     }
     catch (...)
     {
@@ -849,7 +992,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
       else
       {
         if (lease) lease->Stop();
-        if (!FinishIfCancelled(history, generation, assistant, *response, lease && lease->ManualStopRequested()))
+        if (!FinishIfCancelled(history, generation, assistant, *response, lease && lease->ManualStopRequested(), notifications))
           FinishUnstarted(history, generation, assistant,
                           history::MessageState::Failed, "请求未开始生成，请重试。");
       }
