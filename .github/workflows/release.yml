@@ -56,6 +56,9 @@ jobs:
           provenance: false
           load: true
           tags: chat:smoke-${{ matrix.arch }}
+          build-args: |
+            CHAT_BUILD_TAG=${{ github.ref_name }}
+            CHAT_BUILD_COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=chat-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=chat-${{ matrix.arch }}
           labels: |
@@ -77,6 +80,9 @@ jobs:
           platforms: ${{ matrix.platform }}
           provenance: false
           outputs: type=image,name=ghcr.io/furina1365/chat,oci-mediatypes=true,push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            CHAT_BUILD_TAG=${{ github.ref_name }}
+            CHAT_BUILD_COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=chat-${{ matrix.arch }}
           labels: |
             org.opencontainers.image.version=${{ steps.tags.outputs.version }}

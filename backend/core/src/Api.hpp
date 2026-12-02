@@ -9,6 +9,7 @@
 
 class HttpRouter;
 namespace auth { class Auth; }
+namespace notify { class Service; }
 
 namespace chat
 {
@@ -23,6 +24,7 @@ struct AuthHttpConfig
   bool secure_cookie = true;
   std::vector<std::string> allowed_origins; // 空列表仅允许同源。
   std::chrono::seconds session_idle_timeout{24 * 60 * 60};
+  notify::Service *notifications = nullptr;
 };
 
 enum class Access { Public, Authenticated, Administrator };

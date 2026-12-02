@@ -8,6 +8,7 @@
 #include "auth/Auth.hpp"
 #include "db/src/Support.hpp"
 #include "history/History.hpp"
+#include "notify/Notify.hpp"
 #include "quota/Ledger.hpp"
 
 #include <nlohmann/json.hpp>
@@ -262,6 +263,7 @@ int RunChatServer(const ServerConfig &config)
   history::History history(mysql, config.generation_lease);
   quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota", config.personal_token_quota,
                       config.site_token_quota);
+  notify::Service notifications(config.notifications, config.host, config.port);
   ChatWorkers business(config.business_threads, config.business_queue_size);
   ChatWorkers turnstile(config.auth.turnstile.enabled ? 2 : 0, 8);
   ChatWorkers workers(config.worker_threads, config.model_queue_size, true);
@@ -269,7 +271,8 @@ int RunChatServer(const ServerConfig &config)
   chat::SubmitTask turnstile_tasks = [&turnstile](auto task) { return turnstile.Submit(std::move(task)); };
   chat::SubmitModelTask model_tasks = [&workers](auto task, auto authorize, const auto &response, bool stream)
   { return workers.Submit(std::move(task), authorize, response, stream); };
-  chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins, config.auth.session_idle_timeout};
+  chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins,
+                            config.auth.session_idle_timeout, &notifications};
   HttpRouter router;
   chat::RegisterAuthRoutes(router, auth, business_tasks, turnstile_tasks, http, config.auth);
   chat::RegisterAdminRoutes(router, auth, business_tasks, turnstile_tasks, http, config.auth.turnstile.enabled);
@@ -284,6 +287,10 @@ int RunChatServer(const ServerConfig &config)
     {
       response->Reply("200 OK", request.body, "text/plain; charset=utf-8");
     });
+    router.Add("GET", "/api/test/error", [](const HttpRequest &, const auto &)
+    {
+      throw std::runtime_error("test internal error");
+    });
   }
   router.SetFallback([http](const HttpRequest &request, const auto &response)
   {
@@ -296,11 +303,11 @@ int RunChatServer(const ServerConfig &config)
   });
 
   // Run 返回后 IO 线程已经停止；在 HTTP server 析构前取消并回收所有模型任务。
-  HttpServer server(config, [&router, &workers](const HttpRequest &request, const auto &response) {
+  HttpServer server(config, [&router, &workers, &notifications](const HttpRequest &request, const auto &response) {
     chat::detail::Safely(response, [&] {
       workers.Track(response->cancelToken());
       router(request, response);
-    });
+    }, &notifications, &request);
   });
   const auto host = config.host.find(':') == std::string::npos ? config.host : "[" + config.host + "]";
   std::cout << "AI chat: http://" << host << ":" << config.port << " (" << models.List().size()
@@ -309,5 +316,6 @@ int RunChatServer(const ServerConfig &config)
   workers.Stop();
   turnstile.Stop();
   business.Stop();
+  notifications.Stop();
   return result;
 }

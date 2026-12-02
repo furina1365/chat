@@ -291,6 +291,32 @@ def _check_config_sanitization(label: str, cfg: dict, errors: list[str], *, stan
                 "password": "",
             },
         },
+        "notifications": {
+            "instance": "",
+            "timeout_ms": INTEGER_SETTING,
+            "queue_size": INTEGER_SETTING,
+            "critical_cooldown_seconds": INTEGER_SETTING,
+            "warning_cooldown_seconds": INTEGER_SETTING,
+            "summary_interval_seconds": INTEGER_SETTING,
+            "summary_send_when_empty": False,
+            "channels": {
+                "critical": {
+                    "type": "feishu",
+                    "webhook_url": "",
+                    "secret": "",
+                },
+                "warning": {
+                    "type": "feishu",
+                    "webhook_url": "",
+                    "secret": "",
+                },
+                "summary": {
+                    "type": "feishu",
+                    "webhook_url": "",
+                    "secret": "",
+                },
+            },
+        },
     }
     for section, placeholders in sections.items():
         _check_template_fields(cfg.get(section), placeholders, f"{label}: {section}", errors)

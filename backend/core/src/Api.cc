@@ -65,8 +65,24 @@ HttpHandler ApiHandler(auth::Auth &auth, SubmitTask submit, const AuthHttpConfig
           }
         }
         if (access == Access::Public || !response->cancelToken()->load()) handler(context, request, response);
-      });
-    })) detail::ReplyError(response, "503 Service Unavailable", "busy", "当前请求较多，请稍后重试。");
+      }, config.notifications, &request);
+    }))
+    {
+      if (config.notifications)
+      {
+        notify::Event event;
+        event.severity = notify::Severity::Warning;
+        event.event_code = "worker_queue_full";
+        event.component = "http";
+        event.location = CHAT_NOTIFY_LOC;
+        event.summary = "Request rejected because worker queue is full";
+        event.http_method = request.method;
+        event.http_path = notify::StripQueryString(request.path);
+        event.http_status = 503;
+        config.notifications->Report(std::move(event));
+      }
+      detail::ReplyError(response, "503 Service Unavailable", "busy", "当前请求较多，请稍后重试。");
+    }
   };
 }
 } // namespace chat

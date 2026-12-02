@@ -1,9 +1,11 @@
 #include "ServerConfig.hpp"
+#include <curl/curl.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <fstream>
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <regex>
 #include <set>
 #include <stdexcept>
@@ -218,6 +220,91 @@ void LoadRedis(const Json &object, db::RedisConfig &config)
   config.io_timeout = std::chrono::milliseconds(ReadNumber(
       object, "io_timeout_ms", static_cast<int>(config.io_timeout.count()), 1, "redis."));
 }
+
+bool HasControlChars(const std::string &value)
+{
+  for (unsigned char ch : value)
+    if (ch < 0x20 || ch == 0x7f)
+      return true;
+  return false;
+}
+
+void ValidateWebhookUrl(const std::string &url, const std::string &field)
+{
+  if (HasControlChars(url))
+    throw std::runtime_error(field + " must not contain control characters");
+  auto handle = std::unique_ptr<CURLU, decltype(&curl_url_cleanup)>(curl_url(), curl_url_cleanup);
+  if (!handle || curl_url_set(handle.get(), CURLUPART_URL, url.c_str(), 0) != CURLUE_OK)
+    throw std::runtime_error(field + " must be a valid HTTP(S) URL");
+  char *scheme = nullptr;
+  if (curl_url_get(handle.get(), CURLUPART_SCHEME, &scheme, 0) != CURLUE_OK)
+    throw std::runtime_error(field + " is missing a URL scheme");
+  std::string protocol(scheme);
+  curl_free(scheme);
+  if (protocol != "http" && protocol != "https")
+    throw std::runtime_error(field + " only supports http and https URLs");
+  char *host = nullptr;
+  auto host_code = curl_url_get(handle.get(), CURLUPART_HOST, &host, 0);
+  const bool empty_host = host_code != CURLUE_OK || !host || host[0] == '\0';
+  curl_free(host);
+  if (empty_host)
+    throw std::runtime_error(field + " must include a host");
+  for (auto part : {CURLUPART_USER, CURLUPART_PASSWORD, CURLUPART_FRAGMENT})
+  {
+    char *text = nullptr;
+    auto code = curl_url_get(handle.get(), part, &text, 0);
+    curl_free(text);
+    if (code == CURLUE_OK)
+      throw std::runtime_error(field + " must not contain embedded credentials or a fragment");
+  }
+}
+
+void LoadNotificationChannel(const Json &object, notify::ChannelConfig &config, const std::string &name)
+{
+  const std::string prefix = name + ".";
+  CheckFields(object, name, {"type", "webhook_url", "secret"});
+  config.type = ReadString(object, "type", config.type, prefix);
+  if (config.type != "feishu")
+    throw std::runtime_error(prefix + "type must be feishu");
+  config.webhook_url = ReadString(object, "webhook_url", config.webhook_url, prefix, true);
+  if (!config.webhook_url.empty())
+    ValidateWebhookUrl(config.webhook_url, prefix + "webhook_url");
+  config.secret = ReadString(object, "secret", config.secret, prefix, true);
+  if (HasControlChars(config.secret))
+    throw std::runtime_error(prefix + "secret must not contain control characters");
+}
+
+void LoadNotifications(const Json &object, notify::Config &config)
+{
+  const std::string prefix = "notifications.";
+  CheckFields(object, "notifications", {"instance", "timeout_ms", "queue_size",
+      "critical_cooldown_seconds", "warning_cooldown_seconds", "summary_interval_seconds",
+      "summary_send_when_empty", "channels"});
+  config.instance = ReadString(object, "instance", config.instance, prefix, true);
+  if (config.instance.size() > 128 || HasControlChars(config.instance))
+    throw std::runtime_error(prefix + "instance must be at most 128 printable characters");
+  config.timeout = std::chrono::milliseconds(
+      ReadNumber(object, "timeout_ms", static_cast<int>(config.timeout.count()), 500, prefix, 30000));
+  config.queue_size = ReadNumber(object, "queue_size", config.queue_size, 16, prefix, 4096);
+  config.critical_cooldown = std::chrono::seconds(
+      ReadNumber(object, "critical_cooldown_seconds", static_cast<int>(config.critical_cooldown.count()), 0, prefix, 86400));
+  config.warning_cooldown = std::chrono::seconds(
+      ReadNumber(object, "warning_cooldown_seconds", static_cast<int>(config.warning_cooldown.count()), 0, prefix, 86400));
+  config.summary_interval = std::chrono::seconds(
+      ReadNumber(object, "summary_interval_seconds", static_cast<int>(config.summary_interval.count()), 1, prefix, 86400));
+  config.summary_send_when_empty = ReadBool(object, "summary_send_when_empty", config.summary_send_when_empty, prefix);
+  if (object.contains("channels"))
+  {
+    const auto &channels = object.at("channels");
+    CheckFields(channels, "notifications.channels", {"critical", "warning", "summary"});
+    if (channels.contains("critical"))
+      LoadNotificationChannel(channels.at("critical"), config.channels.critical, "notifications.channels.critical");
+    if (channels.contains("warning"))
+      LoadNotificationChannel(channels.at("warning"), config.channels.warning, "notifications.channels.warning");
+    if (channels.contains("summary"))
+      LoadNotificationChannel(channels.at("summary"), config.channels.summary, "notifications.channels.summary");
+  }
+}
 } // namespace
 
 ServerConfig LoadServerConfig(const char *path)
@@ -240,7 +327,7 @@ ServerConfig LoadServerConfig(const char *path)
         throw std::runtime_error("Duplicate configuration field: " + value.get<std::string>());
       return true;
     });
-    CheckFields(root, "", {"server", "mysql", "redis", "auth", "email", "models", "docker"});
+    CheckFields(root, "", {"server", "mysql", "redis", "auth", "email", "models", "docker", "notifications"});
 
     if (root.contains("docker"))
     {
@@ -259,6 +346,7 @@ ServerConfig LoadServerConfig(const char *path)
       LoadRedis(root.at("redis"), config.redis);
     if (root.contains("auth")) LoadAuth(root.at("auth"), config);
     if (root.contains("email")) LoadEmail(root.at("email"), config.auth);
+    if (root.contains("notifications")) LoadNotifications(root.at("notifications"), config.notifications);
     return config;
   }
   catch (const Json::parse_error &)

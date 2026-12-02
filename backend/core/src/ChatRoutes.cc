@@ -629,7 +629,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     }
     response->Reply("200 OK", "{\"ok\":true}");
   });
-  route("POST", "/api/chat", [&auth, &history, &models, &quota, model_tasks, leases](const auto &context, const HttpRequest &http_request, const auto &response) {
+  route("POST", "/api/chat", [&auth, &history, &models, &quota, model_tasks, leases, notifications = config.notifications](const auto &context, const HttpRequest &http_request, const auto &response) {
     auto body = detail::Body(http_request, {"conversation_id", "request_id", "provider", "model", "stream",
                                            "content", "regenerate_message_id", "reasoning_effort",
                                            "continue_message_id", "continue_from"});
@@ -774,10 +774,10 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
           detail::Take(auth.AdmitChat(context, admission));
           lease->CommitAdmission();
         };
-      if (!model_tasks([&history, &quota, generation, turn, client, request, stream, response, lease, credential_enabled] {
+      if (!model_tasks([&history, &quota, generation, turn, client, request, stream, response, lease, credential_enabled, notifications] {
         detail::Safely(response, [&] {
           Generate(history, quota, generation, turn, client, request, stream, response, lease, credential_enabled);
-        });
+        }, notifications);
       }, std::move(authorize), response, stream)) throw history::Error{history::ErrorCode::Unavailable, "模型任务队列已满，请稍后重试。"};
     }
     catch (...)

@@ -2,6 +2,7 @@
 #include "Api.hpp"
 #include "auth/Types.hpp"
 #include "history/Types.hpp"
+#include "notify/Notify.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <stdexcept>
@@ -201,7 +202,26 @@ inline bool Prepare(const HttpRequest &request, const std::shared_ptr<HttpRespon
   }
   catch (const std::invalid_argument &) { ReplyError(response, "400 Bad Request", "invalid_request", "请求头无效。"); return false; }
 }
-template<class F> void Safely(const std::shared_ptr<HttpResponse> &response, F action)
+inline void ReportUnhandledInternalError(notify::Service *notifications, const HttpRequest *request,
+                                         notify::SourceLocation location) noexcept
+{
+  if (!notifications) return;
+  notify::Event event;
+  event.severity = notify::Severity::Critical;
+  event.event_code = "unhandled_internal_error";
+  event.component = "http";
+  event.location = location;
+  event.summary = "Unhandled exception while handling HTTP request";
+  if (request)
+  {
+    event.http_method = request->method;
+    event.http_path = notify::StripQueryString(request->path);
+  }
+  event.http_status = 500;
+  notifications->Report(std::move(event));
+}
+template<class F> void Safely(const std::shared_ptr<HttpResponse> &response, F action,
+                              notify::Service *notifications = nullptr, const HttpRequest *request = nullptr)
 {
   try { action(); }
   catch (const auth::Error &error) { AuthError(response, error); }
@@ -209,7 +229,11 @@ template<class F> void Safely(const std::shared_ptr<HttpResponse> &response, F a
   catch (const Json::exception &) { ReplyError(response, "400 Bad Request", "invalid_request", "请求参数无效。"); }
   catch (const std::invalid_argument &) { ReplyError(response, "400 Bad Request", "invalid_request", "请求参数无效。"); }
   catch (const std::out_of_range &) { ReplyError(response, "400 Bad Request", "invalid_request", "请求参数无效。"); }
-  catch (...) { ReplyError(response, "500 Internal Server Error", "internal", "处理请求失败，请稍后重试。"); }
+  catch (...)
+  {
+    ReportUnhandledInternalError(notifications, request, CHAT_NOTIFY_LOC);
+    ReplyError(response, "500 Internal Server Error", "internal", "处理请求失败，请稍后重试。");
+  }
 }
 template<class T> T Take(auth::Result<T> result)
 {

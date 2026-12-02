@@ -11,7 +11,11 @@ COPY CMakeLists.txt ./
 COPY backend/ ./backend/
 
 ARG BUILD_JOBS=2
+ARG CHAT_BUILD_TAG=dev
+ARG CHAT_BUILD_COMMIT=unknown
 RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNET_BACKEND=reactor \
+        -DCHAT_BUILD_TAG="${CHAT_BUILD_TAG}" \
+        -DCHAT_BUILD_COMMIT="${CHAT_BUILD_COMMIT}" \
     && cmake --build build --target server --parallel ${BUILD_JOBS}
 
 FROM ubuntu:24.04 AS runtime

@@ -41,6 +41,52 @@ FetchContent_Declare(soci
   URL_HASH SHA256=144f017cccc2e2d806badb3313d6ab3c67a1925bccaa747a46fb3907108a615d)
 FetchContent_MakeAvailable(soci)
 set(NET_BACKEND "proactor" CACHE STRING "Network backend (proactor or reactor)")
+set(CHAT_BUILD_TAG "" CACHE STRING "Build version tag injected into server binary")
+set(CHAT_BUILD_COMMIT "" CACHE STRING "Build short git commit injected into server binary")
+
+set(CHAT_BUILD_TAG_VALUE "${CHAT_BUILD_TAG}")
+set(CHAT_BUILD_COMMIT_VALUE "${CHAT_BUILD_COMMIT}")
+if(CHAT_BUILD_TAG_VALUE STREQUAL "" OR CHAT_BUILD_COMMIT_VALUE STREQUAL "")
+  find_package(Git QUIET)
+endif()
+if(CHAT_BUILD_TAG_VALUE STREQUAL "")
+  if(GIT_FOUND)
+    execute_process(
+      COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_SOURCE_DIR}" describe --tags --always --dirty
+      OUTPUT_VARIABLE CHAT_GIT_TAG
+      RESULT_VARIABLE CHAT_GIT_TAG_RC
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET
+    )
+    if(CHAT_GIT_TAG_RC EQUAL 0 AND NOT CHAT_GIT_TAG STREQUAL "")
+      set(CHAT_BUILD_TAG_VALUE "${CHAT_GIT_TAG}")
+    endif()
+  endif()
+  if(CHAT_BUILD_TAG_VALUE STREQUAL "")
+    set(CHAT_BUILD_TAG_VALUE "dev")
+  endif()
+endif()
+if(CHAT_BUILD_COMMIT_VALUE STREQUAL "")
+  if(GIT_FOUND)
+    execute_process(
+      COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_SOURCE_DIR}" rev-parse --short=8 HEAD
+      OUTPUT_VARIABLE CHAT_GIT_COMMIT
+      RESULT_VARIABLE CHAT_GIT_COMMIT_RC
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET
+    )
+    if(CHAT_GIT_COMMIT_RC EQUAL 0 AND NOT CHAT_GIT_COMMIT STREQUAL "")
+      set(CHAT_BUILD_COMMIT_VALUE "${CHAT_GIT_COMMIT}")
+    endif()
+  endif()
+  if(CHAT_BUILD_COMMIT_VALUE STREQUAL "")
+    set(CHAT_BUILD_COMMIT_VALUE "unknown")
+  endif()
+endif()
+string(LENGTH "${CHAT_BUILD_COMMIT_VALUE}" CHAT_BUILD_COMMIT_LEN)
+if(CHAT_BUILD_COMMIT_LEN GREATER 8)
+  string(SUBSTRING "${CHAT_BUILD_COMMIT_VALUE}" 0 8 CHAT_BUILD_COMMIT_VALUE)
+endif()
 
 include_directories(backend)
 set(NET_LIBRARIES pthread)
@@ -68,6 +114,11 @@ target_include_directories(llhttp PUBLIC backend/llhttp/include)
 target_compile_options(llhttp PRIVATE -Wno-unused-parameter)
 add_executable(server ${SERVER_SOURCES})
 target_link_libraries(server chat_net curl llhttp SOCI::MySQL redis++::redis++_static OpenSSL::Crypto)
+target_compile_definitions(server PRIVATE
+  CHAT_BUILD_TAG="${CHAT_BUILD_TAG_VALUE}"
+  CHAT_BUILD_COMMIT="${CHAT_BUILD_COMMIT_VALUE}"
+  CHAT_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
+)
 option(CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT "Allow loopback Siteverify in local regression binaries" OFF)
 if(CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT)
   target_compile_definitions(server PRIVATE CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT)
