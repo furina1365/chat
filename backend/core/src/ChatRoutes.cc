@@ -375,36 +375,47 @@ const char *InterruptionMessage(bool manual_stop, bool client_disconnected)
 }
 
 void ReportReplySaveFailed(notify::Service *notifications, const history::GenerationModel &model,
-                           const char *summary, notify::SourceLocation location) noexcept
+                           const char *summary, const history::Error *error,
+                           notify::SourceLocation fallback_loc) noexcept
 {
   if (!notifications) return;
   notify::Event event;
   event.severity = notify::Severity::Critical;
   event.event_code = "reply_save_failed";
   event.component = "chat";
-  event.location = location;
+  event.location = (error && !error->location.Empty()) ? error->location : fallback_loc;
   event.summary = summary;
   event.provider = model.provider;
   event.model = model.model;
   event.http_method = "POST";
   event.http_path = "/api/chat";
+  if (error)
+  {
+    event.db_code = error->db_code;
+    event.sql_state = error->sql_state;
+  }
   notifications->Report(std::move(event));
 }
 
 void ReportLeaseLost(notify::Service *notifications, const history::GenerationModel &model,
-                     notify::SourceLocation location) noexcept
+                     const history::Error *error, notify::SourceLocation fallback_loc) noexcept
 {
   if (!notifications) return;
   notify::Event event;
   event.severity = notify::Severity::Critical;
   event.event_code = "generation_lease_lost";
   event.component = "chat";
-  event.location = location;
+  event.location = (error && !error->location.Empty()) ? error->location : fallback_loc;
   event.summary = "Generation lease lost before completion";
   event.provider = model.provider;
   event.model = model.model;
   event.http_method = "POST";
   event.http_path = "/api/chat";
+  if (error)
+  {
+    event.db_code = error->db_code;
+    event.sql_state = error->sql_state;
+  }
   notifications->Report(std::move(event));
 }
 
@@ -416,10 +427,10 @@ bool FinishIfCancelled(history::History &history, const history::GenerationRef &
     return false;
   const auto saved = FinishUnstarted(history, generation, message, history::MessageState::Interrupted,
                                      InterruptionMessage(manual_stop, true));
-  if (std::holds_alternative<history::Error>(saved))
+  if (const auto *error = std::get_if<history::Error>(&saved))
   {
     ReportReplySaveFailed(notifications, message.generation_model,
-                          "Failed to save interrupted chat turn", CHAT_NOTIFY_LOC);
+                          "Failed to save interrupted chat turn", error, CHAT_NOTIFY_LOC);
     std::cerr << "Failed to save an interrupted turn\n";
   }
   return true;
@@ -517,7 +528,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
   completion.state = history::MessageState::Failed;
   completion.content = assistant.content;
   completion.reasoning = assistant.reasoning;
-  bool save_failed = false;
+  std::optional<history::Error> save_error;
   notify::SourceLocation save_fail_loc{};
   bool saved_meaningful_output = false;
   std::optional<ai::Error> model_error;
@@ -532,11 +543,11 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
     if (auto *error = std::get_if<history::Error>(&started))
     {
       lease->Stop();
-      if (lease->LostError())
-        ReportLeaseLost(notifications, assistant.generation_model, CHAT_NOTIFY_LOC);
+      if (auto lost = lease->LostError())
+        ReportLeaseLost(notifications, assistant.generation_model, &*lost, CHAT_NOTIFY_LOC);
       else
         ReportReplySaveFailed(notifications, assistant.generation_model,
-                              "Failed to save initial chat progress", CHAT_NOTIFY_LOC);
+                              "Failed to save initial chat progress", error, CHAT_NOTIFY_LOC);
       SendHistoryError(response, stream, *error);
       return;
     }
@@ -553,9 +564,9 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
       {
         auto saved = history.SaveProgress(generation,
             {++completion.sequence, completion.content, completion.reasoning});
-        if (std::holds_alternative<history::Error>(saved))
+        if (auto *error = std::get_if<history::Error>(&saved))
         {
-          save_failed = true;
+          save_error = *error;
           save_fail_loc = CHAT_NOTIFY_LOC;
           return false;
         }
@@ -575,7 +586,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
         if (auto *error = std::get_if<history::Error>(&restored))
         {
           ReportReplySaveFailed(notifications, assistant.generation_model,
-                                "Failed to restore continuation turn state", CHAT_NOTIFY_LOC);
+                                "Failed to restore continuation turn state", error, CHAT_NOTIFY_LOC);
           SendHistoryError(response, stream, *error);
         }
         else
@@ -590,7 +601,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
       if (auto *error = std::get_if<history::Error>(&saved))
       {
         ReportReplySaveFailed(notifications, assistant.generation_model,
-                              "Failed to save quota-rejected chat turn", CHAT_NOTIFY_LOC);
+                              "Failed to save quota-rejected chat turn", error, CHAT_NOTIFY_LOC);
         SendHistoryError(response, stream, *error);
       }
       else
@@ -644,8 +655,8 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
         break;
       default: break;
       }
-      if (save_failed) error_status = "503 Service Unavailable";
-      completion.error = save_failed ? "保存回复失败，请刷新历史确认。" : error.message;
+      if (save_error) error_status = "503 Service Unavailable";
+      completion.error = save_error ? "保存回复失败，请刷新历史确认。" : error.message;
       if (completion.reasoning_prefix_unsupported && !assistant.error.empty())
         completion.error = assistant.error + " " + completion.error;
       completion.state = error.code == ai::ErrorCode::Cancelled ? history::MessageState::Interrupted : history::MessageState::Failed;
@@ -659,16 +670,16 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
   lease->Stop();
   if (auto lost = lease->LostError())
   {
-    ReportLeaseLost(notifications, assistant.generation_model, CHAT_NOTIFY_LOC);
+    ReportLeaseLost(notifications, assistant.generation_model, &*lost, CHAT_NOTIFY_LOC);
     if (!response->cancelToken()->load())
       SendHistoryError(response, stream, *lost);
     std::cerr << "Generation lease lost before completion\n";
     return;
   }
   const bool manual_stop = lease->ManualStopRequested();
-  if (model_error && !save_failed && !manual_stop && !response->cancelToken()->load())
+  if (model_error && !save_error && !manual_stop && !response->cancelToken()->load())
     ReportModelError(notifications, assistant.generation_model, *model_error, CHAT_NOTIFY_LOC);
-  if (manual_stop || (completion.state == history::MessageState::Interrupted && !save_failed))
+  if (manual_stop || (completion.state == history::MessageState::Interrupted && !save_error))
   {
     completion.state = history::MessageState::Interrupted;
     completion.error = InterruptionMessage(manual_stop, response->cancelToken()->load());
@@ -679,19 +690,22 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
   auto saved = history.Finish(generation, completion);
   if (auto *error = std::get_if<history::Error>(&saved))
   {
+    const history::Error *chosen = !error->location.Empty() ? error
+                                   : (save_error && !save_error->location.Empty() ? &*save_error : error);
+    const notify::SourceLocation fallback = save_error && !save_fail_loc.Empty() ? save_fail_loc : CHAT_NOTIFY_LOC;
     ReportReplySaveFailed(notifications, assistant.generation_model,
-                          save_failed ? "Failed to save chat reply progress and completion"
-                                      : "Failed to save final chat reply",
-                          save_failed && !save_fail_loc.Empty() ? save_fail_loc : CHAT_NOTIFY_LOC);
+                          save_error ? "Failed to save chat reply progress and completion"
+                                     : "Failed to save final chat reply",
+                          chosen, fallback);
     SendHistoryError(response, stream, *error);
     std::cerr << "Failed to save the final reply\n";
     return;
   }
-  if (save_failed)
+  if (save_error)
   {
     ReportReplySaveFailed(notifications, assistant.generation_model,
                           "Failed to save mid-stream chat reply progress",
-                          save_fail_loc.Empty() ? CHAT_NOTIFY_LOC : save_fail_loc);
+                          &*save_error, save_fail_loc.Empty() ? CHAT_NOTIFY_LOC : save_fail_loc);
   }
   if (completion.state != history::MessageState::Completed)
   {

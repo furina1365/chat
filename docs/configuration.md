@@ -179,6 +179,10 @@
 | `channels.<level>.webhook_url` | `""` | `""` | 留空关闭该级别；非空时须为合法 `http://` 或 `https://` URL，禁止内嵌凭据、fragment 或控制字符。生产环境飞书机器人请使用 `https://`，`http://` 仅用于本地测试或内网转发 |
 | `channels.<level>.secret` | `""` | `""` | 可选的飞书自定义机器人「签名校验」密钥；非空时自动按飞书规范附带 `timestamp` 与 HMAC-SHA256 Base64 `sign` |
 
+**汇总与非阻塞说明：**
+- `summary` 卡片按 `summary_interval_seconds` 定期输出 UTC 统计窗口、版本 Tag、实例标识、Critical / Warning 总数、实际推送数、冷却折叠数、队列满丢弃数、Webhook 投递失败数以及按次数降序排列的 Top 10 异常代码位置明细（超出上限归入溢出汇总）；卡片颜色按窗口结果自动选用红色（含 Critical）、橙色（仅 Warning 或存在队列丢弃）或绿色（0 异常巡检）。
+- 通知投递在独立后台线程异步执行，队列满时丢弃并计数，绝不阻塞主业务请求；收到 `SIGTERM` / `SIGINT` 时立即中断在途 Webhook 传输并快速退出。
+
 > [!TIP]
 > 每条通知卡片均携带编译期注入的版本 Tag 与短 Commit（可通过 `./build/server --version` 查看）以及规范化的仓库相对路径 `file:line` 与函数名；通知载荷经过严格脱敏，不包含对话正文、用户凭据、邮箱、Cookie、Session、Turnstile Token、模型 API Key 或 Webhook 密钥。
 
@@ -262,6 +266,7 @@ DeepSeek 长回复可在 `models` 数组中配置 10 分钟总时限和 60 秒�
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `NET_BACKEND` | `proactor` | `proactor`（Linux `io_uring`）或 `reactor`（Linux `epoll`），缓存在构建目录中 |
+| `CHAT_BUILD_TAG` / `CHAT_BUILD_COMMIT` | 自动取 Git Tag / 短 Commit（无 Git 时回退 `dev` / `unknown`） | 注入二进制版本标识，供 `--version` 与通知卡片展示 |
 | `CHAT_LOGGING`（`CMakeLists.txt`） | `OFF` | `OFF` 编译为 `LOGGING_RELEASE`（零日志开销，连接空闲超时 **60 秒**）；改为 `ON` 编译为 `LOGGING_DEBUG`（打印调试日志，连接空闲超时 **30 秒**） |
 
 > [!IMPORTANT]

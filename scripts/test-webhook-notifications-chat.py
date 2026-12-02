@@ -862,7 +862,8 @@ def check_reply_save_failed(binary, mysql_container, mysql_client, mysql_port, r
             require("model=deepseek/deepseek-flash" in md, f"missing provider/model:\n{md}")
             require("route=POST /api/chat" in md, f"missing route:\n{md}")
             loc_file, _ = assert_relative_code_location(md)
-            require(loc_file.startswith("backend/core/src/ChatRoutes.cc:"), f"expected ChatRoutes.cc location, got {loc_file}")
+            require(loc_file.startswith("backend/db/src/MySql.cc:"), f"expected originating MySql.cc location, got {loc_file}")
+            require("db_code=" in md, f"expected db_code metadata in reply_save_failed card:\n{md}")
         require(len(feishu.requests("/hook/warning")) == 0,
                 f"save failure must not emit bogus upstream_model_failed warnings: {feishu.requests('/hook/warning')!r}")
         assert_privacy_all(feishu.requests())

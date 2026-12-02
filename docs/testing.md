@@ -476,6 +476,30 @@ python3 scripts/test-chat-credential.py \
 
 浏览器覆盖使用 9.7、9.9 和 9.10 的命令。在两种总开关状态下验证注册后直接登录、普通登录、管理登录、注册和普通登录后的首次生成，以及开启时聊天续签后恢复原请求。
 
+### 9.12 线上分级通知与周期汇总回归
+
+以下四组脚本在隔离的 MySQL、Redis、本地模拟模型与本地模拟飞书 Webhook 上验证 `notifications` 的核心引擎、基础设施告警、聊天生成告警、周期运行汇总与慢 Webhook 耐压：
+
+```bash
+# 核心引擎、--version、配置校验、启动失败、500/503 路由与冷却
+python3 scripts/test-webhook-notifications.py \
+  --reactor build-reactor/server --proactor build-proactor/server
+
+# MySQL/Redis、Turnstile、SMTP 与 Token 额度通知（需启用本地 Siteverify 入口的二进制）
+python3 scripts/test-webhook-notifications-infra.py \
+  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server
+
+# 上游模型错误/超时、模型队列满、租约丢失、回复保存失败与正常业务过滤
+python3 scripts/test-webhook-notifications-chat.py \
+  --reactor build-reactor/server --proactor build-proactor/server
+
+# 周期运行汇总（仅 summary 模式、Top 10 与溢出、空窗开关、自监控指标、挂起 Webhook 非阻塞与快速 SIGTERM）
+python3 scripts/test-webhook-notifications-summary.py \
+  --reactor build-reactor/server --proactor build-proactor/server
+```
+
+四组脚本分别核对飞书卡片 HMAC-SHA256 签名、编译期版本 Tag 与相对仓库源码位置、严格隐私脱敏以及 Reactor / Proactor 双后端一致行为。[核心通知测试](../scripts/test-webhook-notifications.py) / [基础设施通知测试](../scripts/test-webhook-notifications-infra.py) / [聊天通知测试](../scripts/test-webhook-notifications-chat.py) / [汇总与耐压测试](../scripts/test-webhook-notifications-summary.py)
+
 ## 10. 执行记录模板
 
 | 项目 | 填写内容 |

@@ -146,8 +146,7 @@ void Service::Run()
     {
       if (summary_due || std::chrono::steady_clock::now() >= next_summary_at_)
       {
-        bool unused = false;
-        FlushSummaryIfDue(unused);
+        FlushSummaryIfDue();
       }
     }
   }
@@ -250,9 +249,8 @@ void Service::ProcessEvent(Event event)
     ++window_delivery_failed_count_;
 }
 
-void Service::FlushSummaryIfDue(bool &due_now)
+void Service::FlushSummaryIfDue()
 {
-  due_now = false;
   if (!summary_channel_)
     return;
   const auto now_steady = std::chrono::steady_clock::now();
@@ -322,9 +320,12 @@ void Service::FlushSummaryIfDue(bool &due_now)
   if (!has_events && !summary_send_when_empty_)
     return;
 
-  due_now = true;
   if (!summary_channel_->SendSummary(envelope, cancel_) && !cancel_.load(std::memory_order_relaxed))
     ++window_delivery_failed_count_;
+
+  const auto after_send = std::chrono::steady_clock::now();
+  if (after_send >= next_summary_at_)
+    next_summary_at_ = after_send + summary_interval_;
 }
 
 bool SendStartupFailure(const Config &config, const std::string &server_host, std::uint16_t server_port,

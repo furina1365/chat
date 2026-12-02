@@ -177,7 +177,7 @@ Json BuildAlertCardPayload(const AlertEnvelope &alert)
 Json BuildSummaryCardPayload(const SummaryEnvelope &summary)
 {
   const char *header_color = summary.critical_total > 0 ? "red"
-                             : summary.warning_total > 0 ? "orange" : "green";
+                             : (summary.warning_total > 0 || summary.dropped_count > 0) ? "orange" : "green";
   std::ostringstream md;
   md << "**统计窗口 (UTC)**: " << FormatUtcTime(summary.window_start)
      << " ~ " << FormatUtcTime(summary.window_end) << "\n"
@@ -191,7 +191,10 @@ Json BuildSummaryCardPayload(const SummaryEnvelope &summary)
 
   if (summary.top_entries.empty())
   {
-    md << "\n\n本周期内未发生影响用户体验的服务异常。";
+    if (summary.dropped_count > 0)
+      md << "\n\n本周期内有 " << summary.dropped_count << " 条通知因队列满被丢弃，未计入明细统计。";
+    else
+      md << "\n\n本周期内未发生影响用户体验的服务异常。";
   }
   else
   {

@@ -56,7 +56,7 @@ private:
 
   void Run();
   void ProcessEvent(Event event);
-  void FlushSummaryIfDue(bool &due_now);
+  void FlushSummaryIfDue();
 
   std::string instance_;
   std::string version_;
