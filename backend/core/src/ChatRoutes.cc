@@ -254,10 +254,27 @@ struct QuotaRejection
   const char *code;
   const char *message;
   std::optional<std::int64_t> recover_at = std::nullopt;
+  notify::Service *notifications = nullptr;
+  notify::SourceLocation location{};
+  std::string db_code{};
+  std::string sql_state{};
+  const char *http_method = "POST";
+  const char *http_path = "/api/chat";
 };
 
-constexpr QuotaRejection quota_unavailable{"503 Service Unavailable", "token_usage_unavailable",
-                                          "暂时无法查询 Token 额度，请稍后重试。"};
+QuotaRejection MakeQuotaUnavailable(notify::Service *notifications, const db::Error &error,
+                                    const char *http_method, const char *http_path)
+{
+  QuotaRejection rejection{"503 Service Unavailable", "token_usage_unavailable",
+                           "暂时无法查询 Token 额度，请稍后重试。"};
+  rejection.notifications = notifications;
+  rejection.location = error.location.Empty() ? CHAT_NOTIFY_LOC : error.location;
+  rejection.db_code = db::FormatDbCode(error);
+  rejection.sql_state = error.sql_state;
+  rejection.http_method = http_method;
+  rejection.http_path = http_path;
+  return rejection;
+}
 
 std::optional<QuotaRejection> CheckQuota(const quota::Ledger &quota, std::uint64_t user)
 {
@@ -271,6 +288,11 @@ std::optional<QuotaRejection> CheckQuota(const quota::Ledger &quota, std::uint64
     QuotaRejection rejection = site_exhausted
         ? QuotaRejection{"429 Too Many Requests", "site_token_quota_exceeded", "全站 Token 额度已用完。"}
         : QuotaRejection{"429 Too Many Requests", "personal_token_quota_exceeded", "个人 Token 额度已用完。"};
+    if (site_exhausted)
+    {
+      rejection.notifications = quota.Notifications();
+      rejection.location = CHAT_NOTIFY_LOC;
+    }
     try
     {
       const auto detail = quota.Read(user);
@@ -279,11 +301,45 @@ std::optional<QuotaRejection> CheckQuota(const quota::Ledger &quota, std::uint64
     catch (const db::Error &) {} // The admission decision already succeeded.
     return rejection;
   }
-  catch (const db::Error &) { return quota_unavailable; }
+  catch (const db::Error &error)
+  {
+    return MakeQuotaUnavailable(quota.Notifications(), error, "POST", "/api/chat");
+  }
 }
 
 void ReplyQuotaError(const std::shared_ptr<HttpResponse> &response, bool stream, const QuotaRejection &rejection)
 {
+  if (rejection.notifications)
+  {
+    if (std::string_view(rejection.code) == "site_token_quota_exceeded")
+    {
+      notify::Event event;
+      event.severity = notify::Severity::Critical;
+      event.event_code = "site_token_quota_exceeded";
+      event.component = "quota";
+      event.location = rejection.location.Empty() ? CHAT_NOTIFY_LOC : rejection.location;
+      event.summary = "Site-wide 24-hour token quota exhausted";
+      event.http_method = rejection.http_method ? rejection.http_method : "";
+      event.http_path = rejection.http_path ? rejection.http_path : "";
+      event.http_status = 429;
+      rejection.notifications->Report(std::move(event));
+    }
+    else if (std::string_view(rejection.code) == "token_usage_unavailable")
+    {
+      notify::Event event;
+      event.severity = notify::Severity::Critical;
+      event.event_code = "redis_unavailable";
+      event.component = "db";
+      event.location = rejection.location.Empty() ? CHAT_NOTIFY_LOC : rejection.location;
+      event.summary = "Redis unavailable while reading token quota usage";
+      event.http_method = rejection.http_method ? rejection.http_method : "";
+      event.http_path = rejection.http_path ? rejection.http_path : "";
+      event.http_status = 503;
+      event.db_code = rejection.db_code;
+      event.sql_state = rejection.sql_state;
+      rejection.notifications->Report(std::move(event));
+    }
+  }
   Json body{{"code", rejection.code}, {"error", rejection.message}};
   if (rejection.recover_at) body["recover_at"] = *rejection.recover_at;
   if (stream) response->SendEvent("error", body.dump(), true);
@@ -552,7 +608,10 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
       const auto usage = quota.Read(context.user_id);
       response->Reply("200 OK", Json{{"personal", TokenUsage(usage.personal)}, {"site", TokenUsage(usage.site)}}.dump());
     }
-    catch (const db::Error &) { ReplyQuotaError(response, false, quota_unavailable); }
+    catch (const db::Error &error)
+    {
+      ReplyQuotaError(response, false, MakeQuotaUnavailable(quota.Notifications(), error, "GET", "/api/token-usage"));
+    }
   });
   route("GET", "/api/models", [&models](const auto &, const auto &, const auto &response) {
     Json items = Json::array();

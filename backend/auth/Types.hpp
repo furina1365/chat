@@ -1,5 +1,7 @@
 #pragma once
 
+#include "notify/Types.hpp"
+
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -42,6 +44,10 @@ namespace auth
     ErrorCode code;
     std::string message; // 可向调用方展示的脱敏说明。
     std::optional<std::chrono::seconds> retry_after = std::nullopt;
+    notify::SourceLocation location{};
+    notify::ErrorOrigin origin = notify::ErrorOrigin::None;
+    std::string db_code{};
+    std::string sql_state{};
   };
 
   template <typename T>

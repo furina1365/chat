@@ -14,6 +14,10 @@ namespace db
   class MySql;
   class Redis;
 }
+namespace notify
+{
+  class Service;
+}
 
 namespace auth
 {
@@ -22,7 +26,8 @@ namespace auth
   class Auth
   {
   public:
-    Auth(db::MySql &mysql, db::Redis &redis, const Config &config = {});
+    Auth(db::MySql &mysql, db::Redis &redis, const Config &config = {},
+         notify::Service *notifications = nullptr);
     ~Auth();
     Auth(const Auth &) = delete;
     Auth &operator=(const Auth &) = delete;

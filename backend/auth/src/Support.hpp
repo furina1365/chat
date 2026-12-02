@@ -30,12 +30,24 @@ namespace auth::detail
                   : error.code == db::ErrorCode::OutcomeUnknown ? ErrorCode::OutcomeUnknown
                   : error.code == db::ErrorCode::Timeout        ? ErrorCode::Timeout
                                                                 : ErrorCode::Unavailable;
-      return Error{code, code == ErrorCode::Conflict ? "用户名或邮箱已被使用。" : code == ErrorCode::OutcomeUnknown ? "操作结果尚未确认，请重新登录或刷新后确认。"
-                                                                                                                    : "服务暂不可用，请稍后重试。"};
+      Error translated{
+          code,
+          code == ErrorCode::Conflict ? "用户名或邮箱已被使用。"
+          : code == ErrorCode::OutcomeUnknown ? "操作结果尚未确认，请重新登录或刷新后确认。"
+                                              : "服务暂不可用，请稍后重试。"};
+      if (code != ErrorCode::Conflict)
+      {
+        translated.location = error.location;
+        translated.origin = error.origin;
+        translated.db_code = db::FormatDbCode(error);
+        translated.sql_state = error.sql_state;
+      }
+      return translated;
     }
     catch (...)
     {
-      return Error{ErrorCode::Internal, "处理请求失败，请稍后重试。"};
+      return Error{ErrorCode::Internal, "处理请求失败，请稍后重试。", std::nullopt,
+                   CHAT_NOTIFY_LOC, notify::ErrorOrigin::Internal};
     }
   }
   template <class T>

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "notify/Types.hpp"
+
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -45,6 +47,10 @@ namespace history
   {
     ErrorCode code;
     std::string message;
+    notify::SourceLocation location{};
+    notify::ErrorOrigin origin = notify::ErrorOrigin::None;
+    std::string db_code{};
+    std::string sql_state{};
   };
 
   template <typename T>

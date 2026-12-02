@@ -40,9 +40,19 @@ template<class T, class F> Result<T> Guard(F action)
     auto code = error.code == db::ErrorCode::Conflict ? ErrorCode::Conflict :
                 error.code == db::ErrorCode::OutcomeUnknown ? ErrorCode::OutcomeUnknown :
                 error.code == db::ErrorCode::Timeout ? ErrorCode::Timeout : ErrorCode::Unavailable;
-    return Error{code, code == ErrorCode::OutcomeUnknown ? "保存结果尚未确认，请刷新历史确认。" : "历史服务暂不可用，请稍后重试。"};
+    Error translated{
+        code,
+        code == ErrorCode::OutcomeUnknown ? "保存结果尚未确认，请刷新历史确认。" : "历史服务暂不可用，请稍后重试。"};
+    if (code != ErrorCode::Conflict)
+    {
+      translated.location = error.location;
+      translated.origin = error.origin;
+      translated.db_code = db::FormatDbCode(error);
+      translated.sql_state = error.sql_state;
+    }
+    return translated;
   }
-  catch (...) { return Error{ErrorCode::Internal, "处理聊天历史失败。"}; }
+  catch (...) { return Error{ErrorCode::Internal, "处理聊天历史失败。", CHAT_NOTIFY_LOC, notify::ErrorOrigin::Internal}; }
 }
 void Limit(std::size_t value, std::size_t maximum)
 { if (!value || value > maximum) throw Error{ErrorCode::InvalidRequest, "分页数量超出范围。"}; }

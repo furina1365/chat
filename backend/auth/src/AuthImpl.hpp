@@ -4,6 +4,7 @@
 #include "Mailer.hpp"
 #include "Turnstile.hpp"
 #include "db/MySql.hpp"
+#include "notify/Notify.hpp"
 
 namespace auth
 {
@@ -12,10 +13,12 @@ namespace auth
     db::MySql &mysql;
     db::Redis &redis;
     Config config;
+    notify::Service *notifications = nullptr;
     detail::Turnstile turnstile;
     detail::Mailer mailer;
     std::string dummy_hash;
-    Impl(db::MySql &mysql, db::Redis &redis, const Config &config);
+    Impl(db::MySql &mysql, db::Redis &redis, const Config &config, notify::Service *notifications);
+    void ReportEmailDeliveryFailure(const Error &error, const char *http_path, const char *summary) const noexcept;
     Result<SessionTicket> CreateSession(UserId user_id, const std::string &user_agent,
                                         const SessionReplacement &replacement);
     Status RevokeAll(UserId user_id);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "notify/Types.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -27,7 +29,28 @@ namespace db
     std::string message; // 内部诊断，不直接作为 HTTP 错误返回。
     unsigned int native_code = 0;
     std::string sql_state{};
+    notify::SourceLocation location{};
+    notify::ErrorOrigin origin = notify::ErrorOrigin::None;
   };
+
+  inline std::string FormatDbCode(const Error &error)
+  {
+    const char *name = "unknown";
+    switch (error.code)
+    {
+      case ErrorCode::InvalidArgument: name = "invalid_argument"; break;
+      case ErrorCode::Unavailable: name = "unavailable"; break;
+      case ErrorCode::PoolExhausted: name = "pool_exhausted"; break;
+      case ErrorCode::Timeout: name = "timeout"; break;
+      case ErrorCode::Conflict: name = "conflict"; break;
+      case ErrorCode::Query: name = "query"; break;
+      case ErrorCode::OutcomeUnknown: name = "outcome_unknown"; break;
+      case ErrorCode::Internal: name = "internal"; break;
+    }
+    if (error.native_code != 0)
+      return std::string(name) + "(" + std::to_string(error.native_code) + ")";
+    return name;
+  }
 
   template <typename T>
   using Result = std::variant<T, Error>;

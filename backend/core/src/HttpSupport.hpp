@@ -28,53 +28,195 @@ using Json = nlohmann::json;
 inline void ReplyError(const std::shared_ptr<HttpResponse> &response, const std::string &status,
                        const std::string &code, const std::string &message)
 { response->Reply(status, Json{{"code", code}, {"error", message}}.dump()); }
-inline void AuthError(const std::shared_ptr<HttpResponse> &response, const auth::Error &error)
+inline void ReportAuthError(notify::Service *notifications, const HttpRequest *request,
+                            const auth::Error &error, int http_status) noexcept
+{
+  if (!notifications) return;
+  using C = auth::ErrorCode;
+  switch (error.code)
+  {
+    case C::InvalidRequest:
+    case C::Unauthenticated:
+    case C::Forbidden:
+    case C::InvalidCredentials:
+    case C::ReauthenticationRequired:
+    case C::InvalidCode:
+    case C::NotFound:
+    case C::Conflict:
+    case C::SessionChanged:
+    case C::RegistrationClosed:
+    case C::TurnstileFailed:
+    case C::ChatCredentialDisabled:
+    case C::ChatCredentialRequired:
+    case C::RateLimited:
+      return;
+    default:
+      break;
+  }
+
+  notify::Event event;
+  event.location = error.location.Empty() ? CHAT_NOTIFY_LOC : error.location;
+  event.http_status = http_status;
+  event.db_code = error.db_code;
+  event.sql_state = error.sql_state;
+  if (request)
+  {
+    event.http_method = request->method;
+    event.http_path = notify::StripQueryString(request->path);
+  }
+
+  if (error.origin == notify::ErrorOrigin::MySql)
+  {
+    event.severity = notify::Severity::Critical;
+    event.event_code = "mysql_unavailable";
+    event.component = "db";
+    event.summary = "MySQL operation failed during auth request";
+  }
+  else if (error.origin == notify::ErrorOrigin::Redis)
+  {
+    event.severity = notify::Severity::Critical;
+    event.event_code = "redis_unavailable";
+    event.component = "db";
+    event.summary = "Redis operation failed during auth request";
+  }
+  else if (error.origin == notify::ErrorOrigin::Turnstile ||
+           error.code == C::TurnstileUnavailable ||
+           error.code == C::ChatCredentialUnavailable)
+  {
+    event.severity = notify::Severity::Warning;
+    event.event_code = "turnstile_unavailable";
+    event.component = "auth";
+    event.summary = "Cloudflare Turnstile verification service unavailable";
+  }
+  else if (error.origin == notify::ErrorOrigin::Smtp)
+  {
+    event.severity = notify::Severity::Warning;
+    event.event_code = "email_delivery_failed";
+    event.component = "auth";
+    event.summary = "SMTP email delivery failed";
+  }
+  else if (error.code == C::Internal || error.origin == notify::ErrorOrigin::Internal)
+  {
+    event.severity = notify::Severity::Critical;
+    event.event_code = "unhandled_internal_error";
+    event.component = "auth";
+    event.summary = "Internal error in auth service";
+  }
+  else
+  {
+    return;
+  }
+
+  notifications->Report(std::move(event));
+}
+inline void ReportHistoryError(notify::Service *notifications, const HttpRequest *request,
+                               const history::Error &error, int http_status) noexcept
+{
+  if (!notifications) return;
+  using C = history::ErrorCode;
+  switch (error.code)
+  {
+    case C::InvalidRequest:
+    case C::NotFound:
+    case C::Conflict:
+    case C::AdmissionRejected:
+      return;
+    default:
+      break;
+  }
+
+  notify::Event event;
+  event.location = error.location.Empty() ? CHAT_NOTIFY_LOC : error.location;
+  event.http_status = http_status;
+  event.db_code = error.db_code;
+  event.sql_state = error.sql_state;
+  if (request)
+  {
+    event.http_method = request->method;
+    event.http_path = notify::StripQueryString(request->path);
+  }
+
+  if (error.origin == notify::ErrorOrigin::MySql)
+  {
+    event.severity = notify::Severity::Critical;
+    event.event_code = "mysql_unavailable";
+    event.component = "db";
+    event.summary = "MySQL operation failed during history request";
+  }
+  else if (error.origin == notify::ErrorOrigin::Redis)
+  {
+    event.severity = notify::Severity::Critical;
+    event.event_code = "redis_unavailable";
+    event.component = "db";
+    event.summary = "Redis operation failed during history request";
+  }
+  else if (error.code == C::Internal || error.origin == notify::ErrorOrigin::Internal)
+  {
+    event.severity = notify::Severity::Critical;
+    event.event_code = "unhandled_internal_error";
+    event.component = "history";
+    event.summary = "Internal error in history service";
+  }
+  else
+  {
+    return;
+  }
+
+  notifications->Report(std::move(event));
+}
+inline void AuthError(const std::shared_ptr<HttpResponse> &response, const auth::Error &error,
+                      notify::Service *notifications = nullptr, const HttpRequest *request = nullptr)
 {
   using C = auth::ErrorCode;
   const char *status = "503 Service Unavailable", *code = "unavailable";
+  int status_code = 503;
   switch (error.code)
   {
-    case C::InvalidRequest: status = "400 Bad Request"; code = "invalid_request"; break;
-    case C::Unauthenticated: status = "401 Unauthorized"; code = "unauthenticated"; break;
-    case C::Forbidden: status = "403 Forbidden"; code = "forbidden"; break;
-    case C::InvalidCredentials: status = "401 Unauthorized"; code = "invalid_credentials"; break;
-    case C::ReauthenticationRequired: status = "403 Forbidden"; code = "reauthentication_required"; break;
-    case C::InvalidCode: status = "400 Bad Request"; code = "invalid_code"; break;
-    case C::NotFound: status = "404 Not Found"; code = "not_found"; break;
-    case C::Conflict: status = "409 Conflict"; code = "conflict"; break;
-    case C::SessionChanged: status = "409 Conflict"; code = "session_changed"; break;
-    case C::RegistrationClosed: status = "403 Forbidden"; code = "registration_closed"; break;
-    case C::TurnstileFailed: status = "403 Forbidden"; code = "turnstile_failed"; break;
+    case C::InvalidRequest: status = "400 Bad Request"; code = "invalid_request"; status_code = 400; break;
+    case C::Unauthenticated: status = "401 Unauthorized"; code = "unauthenticated"; status_code = 401; break;
+    case C::Forbidden: status = "403 Forbidden"; code = "forbidden"; status_code = 403; break;
+    case C::InvalidCredentials: status = "401 Unauthorized"; code = "invalid_credentials"; status_code = 401; break;
+    case C::ReauthenticationRequired: status = "403 Forbidden"; code = "reauthentication_required"; status_code = 403; break;
+    case C::InvalidCode: status = "400 Bad Request"; code = "invalid_code"; status_code = 400; break;
+    case C::NotFound: status = "404 Not Found"; code = "not_found"; status_code = 404; break;
+    case C::Conflict: status = "409 Conflict"; code = "conflict"; status_code = 409; break;
+    case C::SessionChanged: status = "409 Conflict"; code = "session_changed"; status_code = 409; break;
+    case C::RegistrationClosed: status = "403 Forbidden"; code = "registration_closed"; status_code = 403; break;
+    case C::TurnstileFailed: status = "403 Forbidden"; code = "turnstile_failed"; status_code = 403; break;
     case C::TurnstileUnavailable: code = "turnstile_unavailable"; response->SetHeader("Retry-After", "1"); break;
-    case C::ChatCredentialDisabled: status = "403 Forbidden"; code = "chat_credential_disabled"; break;
-    case C::ChatCredentialRequired: status = "403 Forbidden"; code = "chat_credential_required"; break;
+    case C::ChatCredentialDisabled: status = "403 Forbidden"; code = "chat_credential_disabled"; status_code = 403; break;
+    case C::ChatCredentialRequired: status = "403 Forbidden"; code = "chat_credential_required"; status_code = 403; break;
     case C::ChatCredentialUnavailable: code = "chat_credential_unavailable"; response->SetHeader("Retry-After", "1"); break;
     case C::RateLimited:
-      status = "429 Too Many Requests"; code = "rate_limited";
+      status = "429 Too Many Requests"; code = "rate_limited"; status_code = 429;
       if (error.retry_after) response->SetHeader("Retry-After", std::to_string(error.retry_after->count()));
       break;
-    case C::Timeout: status = "504 Gateway Timeout"; code = "timeout"; break;
+    case C::Timeout: status = "504 Gateway Timeout"; code = "timeout"; status_code = 504; break;
     case C::OutcomeUnknown: code = "outcome_unknown"; break;
-    case C::Internal: status = "500 Internal Server Error"; code = "internal"; break;
+    case C::Internal: status = "500 Internal Server Error"; code = "internal"; status_code = 500; break;
     case C::Unavailable: break;
   }
+  ReportAuthError(notifications, request, error, status_code);
   ReplyError(response, status, code, error.message);
 }
-inline void HistoryError(const std::shared_ptr<HttpResponse> &response, const history::Error &error)
+inline void HistoryError(const std::shared_ptr<HttpResponse> &response, const history::Error &error,
+                         notify::Service *notifications = nullptr, const HttpRequest *request = nullptr)
 {
   using C = history::ErrorCode;
   const char *status = "503 Service Unavailable", *code = "unavailable";
+  int status_code = 503;
   switch (error.code)
   {
-    case C::InvalidRequest: status = "400 Bad Request"; code = "invalid_request"; break;
-    case C::NotFound: status = "404 Not Found"; code = "not_found"; break;
-    case C::Conflict: status = "409 Conflict"; code = "conflict"; break;
-    case C::AdmissionRejected: status = "503 Service Unavailable"; code = "unavailable"; break;
-    case C::Timeout: status = "504 Gateway Timeout"; code = "timeout"; break;
+    case C::InvalidRequest: status = "400 Bad Request"; code = "invalid_request"; status_code = 400; break;
+    case C::NotFound: status = "404 Not Found"; code = "not_found"; status_code = 404; break;
+    case C::Conflict: status = "409 Conflict"; code = "conflict"; status_code = 409; break;
+    case C::AdmissionRejected: status = "503 Service Unavailable"; code = "unavailable"; status_code = 503; break;
+    case C::Timeout: status = "504 Gateway Timeout"; code = "timeout"; status_code = 504; break;
     case C::OutcomeUnknown: code = "outcome_unknown"; break;
-    case C::Internal: status = "500 Internal Server Error"; code = "internal"; break;
+    case C::Internal: status = "500 Internal Server Error"; code = "internal"; status_code = 500; break;
     case C::Unavailable: break;
   }
+  ReportHistoryError(notifications, request, error, status_code);
   ReplyError(response, status, code, error.message);
 }
 inline std::string Header(const HttpRequest &request, const std::string &name)
@@ -224,8 +366,8 @@ template<class F> void Safely(const std::shared_ptr<HttpResponse> &response, F a
                               notify::Service *notifications = nullptr, const HttpRequest *request = nullptr)
 {
   try { action(); }
-  catch (const auth::Error &error) { AuthError(response, error); }
-  catch (const history::Error &error) { HistoryError(response, error); }
+  catch (const auth::Error &error) { AuthError(response, error, notifications, request); }
+  catch (const history::Error &error) { HistoryError(response, error, notifications, request); }
   catch (const Json::exception &) { ReplyError(response, "400 Bad Request", "invalid_request", "请求参数无效。"); }
   catch (const std::invalid_argument &) { ReplyError(response, "400 Bad Request", "invalid_request", "请求参数无效。"); }
   catch (const std::out_of_range &) { ReplyError(response, "400 Bad Request", "invalid_request", "请求参数无效。"); }

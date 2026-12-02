@@ -24,7 +24,7 @@ Status Mailer::Send(const std::string &recipient, const std::string &subject, co
     if (config_.host.empty()) throw Error{ErrorCode::Unavailable, "邮件服务尚未配置，请稍后重试。"};
     transport::InitCurl();
     std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
-    if (!curl) throw std::runtime_error("创建邮件传输失败");
+    if (!curl) throw Error{ErrorCode::Unavailable, "邮件发送失败，请稍后重新申请。", std::nullopt, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Smtp};
     const auto host = config_.host.find(':') == config_.host.npos ? config_.host : "[" + config_.host + "]";
     auto url = std::string(config_.security == SmtpSecurity::Tls ? "smtps://" : "smtp://") + host + ":" + std::to_string(config_.port);
     auto sender = "<" + config_.from_address + ">";
@@ -72,7 +72,8 @@ Status Mailer::Send(const std::string &recipient, const std::string &subject, co
     curl_easy_setopt(curl.get(), CURLOPT_READFUNCTION, read);
     curl_easy_setopt(curl.get(), CURLOPT_READDATA, &upload);
     curl_easy_setopt(curl.get(), CURLOPT_UPLOAD, 1L);
-    if (curl_easy_perform(curl.get()) != CURLE_OK) throw Error{ErrorCode::Unavailable, "邮件发送失败，请稍后重新申请。"};
+    if (curl_easy_perform(curl.get()) != CURLE_OK)
+      throw Error{ErrorCode::Unavailable, "邮件发送失败，请稍后重新申请。", std::nullopt, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Smtp};
     return std::monostate{};
   });
 }

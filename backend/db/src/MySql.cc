@@ -24,13 +24,18 @@ void InitThread()
   thread_local Thread thread;
 }
 bool Lost(unsigned int code) { return code == 2006 || code == 2013 || code == 2055; }
-Error SqlError(const soci::mysql_soci_error &error, bool write)
+Error MakeMySqlError(ErrorCode code, std::string message, notify::SourceLocation location,
+                     unsigned int native_code = 0, std::string sql_state = {})
+{
+  return Error{code, std::move(message), native_code, std::move(sql_state), location, notify::ErrorOrigin::MySql};
+}
+Error SqlError(const soci::mysql_soci_error &error, bool write, notify::SourceLocation location)
 {
   auto code = static_cast<unsigned int>(error.get_backend_error_code());
   auto type = Lost(code) ? (write ? ErrorCode::OutcomeUnknown : ErrorCode::Unavailable)
                         : code == 1062 ? ErrorCode::Conflict
                         : code == 1205 || code == 3024 ? ErrorCode::Timeout : ErrorCode::Query;
-  return {type, "MySQL 操作失败", code};
+  return MakeMySqlError(type, "MySQL 操作失败", location, code);
 }
 std::string QuoteOption(const std::string &value)
 {
@@ -66,7 +71,7 @@ std::string Placeholders(const std::string &sql, std::size_t expected)
     else if (c == '?') result += ":p" + std::to_string(count++);
     else result += c;
   }
-  if (count != expected) throw Error{ErrorCode::InvalidArgument, "SQL 占位参数数量不符"};
+  if (count != expected) throw MakeMySqlError(ErrorCode::InvalidArgument, "SQL 占位参数数量不符", CHAT_NOTIFY_LOC);
   return result;
 }
 
@@ -78,7 +83,7 @@ public:
   {
     auto *backend = static_cast<soci::mysql_session_backend *>(session.get_backend());
     if (!params.empty() && (backend->conn_->server_status & SERVER_STATUS_NO_BACKSLASH_ESCAPES))
-      throw Error{ErrorCode::InvalidArgument, "SOCI 参数绑定不支持 NO_BACKSLASH_ESCAPES"};
+      throw MakeMySqlError(ErrorCode::InvalidArgument, "SOCI 参数绑定不支持 NO_BACKSLASH_ESCAPES", CHAT_NOTIFY_LOC);
     statement.alloc();
     statement.prepare(Placeholders(sql, params.size()));
     for (std::size_t i = 0; i < values_.size(); ++i)
@@ -145,10 +150,10 @@ struct MySql::Connection::Impl
       catch (...) { lease.healthy = false; }
     }
   }
-  Error Failure(const soci::mysql_soci_error &error, bool write)
+  Error Failure(const soci::mysql_soci_error &error, bool write, notify::SourceLocation location)
   {
     if (Lost(error.get_backend_error_code())) lease.healthy = false;
-    auto result = SqlError(error, write);
+    auto result = SqlError(error, write, location);
     auto *backend = static_cast<soci::mysql_session_backend *>(lease.handle->get_backend());
     result.sql_state = mysql_sqlstate(backend->conn_);
     return result;
@@ -168,15 +173,15 @@ Result<MySql::Connection> MySql::Acquire()
   {
     InitThread();
     auto lease = impl_->pool.Acquire();
-    if (!lease) return Error{ErrorCode::PoolExhausted, "MySQL 连接池繁忙"};
+    if (!lease) return MakeMySqlError(ErrorCode::PoolExhausted, "MySQL 连接池繁忙", CHAT_NOTIFY_LOC);
     return Connection(std::make_unique<Connection::Impl>(std::move(*lease)));
   }
-  catch (...) { return Error{ErrorCode::Unavailable, "MySQL 连接不可用"}; }
+  catch (...) { return MakeMySqlError(ErrorCode::Unavailable, "MySQL 连接不可用", CHAT_NOTIFY_LOC); }
 }
 
 Result<Rows> MySql::Connection::Query(const std::string &sql, const SqlParams &params)
 {
-  if (!impl_->lease.healthy) return Error{ErrorCode::Unavailable, "MySQL 连接不可用"};
+  if (!impl_->lease.healthy) return MakeMySqlError(ErrorCode::Unavailable, "MySQL 连接不可用", CHAT_NOTIFY_LOC);
   try
   {
     InitThread();
@@ -187,7 +192,7 @@ Result<Rows> MySql::Connection::Query(const std::string &sql, const SqlParams &p
     // 只读取原生元数据；取值走 SOCI 的 string into，保留 DECIMAL、日期和二进制原值。
     auto count = mysql_num_fields(backend->result_);
     auto *fields = mysql_fetch_fields(backend->result_);
-    if (backend->get_number_of_rows() > 2000) return Error{ErrorCode::Query, "查询结果过大"};
+    if (backend->get_number_of_rows() > 2000) return MakeMySqlError(ErrorCode::Query, "查询结果过大", CHAT_NOTIFY_LOC);
     std::vector<std::string> values(count);
     std::vector<soci::indicator> indicators(count);
     std::vector<std::unique_ptr<soci::details::standard_into_type_backend>> bindings;
@@ -210,7 +215,7 @@ Result<Rows> MySql::Connection::Query(const std::string &sql, const SqlParams &p
         if (indicators[i] == soci::i_null) row.emplace_back(std::nullopt);
         else
         {
-          if (values[i].size() > 16 * 1024 * 1024 - bytes) return Error{ErrorCode::Query, "查询结果过大"};
+          if (values[i].size() > 16 * 1024 * 1024 - bytes) return MakeMySqlError(ErrorCode::Query, "查询结果过大", CHAT_NOTIFY_LOC);
           bytes += values[i].size();
           row.emplace_back(std::move(values[i]));
         }
@@ -220,13 +225,13 @@ Result<Rows> MySql::Connection::Query(const std::string &sql, const SqlParams &p
     return rows;
   }
   catch (const Error &error) { return error; }
-  catch (const soci::mysql_soci_error &error) { return impl_->Failure(error, false); }
-  catch (...) { return Error{ErrorCode::Query, "读取 MySQL 结果失败"}; }
+  catch (const soci::mysql_soci_error &error) { return impl_->Failure(error, false, CHAT_NOTIFY_LOC); }
+  catch (...) { return MakeMySqlError(ErrorCode::Query, "读取 MySQL 结果失败", CHAT_NOTIFY_LOC); }
 }
 
 Result<WriteResult> MySql::Connection::Execute(const std::string &sql, const SqlParams &params)
 {
-  if (!impl_->lease.healthy) return Error{ErrorCode::Unavailable, "MySQL 连接不可用"};
+  if (!impl_->lease.healthy) return MakeMySqlError(ErrorCode::Unavailable, "MySQL 连接不可用", CHAT_NOTIFY_LOC);
   try
   {
     InitThread();
@@ -236,13 +241,13 @@ Result<WriteResult> MySql::Connection::Execute(const std::string &sql, const Sql
     return WriteResult{static_cast<std::uint64_t>(query.statement.get_affected_rows()), static_cast<std::uint64_t>(insert_id)};
   }
   catch (const Error &error) { return error; }
-  catch (const soci::mysql_soci_error &error) { return impl_->Failure(error, true); }
-  catch (...) { return Error{ErrorCode::Query, "执行 MySQL 语句失败"}; }
+  catch (const soci::mysql_soci_error &error) { return impl_->Failure(error, true, CHAT_NOTIFY_LOC); }
+  catch (...) { return MakeMySqlError(ErrorCode::Query, "执行 MySQL 语句失败", CHAT_NOTIFY_LOC); }
 }
 Status MySql::Connection::Begin()
 {
-  if (!impl_->lease.healthy) return Error{ErrorCode::Unavailable, "MySQL 连接不可用"};
-  if (impl_->transaction) return Error{ErrorCode::InvalidArgument, "事务已经开始"};
+  if (!impl_->lease.healthy) return MakeMySqlError(ErrorCode::Unavailable, "MySQL 连接不可用", CHAT_NOTIFY_LOC);
+  if (impl_->transaction) return MakeMySqlError(ErrorCode::InvalidArgument, "事务已经开始", CHAT_NOTIFY_LOC);
   try
   {
     InitThread();
@@ -250,13 +255,13 @@ Status MySql::Connection::Begin()
     impl_->transaction = true;
     return std::monostate{};
   }
-  catch (const soci::mysql_soci_error &error) { return impl_->Failure(error, false); }
-  catch (...) { return Error{ErrorCode::Query, "MySQL 开始事务失败"}; }
+  catch (const soci::mysql_soci_error &error) { return impl_->Failure(error, false, CHAT_NOTIFY_LOC); }
+  catch (...) { return MakeMySqlError(ErrorCode::Query, "MySQL 开始事务失败", CHAT_NOTIFY_LOC); }
 }
 Status MySql::Connection::Commit()
 {
-  if (!impl_->transaction) return Error{ErrorCode::InvalidArgument, "没有事务"};
-  if (!impl_->lease.healthy) return Error{ErrorCode::OutcomeUnknown, "MySQL 提交结果未知"};
+  if (!impl_->transaction) return MakeMySqlError(ErrorCode::InvalidArgument, "没有事务", CHAT_NOTIFY_LOC);
+  if (!impl_->lease.healthy) return MakeMySqlError(ErrorCode::OutcomeUnknown, "MySQL 提交结果未知", CHAT_NOTIFY_LOC);
   try
   {
     InitThread();
@@ -264,16 +269,24 @@ Status MySql::Connection::Commit()
     impl_->transaction = false;
     return std::monostate{};
   }
+  catch (const soci::mysql_soci_error &error)
+  {
+    impl_->lease.healthy = false;
+    auto *backend = static_cast<soci::mysql_session_backend *>(impl_->lease.handle->get_backend());
+    return MakeMySqlError(ErrorCode::OutcomeUnknown, "MySQL 提交结果未知", CHAT_NOTIFY_LOC,
+                          static_cast<unsigned int>(error.get_backend_error_code()),
+                          mysql_sqlstate(backend->conn_));
+  }
   catch (...)
   {
     impl_->lease.healthy = false;
-    return Error{ErrorCode::OutcomeUnknown, "MySQL 提交结果未知"};
+    return MakeMySqlError(ErrorCode::OutcomeUnknown, "MySQL 提交结果未知", CHAT_NOTIFY_LOC);
   }
 }
 Status MySql::Connection::Rollback()
 {
   if (!impl_->transaction) return std::monostate{};
-  if (!impl_->lease.healthy) return Error{ErrorCode::Unavailable, "MySQL 连接不可用"};
+  if (!impl_->lease.healthy) return MakeMySqlError(ErrorCode::Unavailable, "MySQL 连接不可用", CHAT_NOTIFY_LOC);
   try
   {
     InitThread();
@@ -284,7 +297,7 @@ Status MySql::Connection::Rollback()
   catch (...)
   {
     impl_->lease.healthy = false;
-    return Error{ErrorCode::Unavailable, "MySQL 回滚失败"};
+    return MakeMySqlError(ErrorCode::Unavailable, "MySQL 回滚失败", CHAT_NOTIFY_LOC);
   }
 }
 } // namespace db

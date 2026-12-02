@@ -259,11 +259,11 @@ int RunChatServer(const ServerConfig &config)
             "SELECT replay_content_bytes,replay_reasoning_bytes,replay_finish_reason FROM turn_requests LIMIT 0")))
       throw std::runtime_error("Import backend/db/migrations/20261128-continue-reply.sql before starting");
   }
-  auth::Auth auth(mysql, redis, config.auth);
+  notify::Service notifications(config.notifications, config.host, config.port);
+  auth::Auth auth(mysql, redis, config.auth, &notifications);
   history::History history(mysql, config.generation_lease);
   quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota", config.personal_token_quota,
-                      config.site_token_quota);
-  notify::Service notifications(config.notifications, config.host, config.port);
+                      config.site_token_quota, &notifications);
   ChatWorkers business(config.business_threads, config.business_queue_size);
   ChatWorkers turnstile(config.auth.turnstile.enabled ? 2 : 0, 8);
   ChatWorkers workers(config.worker_threads, config.model_queue_size, true);
