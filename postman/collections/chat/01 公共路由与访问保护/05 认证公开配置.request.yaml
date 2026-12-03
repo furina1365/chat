@@ -1,0 +1,22 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/config'
+method: GET
+headers:
+  Cookie: ''
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("认证配置结构", () => {
+      pm.expect(pm.response.headers.get("Cache-Control")).to.eql("no-store");
+      const body = pm.response.json();
+      pm.expect(body).to.have.all.keys("registration_enabled", "turnstile");
+      pm.expect(body.registration_enabled).to.eql(true);
+      pm.expect(body.turnstile).to.have.all.keys("enabled", "site_key");
+      pm.expect(body.turnstile.enabled).to.eql(false);
+      pm.expect(body.turnstile.site_key).to.eql("");
+    });
+settings:
+  disableCookies: true
+order: 3600

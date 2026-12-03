@@ -1,0 +1,30 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/login'
+method: POST
+headers:
+  Cookie: '{{registration_cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "identifier": "{{username_b}}",
+      "password": "{{password}}",
+      "recover_session": true
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("recover_session 允许建立新会话", () => {
+      const body = pm.response.json();
+      pm.expect(body.user.id).to.eql(pm.variables.get("user_b"));
+      const c = pm.response.headers.get("Set-Cookie");
+      pm.expect(c).to.be.a("string");
+      pm.variables.set("cookie_b_recovered", c.split(";")[0]);
+    });
+settings:
+  disableCookies: true
+order: 39000

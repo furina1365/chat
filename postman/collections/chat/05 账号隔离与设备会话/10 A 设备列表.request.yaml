@@ -1,0 +1,15 @@
+$kind: http-request
+id: 06f05155-4b3d-48c7-8cf8-8280a36dae5d
+url: "{{base_url}}/api/auth/sessions?cursor=0"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("设备字段且不返回 Cookie", () => { const b=pm.response.json(); pm.expect(b.next_cursor).to.be.a("string"); const current=b.items.find(s=>s.current),other=b.items.find(s=>!s.current); pm.expect(current).to.exist; pm.expect(other).to.exist; b.items.forEach(s=>{pm.expect(s).to.have.all.keys("id","user_agent","created_at","last_active_at","expires_at","current"); pm.expect(s.expires_at).to.be.above(s.created_at);}); pm.variables.set("session_a",current.id); pm.variables.set("session_a2",other.id); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 10000

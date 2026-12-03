@@ -1,0 +1,15 @@
+$kind: http-request
+id: df6a1fe8-fc47-4cc3-b688-629799049aef
+url: "{{base_url}}/api/conversations?limit=1"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("游标存在", () => { const b=pm.response.json(); pm.expect(b.items).to.have.lengthOf(1); pm.expect(b.next).to.have.all.keys("before_updated_at","before_id"); pm.variables.set("page_first",b.items[0].id); pm.variables.set("page_time",b.next.before_updated_at); pm.variables.set("page_id",b.next.before_id); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 7000

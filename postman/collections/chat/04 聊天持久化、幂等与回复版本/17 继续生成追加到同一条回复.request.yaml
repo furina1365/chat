@@ -1,0 +1,40 @@
+$kind: http-request
+url: '{{base_url}}/api/chat'
+method: POST
+headers:
+  Cookie: '{{cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{conversation_id}}",
+      "request_id": "cont_{{run_id}}",
+      "stream": true,
+      "continue_message_id": "{{cutoff_assistant_id}}",
+      "continue_from": "{{continue_from}}"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("继续生成沿用原助手消息并推送新增片段", () => {
+      const events = pm.response.text().replace(/\r\n/g, "\n").split("\n\n").map(frame => {
+        const lines = frame.split("\n");
+        const type = lines.find(l => l.startsWith("event:"));
+        const data = lines.filter(l => l.startsWith("data:")).map(l => l.slice(5).trimStart()).join("\n");
+        return data ? { type: type ? type.slice(6).trim() : "message", data: JSON.parse(data) } : null;
+      }).filter(Boolean);
+      const meta = events.find(e => e.type === "meta");
+      const done = events.find(e => e.type === "done");
+      const text = events.filter(e => e.type === "delta").map(e => e.data.text).join("");
+      pm.expect(meta.data.assistant_message_id).to.eql(pm.variables.get("cutoff_assistant_id"));
+      pm.expect(text).to.eql("，续写完成");
+      pm.expect(done.data.finish_reason).to.eql("stop");
+      pm.expect(done.data.truncated).to.eql(false);
+    });
+settings:
+  disableCookies: true
+order: 17000

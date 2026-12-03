@@ -1,0 +1,29 @@
+$kind: http-request
+url: '{{base_url}}/api/chat'
+method: POST
+headers:
+  Cookie: '{{cookie_ts}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{ts_conv_id}}",
+      "request_id": "ts_gen2_{{run_id}}",
+      "provider": "{{ts_provider}}",
+      "model": "{{ts_model}}",
+      "stream": false,
+      "content": "第 2 次生成应被拦截"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 403", () => pm.response.to.have.status(403));
+    pm.test("凭证耗尽返回 chat_credential_required", () => {
+      pm.expect(pm.response.json().code).to.eql("chat_credential_required");
+    });
+settings:
+  disableCookies: true
+order: 9000

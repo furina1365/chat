@@ -1,0 +1,26 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/config'
+method: GET
+headers:
+  Cookie: ''
+scripts:
+- type: beforeRequest
+  language: text/javascript
+  code: |-
+    const suffix = pm.variables.replaceIn("{{$guid}}").replace(/-/g, "").slice(0, 16);
+    pm.variables.set("run_id", suffix);
+    pm.variables.set("ts_user", "pm_ts_" + suffix);
+    pm.variables.set("ts_pass", "TurnstilePass123!");
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("返回开启态 Turnstile 配置", () => {
+      const body = pm.response.json();
+      pm.expect(body.registration_enabled).to.eql(true);
+      pm.expect(body.turnstile.enabled).to.eql(true);
+      pm.expect(body.turnstile.site_key).to.eql(pm.variables.get("turnstile_site_key"));
+    });
+settings:
+  disableCookies: true
+order: 1000

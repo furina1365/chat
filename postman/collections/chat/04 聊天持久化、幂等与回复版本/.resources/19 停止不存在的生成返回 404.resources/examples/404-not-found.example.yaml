@@ -1,0 +1,35 @@
+$kind: http-example
+name: 404 Not Found
+request:
+  method: POST
+  url: '{{base_url}}/api/chat/stop'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  - key: Cookie
+    value: '{{cookie_a}}'
+  body:
+    type: json
+    content: |-
+      {
+        "conversation_id": "101",
+        "request_id": "missing_req"
+      }
+response:
+  statusCode: 404
+  statusText: Not Found
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "code": "not_found",
+        "error": "未找到正在进行的生成任务。"
+      }
+order: 2000

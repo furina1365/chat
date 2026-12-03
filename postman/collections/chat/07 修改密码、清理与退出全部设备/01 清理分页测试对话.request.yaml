@@ -1,0 +1,23 @@
+$kind: http-request
+id: 2545a8f1-20ba-4ff0-9152-bbcafe2ba30b
+url: "{{base_url}}/api/conversation/delete"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{pagination_id}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("操作成功", () => { pm.expect(pm.response.json().ok).to.eql(true); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 1000

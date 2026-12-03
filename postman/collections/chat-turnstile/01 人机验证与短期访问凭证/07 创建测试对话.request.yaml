@@ -1,0 +1,26 @@
+$kind: http-request
+url: '{{base_url}}/api/conversations'
+method: POST
+headers:
+  Cookie: '{{cookie_ts}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "title": "短期访问凭证测试"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 201", () => pm.response.to.have.status(201));
+    pm.test("记录对话 ID", () => {
+      const id = pm.response.json().conversation.id;
+      pm.expect(id).to.match(/^[1-9][0-9]*$/);
+      pm.variables.set("ts_conv_id", id);
+    });
+settings:
+  disableCookies: true
+order: 7000

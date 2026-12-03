@@ -1,0 +1,14 @@
+$kind: http-request
+url: '{{base_url}}/api/admin/me'
+method: GET
+headers:
+  Cookie: '{{cookie_admin}}'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("管理会话有效", () => pm.expect(pm.response.json().ok).to.eql(true));
+settings:
+  disableCookies: true
+order: 4000

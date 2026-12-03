@@ -1,0 +1,17 @@
+$kind: http-request
+id: 4eda8e22-1d88-4731-8ef9-92776231a571
+url: "{{base_url}}/api/auth/me"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+  Origin: "{{base_url}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("用户字段与 ID 类型", () => { const u = pm.response.json().user; pm.expect(u).to.have.all.keys("id","username","email"); pm.expect(u.id).to.match(/^[1-9][0-9]*$/); });
+      pm.test("当前账号与 CORS", () => { pm.expect(pm.response.json().user.id).to.eql(pm.variables.get("user_a")); pm.expect(pm.response.headers.get("Cache-Control")).to.eql("no-store"); pm.expect(pm.response.headers.get("Access-Control-Allow-Origin")).to.eql(pm.variables.get("base_url")); pm.expect(pm.response.headers.get("Access-Control-Allow-Credentials")).to.eql("true"); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 19000

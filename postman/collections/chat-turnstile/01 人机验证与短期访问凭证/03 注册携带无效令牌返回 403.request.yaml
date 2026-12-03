@@ -1,0 +1,24 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/register'
+method: POST
+headers:
+  Cookie: ''
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "username": "{{ts_user}}",
+      "password": "{{ts_pass}}",
+      "turnstile_token": "invalid_register_{{run_id}}"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 403", () => pm.response.to.have.status(403));
+    pm.test("无效令牌返回 turnstile_failed", () => pm.expect(pm.response.json().code).to.eql("turnstile_failed"));
+settings:
+  disableCookies: true
+order: 3000

@@ -1,0 +1,33 @@
+$kind: http-request
+id: 7ae2e26e-6614-4697-ad08-9c4ad1245ad2
+url: "{{base_url}}/api/auth/email/bind"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "email": "{{email}}",
+      "code": "{{email_code}}"
+    }
+scripts:
+  - type: beforeRequest
+    code: |-
+      pm.sendRequest(pm.variables.get('test_mail_url')+'/code?email='+encodeURIComponent(pm.variables.get('email')), (err,res)=>{
+       if (err || res.code!==200) throw new Error('测试收件桥未返回验证码');
+       const code=res.json().code; if (!/^[0-9]{6}$/.test(code)) throw new Error('测试验证码格式无效');
+       pm.variables.set('email_code',code);
+      });
+    language: text/javascript
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("用户字段与 ID 类型", () => { const u = pm.response.json().user; pm.expect(u).to.have.all.keys("id","username","email"); pm.expect(u.id).to.match(/^[1-9][0-9]*$/); });
+      pm.test("绑定邮箱", () => { pm.expect(pm.response.json().user.email).to.eql(pm.variables.get("email")); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 2000

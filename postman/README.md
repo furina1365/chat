@@ -1,64 +1,98 @@
-# Postman 接口回归
+# 本地 Git 原生 Postman 与 OpenAPI 契约回归
 
-[chat 集合](collections/chat.postman_collection.json) 对照当前 `docs/api.md` 和后端路由维护。更新日期：2026-11-11。
+本项目将 Postman 仅作为**完全本地、Git 原生（Native Git）的 API 开发与测试工具**使用，不依赖 Postman Cloud 账号、云端工作区、`POSTMAN_API_KEY` 或任何云端上报（见 [ADR-0004](../docs/adr/0004-local-git-native-postman-and-openapi.md)）。
 
-在 Postman 中导入文件，替换旧的 `chat` 集合。设置 `base_url`（默认 `http://localhost:53411`，不带末尾 `/`），按完整集合顺序运行。首个请求初始化本轮随机账号；后续请求自动传递 Cookie、对话 ID、消息 ID 和分页游标。运行状态使用 `pm.variables`，不会把登录凭据保存进集合变量。
+## 目录结构
 
+| 路径 | 职责 |
+| --- | --- |
+| [specs/chat.openapi.yaml](specs/chat.openapi.yaml) | 全部 35 个生产 HTTP 接口的 OpenAPI 3.1 机器可读契约定义 |
+| [collections/chat/](collections/chat/) | 常规全量 v3 集合（按请求拆分 YAML、代表性 Saved Examples、`pm.test` 断言） |
+| [collections/chat-turnstile/](collections/chat-turnstile/) | 人机验证与短期访问凭证专项 v3 集合（`auth.turnstile.enabled=true`） |
+| [environments/local.environment.yaml](environments/local.environment.yaml) | 开发者本机联调默认环境（不含任何密钥） |
+| [environments/ci.environment.yaml](environments/ci.environment.yaml) | 隔离测试与 CI 模板环境（运行时通过 `--env-var` 注入临时地址与随机口令） |
+| [../docs/api.md](../docs/api.md) | 面向人与 Agent 阅读的接口约定与协议说明文档 |
+
+## 覆盖范围
+
+后端共 38 个 `/api/*` 路由（35 个生产路由 + 3 个 `server.enable_test_routes=true` 测试路由），由两套独立 v3 集合实现 38/38 全量实测覆盖：
+
+### `collections/chat/`（`auth.turnstile.enabled=false`）
 | 文件夹 | 覆盖范围 |
 | --- | --- |
-| 01 公共路由与访问保护 | 首页、回显、配置文件保护、CORS、匿名鉴权、CSRF |
-| 02 注册登录与账号设置 | 用户名与密码边界、登录、改用户名、重新验证密码、找回统一响应 |
-| 03 对话与参数校验 | 模型信息、创建与改名、对话分页、非法 JSON、旧参数拒绝 |
-| 04 聊天持久化、幂等与回复版本 | JSON、SSE、默认流式、已完成请求重放、历史一致性、重新生成、分支恢复、消息分页、上下文 |
-| 05 账号隔离与设备会话 | 跨账号读取与写入、设备列表、撤销其他设备 |
-| 06 邮箱绑定与找回 | 发送验证码、绑定、邮箱登录、会话验证隔离、重置密码、解绑 |
-| 07 修改密码、清理与退出全部设备 | 删除测试对话、改密撤销会话、退出全部设备、账号隔离、当前设备退出 |
+| `01 公共路由与访问保护` | 问候/回显/内部错误测试路由、认证公开配置、首页与配置文件保护、CORS、匿名鉴权、CSRF |
+| `02 注册登录与账号设置` | 用户名与密码边界、注册登录、改用户名、密码二次验证、找回统一受理、`X-Chat-Session` 冲突、`_renewal` 续期 Cookie、`recover_session` 恢复、关闭态 `chat-credential` 拒绝 |
+| `03 对话与参数校验` | 模型列表与思考强度、个人与全站 Token 用量、对话增改查与分页、参数/JSON/旧字段校验 |
+| `04 聊天持久化、幂等与回复版本` | JSON、SSE、默认流式、幂等重放、重新生成、分支切换、消息分页与上下文、`reasoning_effort`、截断后继续生成、主动停止在途与不存在生成、Token 用量累计 |
+| `05 账号隔离与设备会话` | 跨账号读写隔离、多设备列表与单设备撤销 |
+| `06 邮箱绑定与找回（需测试收件桥）` | 发送验证码、绑定邮箱、邮箱登录、二次验证隔离、重置密码、解绑（未传 `test_mail_url` 时手工模式优雅跳过；隔离/CI 模式要求零跳过） |
+| `07 修改密码、清理与退出全部设备` | 删除对话、改密撤销全部会话、退出全部设备、账号隔离与退出当前设备 |
+| `08 管理端接口与会话隔离` | 全部 6 个管理接口（登录/状态/退出/用户搜索分页/启停用户/强制下线）及管理 Cookie 与普通用户 Cookie 隔离 |
 
-使用独立测试数据库与 Redis。测试配置须设 `server.enable_test_routes=true` 并重启应用，供集合开头的问候、回显请求使用。设 `auth.registration_enabled=true` 和 `auth.turnstile.enabled=false`，保留默认密码长度 8–128 字符。本机 HTTP 设置 `auth.secure_cookie=false`，并将 `auth.operation_attempts`、`auth.login_attempts` 调高至 `1000`，避免整组回归触发业务限流。HTTPS 时 Cookie 和同源预检按 HTTPS 配置运行。[Turnstile 回归](../docs/testing.md#911-turnstile-总开关与配置迁移回归)
+### `collections/chat-turnstile/`（`auth.turnstile.enabled=true` + 模拟 Siteverify）
+| 文件夹 | 覆盖范围 |
+| --- | --- |
+| `01 人机验证与短期访问凭证` | 开启态 `/api/auth/config`、带人机验证的注册/普通登录/管理登录（含缺令牌、无效令牌与重复令牌拦截）、`POST /api/auth/chat-credential` 短期访问凭证签发、次数耗尽拦截与续签 |
 
-集合包含 145 个请求。邮箱文件夹需要 `test_mail_url`，未设置时跳过其中 13 个请求。聊天请求自动选择 `/api/models` 的第一个模型，成功路径共生成四次回复；其中幂等重试应重放已有回复。运行结束删除本轮两个测试对话并退出测试账号；保留注册的测试账号。中途失败时按响应记录清理已创建的测试数据。
+## 同步维护规范（开发者与 Agent 必读）
 
-## 命令行运行
+每次新增、修改或删除任意后端 HTTP 接口，必须在同一变更中同步更新以下四处并通过校验：
+1. 后端路由实现；
+2. [specs/chat.openapi.yaml](specs/chat.openapi.yaml)（35 个生产接口 Schema 与状态码）；
+3. [collections/chat/](collections/chat/) 或 [collections/chat-turnstile/](collections/chat-turnstile/)（请求 YAML、`pm.test` 断言、以及该生产接口的代表性 Saved Example）；
+4. [../docs/api.md](../docs/api.md)。
 
-使用独立的 Postman CLI（不是 Postman 桌面程序）：
+## 本地校验与运行
+
+所有命令均需独立的官方 **Postman CLI**（不是 Postman 桌面客户端）。若本机未安装，可执行：
 
 ```bash
-postman collection run postman/collections/chat.postman_collection.json \
+npm install -g postman-cli
+```
+
+若本机 `PATH` 中的 `postman` 指向 Postman 桌面客户端，可将 Postman CLI 安装为独立命令 `postman-cli` 或通过 `POSTMAN_CLI=/path/to/postman-cli` / `--postman` 指定；仓库脚本会自动拦截桌面客户端二进制，避免误拉起 GUI。
+
+### 1. 静态契约门禁（零数据库、零云端）
+
+```bash
+python3 scripts/check-api-contract.py
+```
+
+一次串联执行：Postman CLI 集合/环境 lint（`-f warning`）、离线 OpenAPI 3.1 语法与 `$ref` 校验，以及「后端路由 ↔ OpenAPI 3.1 ↔ Postman v3（含断言与 Saved Examples）↔ `docs/api.md`」四方一致性检查。
+
+### 2. 隔离实时接口回归（复用本机 MySQL/Redis 或专用 Docker 容器）
+
+先构建带测试 Siteverify 端点的服务端二进制（支持同时验证 Reactor 与 Proactor）：
+
+```bash
+cmake -S . -B build-reactor -DNET_BACKEND=reactor -DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON
+cmake --build build-reactor --target server --parallel 4
+
+cmake -S . -B build-proactor -DNET_BACKEND=proactor -DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON
+cmake --build build-proactor --target server --parallel 4
+```
+
+运行全部两套集合（自动启动临时隔离数据库/键空间、模拟模型上游、TLS 模拟 SMTP 收件桥与模拟 Siteverify，并校验 0 失败、0 跳过及上游调用次数不变量）：
+
+```bash
+python3 scripts/test-postman.py \
+  --reactor build-reactor/server \
+  --proactor build-proactor/server \
+  --suite all
+```
+
+可选验证手工无收件桥的优雅跳过模式：
+
+```bash
+python3 scripts/test-postman.py --reactor build-reactor/server --suite chat --no-mail
+```
+
+### 3. 直接对运行中的本机服务手工执行
+
+```bash
+postman collection run postman/collections/chat \
+  -e postman/environments/local.environment.yaml \
   --env-var base_url=http://localhost:53411 \
-  --no-report-events --timeout-request 120000 --timeout-script 10000 \
-  --output checks/artifacts/postman/manual
+  --env-var admin_password='your-local-test-admin-password' \
+  --no-report-events
 ```
-
-`--no-report-events` 将运行报告保留在本地。生成的报告包含本轮测试数据和 Cookie，留在被 Git 忽略的 `checks/artifacts/`。
-
-## 本地隔离验收
-
-本项目已有 `checks/auth_support.py` 和 `checks/integration.py` 时，可以复用其 MySQL/Redis、TLS SMTP、模型模拟服务。`checks/postman_integration.py` 会启动临时服务，运行集合，确认模型上游恰好调用四次，结束后清理临时数据库、容器和进程。在当前工作目录中被 Git 忽略的 `checks/postman_integration.py` 里，让 `stack` 调用传入 `overrides={'server': {'enable_test_routes': True}}`。
-
-```bash
-CHAT_SERVER=build-binary/server python3 checks/postman_integration.py \
-  --postman /实际路径/postman \
-  --output checks/artifacts/postman/reactor
-
-CHAT_SERVER=build/server python3 checks/postman_integration.py \
-  --postman /实际路径/postman \
-  --output checks/artifacts/postman/proactor
-```
-
-需要 Docker，或本机已有可访问的 MySQL 和 `redis-server`。`CHAT_SERVER` 指向对应网络后端的最新构建。加 `--no-mail` 可以验证未配置收件桥时的默认运行。
-
-测试收件桥只绑定 `127.0.0.1`，`GET /code?email=...` 从本次临时 SMTP 收件端取出新邮件中的六位验证码，返回 `{"code":"123456"}`。它只接受 `pm_` 前缀且以 `@example.test` 结尾的测试邮箱；业务服务无需增加接口。集合通过 `pm.sendRequest` 取码，再执行绑定或重置。不要将真实邮箱收件端接入这个测试桥。
-
-接口完整测试计划见 [docs/testing.md](../docs/testing.md)。
-
-## 本次验证
-
-在当前源码构建的 C++ 服务、隔离 MySQL/Redis、TLS SMTP 收件端和本地模型模拟上游上执行，Postman CLI 1.87.0：
-
-| 模式 | 集合请求 | 断言 | 结果 |
-| --- | --- | --- | --- |
-| Reactor，含邮箱流程 | 145（另有 2 次测试取码请求） | 308 | 全部通过，退出码 0 |
-| Proactor，含邮箱流程 | 145（另有 2 次测试取码请求） | 308 | 全部通过，退出码 0 |
-| Reactor，未配置收件桥 | 132，跳过 13 个邮箱请求 | 278 | 全部通过，退出码 0 |
-
-三次运行均确认模型上游调用恰好四次。报告分别在 `checks/artifacts/postman/reactor-final/`、`checks/artifacts/postman/proactor/`、`checks/artifacts/postman/default/`。这些结果验证本地服务与模拟上游的交互；真实模型和真实邮件投递需另外联调。

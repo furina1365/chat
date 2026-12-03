@@ -1,0 +1,24 @@
+$kind: http-request
+id: efd53cec-0207-48be-bbd0-6a16cae53f59
+url: "{{base_url}}/api/conversation/select"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{conversation_id}}",
+      "message_id": "{{first_assistant}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("恢复原分支", () => { const b=pm.response.json(); pm.expect(b.messages).to.have.lengthOf(6); pm.expect(b.conversation.current_message_id).to.eql(pm.variables.get("last_stream_id")); pm.expect(b.messages[1].versions).to.eql({index:1,total:2,previous_id:null,next_id:pm.variables.get("regenerated_assistant")}); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 10000

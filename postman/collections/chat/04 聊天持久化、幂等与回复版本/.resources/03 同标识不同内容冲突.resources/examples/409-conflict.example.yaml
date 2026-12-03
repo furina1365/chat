@@ -1,0 +1,39 @@
+$kind: http-example
+name: 409 Conflict
+request:
+  method: POST
+  url: '{{base_url}}/api/chat'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  - key: Cookie
+    value: '{{cookie_a}}'
+  body:
+    type: json
+    content: |-
+      {
+        "conversation_id": "101",
+        "request_id": "req_demo_1",
+        "provider": "deepseek",
+        "model": "deepseek-v4-flash",
+        "stream": false,
+        "content": "不同的问题"
+      }
+response:
+  statusCode: 409
+  statusText: Conflict
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "code": "conflict",
+        "error": "相同 request_id 的请求内容不一致。"
+      }
+order: 1000

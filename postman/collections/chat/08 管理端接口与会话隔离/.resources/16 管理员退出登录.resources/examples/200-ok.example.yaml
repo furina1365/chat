@@ -1,0 +1,30 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: POST
+  url: '{{base_url}}/api/admin/logout'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  - key: Cookie
+    value: '{{cookie_admin}}'
+  body:
+    type: json
+    content: '{}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "ok": true
+      }
+order: 1000

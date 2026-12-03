@@ -1,0 +1,1753 @@
+openapi: 3.1.0
+info:
+  title: Chat API
+  version: 1.0.0
+  summary: 账号认证、用户管理、历史会话与流式聊天 HTTP 接口定义
+  description: >-
+    Chat 服务全部 35 个生产 HTTP 接口的机器可读 OpenAPI 3.1 契约。
+    业务接口均使用 JSON，ID 以十进制字符串表示；业务 POST 须携带
+    `Content-Type: application/json` 与 `X-Chat-Request: 1`。
+    领域术语遵循仓库根目录 `GLOSSARY.md`（首段输出、继续生成、重新生成、
+    全站 Token 额度、个人 Token 额度、短期访问凭证）。
+servers:
+  - url: http://localhost:53411
+    description: Local development server
+tags:
+  - name: Auth
+    description: 注册、登录、会话、设备管理、密码、邮箱与短期访问凭证
+  - name: Admin
+    description: 管理员登录、会话与用户管理
+  - name: Chat
+    description: 模型列表、Token 额度、对话历史与流式/非流式聊天
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: example_chat_session
+      description: 普通用户 HttpOnly 会话 Cookie（服务端亦支持 `<cookie_name>_renewal` 续期 Cookie 回退）
+    adminCookie:
+      type: apiKey
+      in: cookie
+      name: example_chat_session_admin
+      description: 管理员 HttpOnly 会话 Cookie（独立于普通用户会话）
+  parameters:
+    CsrfHeader:
+      name: X-Chat-Request
+      in: header
+      required: true
+      description: 业务 POST 请求必需的 CSRF 防护请求头，固定为 `"1"`
+      schema:
+        type: string
+        const: "1"
+    SessionBindingHeader:
+      name: X-Chat-Session
+      in: header
+      required: false
+      description: 可选会话绑定头；若与当前 Cookie 对应会话不一致，返回 409 `session_changed`
+      schema:
+        type: string
+  schemas:
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [code, error]
+      properties:
+        code:
+          type: string
+          description: 稳定错误码
+        error:
+          type: string
+          description: 面向用户或调用方的错误说明
+        recover_at:
+          type: ["integer", "null"]
+          format: int64
+          description: 额度耗尽（429）时可估算的恢复 Unix 毫秒时间戳
+    OkResponse:
+      type: object
+      additionalProperties: false
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+          const: true
+    User:
+      type: object
+      additionalProperties: false
+      required: [id, username, email]
+      properties:
+        id:
+          type: string
+          pattern: "^[1-9][0-9]*$"
+        username:
+          type: string
+        email:
+          type: ["string", "null"]
+    AdminUser:
+      type: object
+      additionalProperties: false
+      required: [id, username, email, disabled, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          pattern: "^[1-9][0-9]*$"
+        username:
+          type: string
+        email:
+          type: ["string", "null"]
+        disabled:
+          type: boolean
+        created_at:
+          type: integer
+          format: int64
+        updated_at:
+          type: integer
+          format: int64
+    AuthConfigResponse:
+      type: object
+      additionalProperties: false
+      required: [registration_enabled, turnstile]
+      properties:
+        registration_enabled:
+          type: boolean
+        turnstile:
+          type: object
+          additionalProperties: false
+          required: [enabled, site_key]
+          properties:
+            enabled:
+              type: boolean
+            site_key:
+              type: string
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 32
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        email:
+          type: ["string", "null"]
+        turnstile_token:
+          type: string
+          description: 启用 Turnstile 时必传的 `register` 动作令牌
+        recover_session:
+          type: boolean
+          description: 允许携带已被替换的旧会话 Cookie 发起恢复注册
+    RegisterResponse:
+      type: object
+      additionalProperties: false
+      required: [user, session_id, email_delivery]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        session_id:
+          type: string
+        email_delivery:
+          type: string
+          enum: [sent, failed, not_requested]
+    RegisterPartialErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [code, error, user, email_delivery]
+      properties:
+        code:
+          type: string
+          enum: [session_changed, registration_session_failed, registration_session_outcome_unknown]
+        error:
+          type: string
+        user:
+          $ref: "#/components/schemas/User"
+        email_delivery:
+          type: string
+          enum: [sent, failed, not_requested]
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [identifier, password]
+      properties:
+        identifier:
+          type: string
+          description: 用户名或已绑定邮箱
+        password:
+          type: string
+        turnstile_token:
+          type: string
+          description: 启用 Turnstile 时必传的 `login` 动作令牌
+        recover_session:
+          type: boolean
+          description: 允许携带已被替换的旧会话 Cookie 发起恢复登录
+    AuthSessionResponse:
+      type: object
+      additionalProperties: false
+      required: [user, session_id]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        session_id:
+          type: string
+    ChatCredentialRequest:
+      type: object
+      additionalProperties: false
+      required: [turnstile_token]
+      properties:
+        turnstile_token:
+          type: string
+          description: 新取得的 `chat_credential` 动作 Turnstile 令牌
+    ChatCredentialResponse:
+      type: object
+      additionalProperties: false
+      required: [expires_in, max_generations]
+      properties:
+        expires_in:
+          type: integer
+          minimum: 1
+          description: 短期访问凭证剩余有效期（秒）
+        max_generations:
+          type: integer
+          minimum: 1
+          description: 短期访问凭证允许的新生成次数上限
+    DeviceSession:
+      type: object
+      additionalProperties: false
+      required: [id, user_agent, created_at, last_active_at, expires_at, current]
+      properties:
+        id:
+          type: string
+        user_agent:
+          type: string
+        created_at:
+          type: integer
+          format: int64
+        last_active_at:
+          type: integer
+          format: int64
+        expires_at:
+          type: integer
+          format: int64
+        current:
+          type: boolean
+    SessionsListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeviceSession"
+        next_cursor:
+          type: string
+    TokenUsageBucket:
+      type: object
+      additionalProperties: false
+      required: [confirmed_tokens, limit, missing_usage, recover_at]
+      properties:
+        confirmed_tokens:
+          type: integer
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 0
+        missing_usage:
+          type: boolean
+        recover_at:
+          type: ["integer", "null"]
+          format: int64
+    TokenUsageResponse:
+      type: object
+      additionalProperties: false
+      required: [personal, site]
+      properties:
+        personal:
+          $ref: "#/components/schemas/TokenUsageBucket"
+          description: 个人 Token 额度最近 24 小时用量
+        site:
+          $ref: "#/components/schemas/TokenUsageBucket"
+          description: 全站 Token 额度最近 24 小时用量
+    ModelItem:
+      type: object
+      additionalProperties: false
+      required: [provider, model]
+      properties:
+        provider:
+          type: string
+        model:
+          type: string
+        reasoning_efforts:
+          type: array
+          items:
+            type: string
+            enum: [high, max]
+    ModelsResponse:
+      type: object
+      additionalProperties: false
+      required: [models]
+      properties:
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelItem"
+    Conversation:
+      type: object
+      additionalProperties: false
+      required: [id, title, current_message_id, active_message_id, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          pattern: "^[1-9][0-9]*$"
+        title:
+          type: string
+        current_message_id:
+          type: ["string", "null"]
+        active_message_id:
+          type: ["string", "null"]
+        created_at:
+          type: integer
+          format: int64
+        updated_at:
+          type: integer
+          format: int64
+    MessageVersions:
+      type: object
+      additionalProperties: false
+      required: [index, total, previous_id, next_id]
+      properties:
+        index:
+          type: integer
+          minimum: 1
+        total:
+          type: integer
+          minimum: 1
+        previous_id:
+          type: ["string", "null"]
+        next_id:
+          type: ["string", "null"]
+    Message:
+      type: object
+      additionalProperties: false
+      required: [id, role, parent_id, state, content, reasoning, finish_reason, error, interrupted, truncated]
+      properties:
+        id:
+          type: string
+          pattern: "^[1-9][0-9]*$"
+        role:
+          type: string
+          enum: [user, assistant]
+        parent_id:
+          type: ["string", "null"]
+        state:
+          type: string
+          enum: [generating, completed, interrupted, failed]
+        content:
+          type: string
+        reasoning:
+          type: string
+        finish_reason:
+          type: string
+        error:
+          type: string
+        interrupted:
+          type: boolean
+        truncated:
+          type: boolean
+        provider:
+          type: string
+        model:
+          type: string
+        reasoning_effort:
+          type: string
+          enum: [high, max]
+        continue_from:
+          type: string
+          description: 当前回复支持继续生成时返回的版本标识
+        versions:
+          $ref: "#/components/schemas/MessageVersions"
+    ConversationViewResponse:
+      type: object
+      additionalProperties: false
+      required: [conversation, messages]
+      properties:
+        conversation:
+          $ref: "#/components/schemas/Conversation"
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
+    ChatRequest:
+      type: object
+      additionalProperties: false
+      required: [conversation_id, request_id]
+      description: >-
+        发起新提问（`content`）、重新生成（`regenerate_message_id`）或继续生成
+        （`continue_message_id` + `continue_from`），三选一。
+      properties:
+        conversation_id:
+          type: string
+          pattern: "^[1-9][0-9]*$"
+        request_id:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,80}$"
+        stream:
+          type: boolean
+          default: true
+        provider:
+          type: string
+        model:
+          type: string
+        reasoning_effort:
+          type: string
+          enum: [high, max]
+        content:
+          type: string
+        regenerate_message_id:
+          type: string
+          pattern: "^[1-9][0-9]*$"
+        continue_message_id:
+          type: string
+          pattern: "^[1-9][0-9]*$"
+        continue_from:
+          type: string
+    ChatJsonResponse:
+      type: object
+      additionalProperties: false
+      required: [conversation_id, user_message_id, assistant_message_id, reply, reasoning, finish_reason, truncated]
+      properties:
+        conversation_id:
+          type: string
+        user_message_id:
+          type: string
+        assistant_message_id:
+          type: string
+        reply:
+          type: string
+        reasoning:
+          type: string
+        finish_reason:
+          type: string
+        truncated:
+          type: boolean
+paths:
+  /api/auth/config:
+    get:
+      tags: [Auth]
+      operationId: getAuthConfig
+      summary: 获取注册开放状态与人机验证公开配置
+      responses:
+        "200":
+          description: 公开认证配置
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthConfigResponse"
+  /api/auth/register:
+    post:
+      tags: [Auth]
+      operationId: registerUser
+      summary: 注册新账号并自动建立普通登录会话
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: 注册并登录成功，下发普通会话 Cookie（开启 Turnstile 时附带初始短期访问凭证）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisterResponse"
+        "400":
+          description: 参数格式无效
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: 关闭注册、CSRF/来源校验失败或人机验证失败
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: 用户名冲突或自动登录与已有会话切换冲突
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/ErrorResponse"
+                  - $ref: "#/components/schemas/RegisterPartialErrorResponse"
+        "503":
+          description: 依赖不可用或账号已创建但自动登录结果未确认
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/ErrorResponse"
+                  - $ref: "#/components/schemas/RegisterPartialErrorResponse"
+  /api/auth/chat-credential:
+    post:
+      tags: [Auth]
+      operationId: issueChatCredential
+      summary: 为当前普通登录会话签发或续签短期访问凭证
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatCredentialRequest"
+      responses:
+        "200":
+          description: 签发或复用当前有效的短期访问凭证
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatCredentialResponse"
+        "401":
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: 未启用聊天人机验证或 Turnstile 校验失败
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: 会话已变化
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Turnstile 或存储依赖暂不可用
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      operationId: loginUser
+      summary: 使用用户名或已绑定邮箱登录
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: 登录成功并设置普通会话 Cookie
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSessionResponse"
+        "401":
+          description: 账号或密码错误
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: 账号已停用、来源/CSRF 校验失败或 Turnstile 失败
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: 携带已被替换的旧会话且未传 `recover_session`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: 登录频率受限
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/password/forgot:
+    post:
+      tags: [Auth]
+      operationId: forgotPassword
+      summary: 发起找回密码验证码邮件（统一受理不暴露账号是否存在）
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  maxLength: 254
+      responses:
+        "202":
+          description: 统一受理成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [message]
+                properties:
+                  message:
+                    type: string
+        "400":
+          description: 参数错误
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/password/reset:
+    post:
+      tags: [Auth]
+      operationId: resetPassword
+      summary: 使用邮箱验证码重置密码并撤销全部设备会话
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, code, new_password]
+              properties:
+                email:
+                  type: string
+                code:
+                  type: string
+                  pattern: "^[0-9]{6}$"
+                new_password:
+                  type: string
+                  minLength: 8
+                  maxLength: 128
+      responses:
+        "200":
+          description: 重置成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: 验证码无效或密码格式错误
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/me:
+    get:
+      tags: [Auth]
+      operationId: getAuthMe
+      summary: 获取当前登录用户与会话标识并续期闲置时间
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      responses:
+        "200":
+          description: 当前用户与会话信息
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSessionResponse"
+        "401":
+          description: 未登录或会话已失效
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`X-Chat-Session` 与当前会话不一致"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logoutCurrentSession
+      summary: 退出当前设备会话
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: 退出成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/logout/all:
+    post:
+      tags: [Auth]
+      operationId: logoutAllSessions
+      summary: 退出当前账号的全部设备会话
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: 全部设备已退出
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/sessions:
+    get:
+      tags: [Auth]
+      operationId: listSessions
+      summary: 分页查询当前账号的有效设备会话列表
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            default: "0"
+      responses:
+        "200":
+          description: 会话分页结果
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionsListResponse"
+        "401":
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/sessions/revoke:
+    post:
+      tags: [Auth]
+      operationId: revokeSession
+      summary: 撤销当前账号的指定设备会话
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [session_id]
+              properties:
+                session_id:
+                  type: string
+      responses:
+        "200":
+          description: 撤销成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: 会话不存在或不属于当前账号
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/username:
+    post:
+      tags: [Auth]
+      operationId: changeUsername
+      summary: 修改当前登录账号的用户名
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username]
+              properties:
+                username:
+                  type: string
+                  minLength: 3
+                  maxLength: 32
+      responses:
+        "200":
+          description: 修改成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [user]
+                properties:
+                  user:
+                    $ref: "#/components/schemas/User"
+        "400":
+          description: 用户名格式无效
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: 用户名已被占用
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/password:
+    post:
+      tags: [Auth]
+      operationId: changePassword
+      summary: 修改当前账号密码并撤销全部设备会话
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [old_password, new_password]
+              properties:
+                old_password:
+                  type: string
+                new_password:
+                  type: string
+                  minLength: 8
+                  maxLength: 128
+      responses:
+        "200":
+          description: 修改成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          description: 旧密码错误或未登录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/password/verify:
+    post:
+      tags: [Auth]
+      operationId: verifyPassword
+      summary: 验证当前密码以授权当前会话执行邮箱管理操作
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password:
+                  type: string
+      responses:
+        "200":
+          description: 验证通过
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok, expires_in]
+                properties:
+                  ok:
+                    type: boolean
+                    const: true
+                  expires_in:
+                    type: integer
+                    minimum: 1
+        "401":
+          description: 密码不正确或未登录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/email/code:
+    post:
+      tags: [Auth]
+      operationId: sendEmailCode
+      summary: 向目标邮箱发送绑定验证码（需先完成密码二次验证）
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email:
+                  type: string
+      responses:
+        "200":
+          description: 验证码已发送
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "403":
+          description: 缺少密码二次验证
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/email/bind:
+    post:
+      tags: [Auth]
+      operationId: bindEmail
+      summary: 校验验证码并绑定或更换邮箱（需先完成密码二次验证）
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, code]
+              properties:
+                email:
+                  type: string
+                code:
+                  type: string
+                  pattern: "^[0-9]{6}$"
+      responses:
+        "200":
+          description: 绑定成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [user]
+                properties:
+                  user:
+                    $ref: "#/components/schemas/User"
+        "400":
+          description: 验证码错误或参数无效
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: 缺少密码二次验证
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/auth/email/unbind:
+    post:
+      tags: [Auth]
+      operationId: unbindEmail
+      summary: 解除当前账号邮箱绑定（需先完成密码二次验证）
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: 解绑成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [user]
+                properties:
+                  user:
+                    $ref: "#/components/schemas/User"
+        "403":
+          description: 缺少密码二次验证
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/admin/login:
+    post:
+      tags: [Admin]
+      operationId: loginAdmin
+      summary: 管理员登录并签发独立管理会话 Cookie
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password:
+                  type: string
+                turnstile_token:
+                  type: string
+                  description: 启用 Turnstile 时必传的 `admin_login` 动作令牌
+      responses:
+        "200":
+          description: 管理登录成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          description: 管理密码不正确
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: 未配置管理密码或 Turnstile 校验失败
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/admin/me:
+    get:
+      tags: [Admin]
+      operationId: getAdminMe
+      summary: 校验当前管理会话是否有效
+      security:
+        - adminCookie: []
+      responses:
+        "200":
+          description: 管理会话有效
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          description: 未登录管理后台或管理会话已失效
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/admin/logout:
+    post:
+      tags: [Admin]
+      operationId: logoutAdmin
+      summary: 退出当前管理会话并清除管理 Cookie
+      security:
+        - adminCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: 退出成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          description: 未登录管理后台
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/admin/users:
+    get:
+      tags: [Admin]
+      operationId: listAdminUsers
+      summary: 按关键字搜索并分页查询用户列表
+      security:
+        - adminCookie: []
+      parameters:
+        - name: search
+          in: query
+          required: false
+          description: 用户名/邮箱包含匹配或用户 ID 精确匹配
+          schema:
+            type: string
+        - name: before_id
+          in: query
+          required: false
+          description: 游标用户 ID（返回小于此 ID 的降序记录）
+          schema:
+            type: string
+            pattern: "^[1-9][0-9]*$"
+      responses:
+        "200":
+          description: 用户分页结果
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, next_before_id]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AdminUser"
+                  next_before_id:
+                    type: ["string", "null"]
+        "401":
+          description: 未登录管理后台
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/admin/users/update:
+    post:
+      tags: [Admin]
+      operationId: updateAdminUser
+      summary: 管理员修改用户名或启停用户账号
+      security:
+        - adminCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id]
+              properties:
+                user_id:
+                  type: string
+                  pattern: "^[1-9][0-9]*$"
+                username:
+                  type: string
+                  minLength: 3
+                  maxLength: 32
+                disabled:
+                  type: boolean
+      responses:
+        "200":
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [user]
+                properties:
+                  user:
+                    $ref: "#/components/schemas/AdminUser"
+        "400":
+          description: 参数无效
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: 用户不存在
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/admin/users/logout:
+    post:
+      tags: [Admin]
+      operationId: forceLogoutUser
+      summary: 管理员强制撤销指定用户的全部设备会话
+      security:
+        - adminCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id]
+              properties:
+                user_id:
+                  type: string
+                  pattern: "^[1-9][0-9]*$"
+      responses:
+        "200":
+          description: 已撤销目标用户全部会话
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: 用户不存在
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/token-usage:
+    get:
+      tags: [Chat]
+      operationId: getTokenUsage
+      summary: 查询当前账号的个人 Token 额度与全站 Token 额度最近 24 小时用量
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      responses:
+        "200":
+          description: 个人与全站 Token 用量
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenUsageResponse"
+        "401":
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: 用量服务暂不可用
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/models:
+    get:
+      tags: [Chat]
+      operationId: listModels
+      summary: 查询当前站点的可用模型列表及支持的思考强度
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      responses:
+        "200":
+          description: 可用模型列表
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelsResponse"
+        "401":
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/conversations:
+    post:
+      tags: [Chat]
+      operationId: createConversation
+      summary: 创建新对话
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title]
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+      responses:
+        "201":
+          description: 对话创建成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [conversation]
+                properties:
+                  conversation:
+                    $ref: "#/components/schemas/Conversation"
+        "400":
+          description: 标题为空或超过长度上限
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    get:
+      tags: [Chat]
+      operationId: listConversations
+      summary: 分页查询当前用户的对话列表
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: before_updated_at
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: before_id
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 对话列表与下一页游标
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, next]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Conversation"
+                  next:
+                    type: ["object", "null"]
+                    additionalProperties: false
+                    required: [before_updated_at, before_id]
+                    properties:
+                      before_updated_at:
+                        type: string
+                      before_id:
+                        type: string
+  /api/conversation:
+    get:
+      tags: [Chat]
+      operationId: getConversation
+      summary: 查询指定对话详情与当前分支消息（可续写回复附带 `continue_from`）
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[1-9][0-9]*$"
+      responses:
+        "200":
+          description: 对话详情与当前分支消息列表
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConversationViewResponse"
+        "404":
+          description: 对话不存在或不属于当前账号
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/conversation/select:
+    post:
+      tags: [Chat]
+      operationId: selectConversationBranch
+      summary: 切换助手回复版本并恢复该分支已有续聊
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [conversation_id, message_id]
+              properties:
+                conversation_id:
+                  type: string
+                  pattern: "^[1-9][0-9]*$"
+                message_id:
+                  type: string
+                  pattern: "^[1-9][0-9]*$"
+      responses:
+        "200":
+          description: 切换后的对话视图
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConversationViewResponse"
+        "404":
+          description: 对话或消息不存在
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: 对话正在生成中
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/conversation/rename:
+    post:
+      tags: [Chat]
+      operationId: renameConversation
+      summary: 重命名对话标题
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [conversation_id, title]
+              properties:
+                conversation_id:
+                  type: string
+                  pattern: "^[1-9][0-9]*$"
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+      responses:
+        "200":
+          description: 重命名成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: 对话不存在或不属于当前账号
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/conversation/delete:
+    post:
+      tags: [Chat]
+      operationId: deleteConversation
+      summary: 删除对话及其所有消息和幂等记录
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [conversation_id]
+              properties:
+                conversation_id:
+                  type: string
+                  pattern: "^[1-9][0-9]*$"
+      responses:
+        "200":
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: 对话不存在或不属于当前账号
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/conversation/messages:
+    get:
+      tags: [Chat]
+      operationId: listConversationMessages
+      summary: 分页查询对话的全部历史消息（包含保留的旧分支）
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: conversation_id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[1-9][0-9]*$"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 200
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: "^[1-9][0-9]*$"
+      responses:
+        "200":
+          description: 消息分页列表
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, next_before]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Message"
+                  next_before:
+                    type: ["string", "null"]
+        "404":
+          description: 对话不存在或不属于当前账号
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/conversation/context:
+    get:
+      tags: [Chat]
+      operationId: getConversationContext
+      summary: 沿 `parent_id` 链获取指定消息对应的对话上下文
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: conversation_id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[1-9][0-9]*$"
+        - name: last_message_id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[1-9][0-9]*$"
+      responses:
+        "200":
+          description: 上下文消息序列
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Message"
+        "404":
+          description: 对话或消息不存在
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/chat/stop:
+    post:
+      tags: [Chat]
+      operationId: stopChatGeneration
+      summary: 主动停止当前实例上正在进行的生成任务
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [conversation_id, request_id]
+              properties:
+                conversation_id:
+                  type: string
+                  pattern: "^[1-9][0-9]*$"
+                request_id:
+                  type: string
+                  pattern: "^[A-Za-z0-9_-]{1,80}$"
+      responses:
+        "200":
+          description: 已标记主动停止并取消在途任务
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: 未找到匹配的活动生成任务或任务已结束
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/chat:
+    post:
+      tags: [Chat]
+      operationId: createChatTurn
+      summary: 发起对话生成、重新生成或继续生成（支持 SSE 流式与普通 JSON）
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+      responses:
+        "200":
+          description: "默认返回 SSE 事件流（`meta` → `reasoning_delta`/`delta` → `done`/`error`）；`stream: false` 返回完整 JSON"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: Server-Sent Events 文本流
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatJsonResponse"
+        "400":
+          description: 请求参数错误、未知模型或不支持的思考强度
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: 缺少或耗尽短期访问凭证（`chat_credential_required`）或 CSRF 失败
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: 对话或目标消息不存在
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: 同 `request_id` 内容冲突、生成进行中或续写版本已变化
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: 达到个人 Token 额度或全站 Token 额度上限
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: 模型队列满或依赖服务暂不可用
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"

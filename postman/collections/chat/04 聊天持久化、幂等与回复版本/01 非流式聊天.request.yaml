@@ -1,0 +1,29 @@
+$kind: http-request
+id: 115b5941-656a-429f-8d37-12e3ffe24ba1
+url: "{{base_url}}/api/chat"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{conversation_id}}",
+      "request_id": "json_{{run_id}}",
+      "provider": "{{test_provider}}",
+      "model": "{{test_model}}",
+      "stream": false,
+      "content": "请简短回复：你好"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("完整 JSON 回复契约", () => { const b=pm.response.json(); pm.expect(b.conversation_id).to.eql(pm.variables.get("conversation_id")); [b.user_message_id,b.assistant_message_id].forEach(id=>pm.expect(id).to.match(/^[1-9][0-9]*$/)); pm.expect(b.reply).to.be.a("string").and.not.empty; pm.expect(b.reasoning).to.be.a("string"); pm.expect(b.finish_reason).to.be.oneOf(["stop","length","refusal","other"]); pm.expect(b.truncated).to.eql(b.finish_reason==="length"); });
+      pm.variables.set('first_reply',JSON.stringify(pm.response.json())); pm.variables.set('first_assistant',pm.response.json().assistant_message_id); pm.variables.set('first_user',pm.response.json().user_message_id);
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 1000

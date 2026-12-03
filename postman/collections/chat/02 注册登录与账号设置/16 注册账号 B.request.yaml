@@ -1,0 +1,25 @@
+$kind: http-request
+id: 80de5847-a329-494e-84ce-25533644cfdb
+url: "{{base_url}}/api/auth/register"
+method: POST
+headers:
+  Cookie: ""
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "username": "{{username_b}}",
+      "password": "{{password}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 201", () => pm.response.to.have.status(201));
+      pm.test("用户字段与 ID 类型", () => { const u = pm.response.json().user; pm.expect(u).to.have.all.keys("id","username","email"); pm.expect(u.id).to.match(/^[1-9][0-9]*$/); });
+      pm.variables.set('user_b',pm.response.json().user.id);
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 16000

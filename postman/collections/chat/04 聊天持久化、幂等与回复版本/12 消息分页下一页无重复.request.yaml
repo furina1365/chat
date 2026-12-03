@@ -1,0 +1,15 @@
+$kind: http-request
+id: f9a92d1a-d971-4c01-ad44-9edb43b53e4f
+url: "{{base_url}}/api/conversation/messages?conversation_id={{conversation_id}}&limit=2&before={{message_before}}"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("消息页无重复", () => { const b=pm.response.json(),ids=JSON.parse(pm.variables.get("message_page_ids")); pm.expect(b.items).to.have.lengthOf(2); b.items.forEach(m=>pm.expect(ids).not.to.include(m.id)); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 12000

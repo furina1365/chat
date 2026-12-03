@@ -1,0 +1,45 @@
+$kind: http-request
+url: '{{base_url}}/api/chat'
+method: POST
+headers:
+  Cookie: '{{cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{conversation_id}}",
+      "request_id": "cutoff_{{run_id}}",
+      "provider": "{{test_provider}}",
+      "model": "{{test_model}}",
+      "reasoning_effort": "max",
+      "stream": true,
+      "content": "__pm_cutoff__"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("长度截断 SSE 事件契约", () => {
+      pm.expect(pm.response.headers.get("Content-Type")).to.include("text/event-stream");
+      const events = pm.response.text().replace(/\r\n/g, "\n").split("\n\n").map(frame => {
+        const lines = frame.split("\n");
+        const type = lines.find(l => l.startsWith("event:"));
+        const data = lines.filter(l => l.startsWith("data:")).map(l => l.slice(5).trimStart()).join("\n");
+        return data ? { type: type ? type.slice(6).trim() : "message", data: JSON.parse(data) } : null;
+      }).filter(Boolean);
+      const meta = events.find(e => e.type === "meta");
+      const done = events.find(e => e.type === "done");
+      const text = events.filter(e => e.type === "delta").map(e => e.data.text).join("");
+      pm.expect(meta).to.be.an("object");
+      pm.expect(done).to.be.an("object");
+      pm.expect(done.data.finish_reason).to.eql("length");
+      pm.expect(done.data.truncated).to.eql(true);
+      pm.expect(text).to.eql("截断前半段");
+      pm.variables.set("cutoff_assistant_id", meta.data.assistant_message_id);
+    });
+settings:
+  disableCookies: true
+order: 15000

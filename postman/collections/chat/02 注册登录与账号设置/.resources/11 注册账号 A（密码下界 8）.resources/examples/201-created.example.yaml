@@ -1,0 +1,38 @@
+$kind: http-example
+name: 201 Created
+request:
+  method: POST
+  url: '{{base_url}}/api/auth/register'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  body:
+    type: json
+    content: |-
+      {
+        "username": "alice_demo",
+        "password": "ExamplePassword123!"
+      }
+response:
+  statusCode: 201
+  statusText: Created
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "user": {
+          "id": "1",
+          "username": "alice_demo",
+          "email": null
+        },
+        "session_id": "sess_demo_1",
+        "email_delivery": "not_requested"
+      }
+order: 1000

@@ -1,0 +1,23 @@
+$kind: http-request
+id: 810a82ca-d22d-4980-b154-695dcdb5ce87
+url: "{{base_url}}/api/auth/password/forgot"
+method: POST
+headers:
+  Cookie: ""
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "email": "{{email}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 202", () => pm.response.to.have.status(202));
+      pm.test("避免暴露邮箱是否存在", () => { pm.expect(pm.response.text()).to.eql(pm.variables.get("forgot_response")); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 5000

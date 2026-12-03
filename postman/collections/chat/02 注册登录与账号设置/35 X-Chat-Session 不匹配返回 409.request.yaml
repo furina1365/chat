@@ -1,0 +1,19 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/me'
+method: GET
+headers:
+  Cookie: '{{cookie_a}}'
+  X-Chat-Session: mismatched_session_id
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 409", () => pm.response.to.have.status(409));
+    pm.test("会话变更错误码", () => {
+      const body = pm.response.json();
+      pm.expect(body.code).to.eql("session_changed");
+      pm.expect(body.error).to.be.a("string").and.not.empty;
+    });
+settings:
+  disableCookies: true
+order: 35000

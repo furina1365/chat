@@ -1,0 +1,15 @@
+$kind: http-request
+id: 2f622a28-90d6-4cc8-a68f-4a085686e98c
+url: "{{base_url}}/api/conversation?id={{conversation_id}}"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("空消息列表", () => { pm.expect(pm.response.json().messages).to.eql([]); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 9000

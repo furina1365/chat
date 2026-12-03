@@ -1,0 +1,12 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/me'
+method: GET
+headers:
+  Cookie: '{{cookie_b_admin_test}}'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: pm.test("HTTP 401", () => pm.response.to.have.status(401));
+settings:
+  disableCookies: true
+order: 10000

@@ -1,0 +1,34 @@
+$kind: http-example
+name: 403 Turnstile Failed
+request:
+  method: POST
+  url: '{{base_url}}/api/auth/chat-credential'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  - key: Cookie
+    value: '{{cookie_ts}}'
+  body:
+    type: json
+    content: |-
+      {
+        "turnstile_token": "invalid_token"
+      }
+response:
+  statusCode: 403
+  statusText: Forbidden
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "code": "turnstile_failed",
+        "error": "人机验证无效或已过期，请重新验证。"
+      }
+order: 1000

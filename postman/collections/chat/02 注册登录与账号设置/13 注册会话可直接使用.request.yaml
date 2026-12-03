@@ -1,0 +1,15 @@
+$kind: http-request
+id: 70fbff40-5b50-487e-b473-287d45f498d7
+url: "{{base_url}}/api/auth/me"
+method: GET
+headers:
+  Cookie: "{{registration_cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("注册返回的账号和会话", () => { const b = pm.response.json(); pm.expect(b.user.id).to.eql(pm.variables.get("user_a")); pm.expect(b.session_id).to.eql(pm.variables.get("registration_session_a")); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 13000

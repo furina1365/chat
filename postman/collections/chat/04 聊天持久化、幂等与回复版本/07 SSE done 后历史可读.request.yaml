@@ -1,0 +1,15 @@
+$kind: http-request
+id: 45d204b9-0d20-4486-b2d8-d64a602816a5
+url: "{{base_url}}/api/conversation?id={{conversation_id}}"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("流式内容持久化", () => { const b=pm.response.json(),last=b.messages[b.messages.length-1]; pm.expect(b.messages).to.have.lengthOf(6); pm.expect(last.id).to.eql(pm.variables.get("last_stream_id")); pm.expect(last.content).to.eql(pm.variables.get("last_stream_text")); pm.expect(last.state).to.eql("completed"); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 7000

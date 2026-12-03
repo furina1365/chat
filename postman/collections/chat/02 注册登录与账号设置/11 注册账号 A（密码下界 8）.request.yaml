@@ -1,0 +1,25 @@
+$kind: http-request
+id: 72e98424-ec25-4cd0-86f3-85ea4a6fd144
+url: "{{base_url}}/api/auth/register"
+method: POST
+headers:
+  Cookie: ""
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "username": "{{username_a}}",
+      "password": "{{password}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 201", () => pm.response.to.have.status(201));
+      pm.test("用户字段与 ID 类型", () => { const u = pm.response.json().user; pm.expect(u).to.have.all.keys("id","username","email"); pm.expect(u.id).to.match(/^[1-9][0-9]*$/); });
+      pm.test("未绑定邮箱且注册直接登录", () => { const b=pm.response.json(); const c=pm.response.headers.get("Set-Cookie"); pm.expect(b.user.email).to.eql(null); pm.expect(b.email_delivery).to.eql("not_requested"); pm.expect(c).to.include("HttpOnly").and.include("SameSite=Lax").and.include("Path=/"); pm.expect(b.session_id).to.be.a("string").and.not.empty; pm.variables.set("registration_cookie_a",c.split(";")[0]); pm.variables.set("registration_session_a",b.session_id); pm.variables.set("user_a",b.user.id); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 11000

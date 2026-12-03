@@ -1,0 +1,33 @@
+$kind: http-request
+id: e6b5dcb2-f6d0-48f1-bd02-fbf49dbf5ad1
+url: "{{base_url}}/api/auth/password/reset"
+method: POST
+headers:
+  Cookie: ""
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "email": "{{email}}",
+      "code": "{{email_code}}",
+      "new_password": "{{new_password}}"
+    }
+scripts:
+  - type: beforeRequest
+    code: |-
+      pm.sendRequest(pm.variables.get('test_mail_url')+'/code?email='+encodeURIComponent(pm.variables.get('email')), (err,res)=>{
+       if (err || res.code!==200) throw new Error('测试收件桥未返回验证码');
+       const code=res.json().code; if (!/^[0-9]{6}$/.test(code)) throw new Error('测试验证码格式无效');
+       pm.variables.set('email_code',code);
+      });
+    language: text/javascript
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("操作成功", () => { pm.expect(pm.response.json().ok).to.eql(true); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 6000

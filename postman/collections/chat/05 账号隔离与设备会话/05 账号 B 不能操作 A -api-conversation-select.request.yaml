@@ -1,0 +1,25 @@
+$kind: http-request
+id: 4d0427e3-4c7f-41c7-a5ae-b35909a2eaf4
+name: 05 账号 B 不能操作 A /api/conversation/select
+url: "{{base_url}}/api/conversation/select"
+method: POST
+headers:
+  Cookie: "{{cookie_b}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{conversation_id}}",
+      "message_id": "{{first_assistant}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 404", () => pm.response.to.have.status(404));
+      pm.test("错误代码与 JSON 类型", () => { pm.expect(pm.response.headers.get("Content-Type")).to.include("application/json"); pm.expect(pm.response.json().code).to.eql("not_found"); pm.expect(pm.response.json().error).to.be.a("string").and.not.empty; });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 5000

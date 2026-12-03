@@ -1,0 +1,15 @@
+$kind: http-request
+id: 78a3c388-4e06-46da-b58e-9519d5f68193
+url: "{{base_url}}/api/auth/me"
+method: GET
+headers:
+  Cookie: "{{cookie_b}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("仍为 B", () => { pm.expect(pm.response.json().user.id).to.eql(pm.variables.get("user_b")); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 17000

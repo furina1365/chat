@@ -1,0 +1,27 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/login'
+method: POST
+headers:
+  Cookie: ''
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "identifier": "{{username_b}}",
+      "password": "{{password_b}}"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("记录重新登录会话", () => {
+      const c = pm.response.headers.get("Set-Cookie");
+      pm.expect(c).to.be.a("string");
+      pm.variables.set("cookie_b_admin_test2", c.split(";")[0]);
+    });
+settings:
+  disableCookies: true
+order: 13000

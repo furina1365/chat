@@ -1,0 +1,23 @@
+$kind: http-request
+url: '{{base_url}}/api/admin/users/update'
+method: POST
+headers:
+  Cookie: '{{cookie_admin}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "user_id": "{{user_b}}",
+      "disabled": false
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("用户已恢复启用", () => pm.expect(pm.response.json().user.disabled).to.eql(false));
+settings:
+  disableCookies: true
+order: 12000

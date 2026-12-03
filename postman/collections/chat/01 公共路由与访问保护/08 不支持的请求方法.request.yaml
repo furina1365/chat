@@ -1,0 +1,15 @@
+$kind: http-request
+id: 2aa9f58e-e22d-4bd1-8df7-f71a4182c920
+url: "{{base_url}}/api/chat"
+method: PUT
+headers:
+  Cookie: ""
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 405", () => pm.response.to.have.status(405));
+      pm.test("错误信息", () => { pm.expect(pm.response.json().error).to.be.a("string").and.not.empty; });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 8000

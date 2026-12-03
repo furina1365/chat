@@ -1,0 +1,15 @@
+$kind: http-request
+id: d90a45d2-a47a-4a4a-abda-922890a5427b
+url: "{{base_url}}/api/auth/me"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("新用户名", () => { pm.expect(pm.response.json().user.username).to.eql(pm.variables.get("username_a")); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 25000

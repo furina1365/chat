@@ -1,0 +1,11 @@
+$kind: collection
+name: chat-turnstile
+description: 本地 Git 原生（v3）人机验证与短期访问凭证专项集合。运行在开启 auth.turnstile.enabled=true、credential_max_generations=1
+  与本地模拟 Siteverify 的隔离服务上，验证注册/普通登录/管理登录的人机验证校验及短期访问凭证的签发、耗尽拦截与续签。
+variables:
+  base_url: http://localhost:53411
+  turnstile_site_key: test-site-key
+auth:
+- id: ''
+  type: noauth
+  name: No Auth

@@ -1,0 +1,24 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: GET
+  url: '{{base_url}}/api/conversations?limit=1'
+  headers:
+  - key: Cookie
+    value: '{{cookie_a}}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "items": [{"id": "101", "title": "新对话", "current_message_id": null, "active_message_id": null, "created_at": 1733200000000, "updated_at": 1733200000000}],
+        "next": {"before_updated_at": 1733200000000, "before_id": "101"}
+      }
+order: 1000

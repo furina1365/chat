@@ -1,0 +1,21 @@
+$kind: http-request
+id: d0f2c70b-e319-4e91-9788-6999e8c0cffe
+url: "{{base_url}}/api/echo"
+method: POST
+headers:
+  Cookie: ""
+  Content-Type: text/plain; charset=utf-8
+body:
+  type: text
+  content: |-
+    你好，Postman！
+    第二行：测试 UTF-8。
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("逐字回显", () => { pm.expect(pm.response.text()).to.eql(pm.request.body.raw); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 2000

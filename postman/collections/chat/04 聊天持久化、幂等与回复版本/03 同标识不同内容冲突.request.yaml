@@ -1,0 +1,28 @@
+$kind: http-request
+id: b9aaafc0-fa20-48b8-a803-975fbe0ddbb8
+url: "{{base_url}}/api/chat"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{conversation_id}}",
+      "request_id": "json_{{run_id}}",
+      "provider": "{{test_provider}}",
+      "model": "{{test_model}}",
+      "stream": false,
+      "content": "不同的问题"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 409", () => pm.response.to.have.status(409));
+      pm.test("错误代码与 JSON 类型", () => { pm.expect(pm.response.headers.get("Content-Type")).to.include("application/json"); pm.expect(pm.response.json().code).to.eql("conflict"); pm.expect(pm.response.json().error).to.be.a("string").and.not.empty; });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 3000

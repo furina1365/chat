@@ -1,0 +1,16 @@
+$kind: http-request
+id: 10da869c-3e17-4f3c-bf42-ec76c9e10ce6
+name: 06 禁止访问 /model.json
+url: "{{base_url}}/model.json"
+method: GET
+headers:
+  Cookie: ""
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 404", () => pm.response.to.have.status(404));
+      pm.test("JSON 错误", () => { pm.expect(pm.response.json().error).to.be.a("string").and.not.empty; });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 6000

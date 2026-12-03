@@ -1,0 +1,34 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: POST
+  url: '{{base_url}}/api/auth/chat-credential'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  - key: Cookie
+    value: '{{cookie_ts}}'
+  body:
+    type: json
+    content: |-
+      {
+        "turnstile_token": "0.example_turnstile_token"
+      }
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "expires_in": 1800,
+        "max_generations": 10
+      }
+order: 1000

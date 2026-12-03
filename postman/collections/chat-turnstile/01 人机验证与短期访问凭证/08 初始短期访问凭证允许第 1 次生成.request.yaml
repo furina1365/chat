@@ -1,0 +1,27 @@
+$kind: http-request
+url: '{{base_url}}/api/chat'
+method: POST
+headers:
+  Cookie: '{{cookie_ts}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{ts_conv_id}}",
+      "request_id": "ts_gen1_{{run_id}}",
+      "provider": "{{ts_provider}}",
+      "model": "{{ts_model}}",
+      "stream": false,
+      "content": "第 1 次受保护生成"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("返回完整回复", () => pm.expect(pm.response.json().reply).to.eql("你好世界"));
+settings:
+  disableCookies: true
+order: 8000

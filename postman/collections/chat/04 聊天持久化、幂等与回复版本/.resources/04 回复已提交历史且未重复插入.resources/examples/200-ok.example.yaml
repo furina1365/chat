@@ -1,0 +1,27 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: GET
+  url: '{{base_url}}/api/conversation?id=101'
+  headers:
+  - key: Cookie
+    value: '{{cookie_a}}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "conversation": {"id": "101", "title": "新对话", "current_message_id": "202", "active_message_id": null},
+        "messages": [
+          {"id": "201", "role": "user", "content": "你好", "state": "completed"},
+          {"id": "202", "role": "assistant", "content": "你好世界", "reasoning": "先整理思路。", "state": "completed", "finish_reason": "stop", "provider": "deepseek", "model": "deepseek-v4-flash"}
+        ]
+      }
+order: 1000

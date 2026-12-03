@@ -1,0 +1,24 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: GET
+  url: '{{base_url}}/api/token-usage'
+  headers:
+  - key: Cookie
+    value: '{{cookie_a}}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "personal": {"confirmed_tokens": 0, "limit": 1000000, "missing_usage": false, "recover_at": null},
+        "site": {"confirmed_tokens": 0, "limit": 2000000, "missing_usage": false, "recover_at": null}
+      }
+order: 1000

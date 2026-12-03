@@ -1,0 +1,19 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/me'
+method: GET
+headers:
+  Cookie: '{{renewal_cookie_a}}'
+  X-Chat-Session: '{{session_a}}'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("续期 Cookie 鉴权通过且匹配原会话", () => {
+      const body = pm.response.json();
+      pm.expect(body.user.id).to.eql(pm.variables.get("user_a"));
+      pm.expect(body.session_id).to.eql(pm.variables.get("session_a"));
+    });
+settings:
+  disableCookies: true
+order: 37000

@@ -1,0 +1,31 @@
+$kind: http-example
+name: 202 Accepted
+request:
+  method: POST
+  url: '{{base_url}}/api/auth/password/forgot'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  body:
+    type: json
+    content: |-
+      {
+        "email": "alice@example.test"
+      }
+response:
+  statusCode: 202
+  statusText: Accepted
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "message": "如果该邮箱已绑定账号，将会收到找回验证码。"
+      }
+order: 1000
