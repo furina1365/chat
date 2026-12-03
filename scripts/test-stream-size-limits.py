@@ -186,13 +186,13 @@ CASES = {
 }
 
 
-def run_backend(name, binary, model, ports, cases, chromium):
+def run_backend(name, binary, model, databases, cases, chromium):
     failures = 0
     for case in cases:
         options, check = CASES[case]
         browser_case = chromium and case == "refusal-at-text-limit"
         try:
-            with SUITE["chat_server"](binary, model, *ports, model_options=options,
+            with SUITE["chat_server"](binary, model, databases, model_options=options,
                                       serve_frontend=bool(browser_case)) as chat:
                 check(chat)
                 if browser_case:
@@ -227,8 +227,8 @@ def main():
     if args.chromium and "refusal-at-text-limit" not in cases:
         cases += ("refusal-at-text-limit",)
     with ExitStack() as stack, model_server() as model, ThreadPoolExecutor(max_workers=2) as pool:
-        ports = SUITE["start_databases"](stack)
-        futures = [pool.submit(run_backend, name, binary, model, ports, cases, args.chromium)
+        databases = SUITE["start_databases"](stack)
+        futures = [pool.submit(run_backend, name, binary, model, databases, cases, args.chromium)
                    for name, binary in backends.items()]
         failures = sum(future.result() for future in futures)
     print(f"{2 * len(cases) - failures} passed, {failures} failed")

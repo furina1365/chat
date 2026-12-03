@@ -187,9 +187,9 @@ class ChatClient:
                 yield peer, wire, started
 
 
-def build_config(database_ports, model_port, notifications, *, model_names=("m01",), enable_test_routes=True,
+def build_config(databases, model_port, notifications, *, model_names=("m01",), enable_test_routes=True,
                  worker_threads=2, business_threads=4):
-    cfg = SUITE["server_config"](*database_ports, pool_size=4)
+    cfg = SUITE["server_config"](databases, pool_size=4)
     cfg["server"]["io_threads"] = 1
     cfg["server"]["worker_threads"] = worker_threads
     cfg["server"]["business_threads"] = business_threads
@@ -267,12 +267,12 @@ def assert_privacy(requests, extra_secrets=()):
                 require(token not in raw, f"sensitive value {token!r} leaked into notification:\n{raw}")
 
 
-def check_summary_only_top10_and_overflow(binary, database_ports, model_port, feishu, version_text):
+def check_summary_only_top10_and_overflow(binary, databases, model_port, feishu, version_text):
     feishu.clear()
     secret = "summary-only-signing-secret"
     model_names = [f"m{i:02d}" for i in range(1, 13)]  # 12 distinct models -> +1 critical = 13 fingerprints
     cfg = build_config(
-        database_ports,
+        databases,
         model_port,
         {
             "instance": "summary-only-instance",
@@ -386,12 +386,12 @@ def check_summary_only_top10_and_overflow(binary, database_ports, model_port, fe
         assert_privacy(all_reqs, extra_secrets=(secret,))
 
 
-def check_empty_window_and_header_colors(binary, database_ports, model_port, feishu, version_text):
+def check_empty_window_and_header_colors(binary, databases, model_port, feishu, version_text):
     # 1. summary_send_when_empty = False: silent across >1.5x interval, then orange on warning-only, then silent again.
     feishu.clear()
     secret_off = "summary-empty-off-secret"
     cfg_off = build_config(
-        database_ports,
+        databases,
         model_port,
         {
             "instance": "summary-empty-off",
@@ -449,7 +449,7 @@ def check_empty_window_and_header_colors(binary, database_ports, model_port, fei
     feishu.clear()
     secret_on = "summary-empty-on-secret"
     cfg_on = build_config(
-        database_ports,
+        databases,
         model_port,
         {
             "instance": "summary-empty-on",
@@ -484,7 +484,7 @@ def check_empty_window_and_header_colors(binary, database_ports, model_port, fei
         assert_privacy(feishu.requests(), extra_secrets=(secret_on,))
 
 
-def check_summary_self_metrics_and_queue_drops(binary, database_ports, model_port, feishu):
+def check_summary_self_metrics_and_queue_drops(binary, databases, model_port, feishu):
     # Part A: sent, suppressed, delivery_failed (HTTP 500 + Feishu code 19021).
     feishu.clear()
     secret_sum = "self-metrics-summary-secret"
@@ -493,7 +493,7 @@ def check_summary_self_metrics_and_queue_drops(binary, database_ports, model_por
     feishu.set_behavior("/hook/m-sum", status=200, body={"code": 0, "msg": "ok"})
 
     cfg_metrics = build_config(
-        database_ports,
+        databases,
         model_port,
         {
             "instance": "summary-metrics-instance",
@@ -569,7 +569,7 @@ def check_summary_self_metrics_and_queue_drops(binary, database_ports, model_por
     feishu.set_behavior("/hook/drop-sum", status=200, body={"code": 0, "msg": "ok"})
 
     cfg_drop = build_config(
-        database_ports,
+        databases,
         model_port,
         {
             "instance": "summary-drop-instance",
@@ -620,12 +620,12 @@ def check_summary_self_metrics_and_queue_drops(binary, database_ports, model_por
         assert_privacy(feishu.requests(), extra_secrets=(secret_drop,))
 
 
-def check_hung_webhook_non_blocking_and_fast_sigterm(binary, database_ports, model_port, feishu):
+def check_hung_webhook_non_blocking_and_fast_sigterm(binary, databases, model_port, feishu):
     feishu.clear()
     feishu.set_behavior("/hook/hang", status=200, body={"code": 0, "msg": "ok"}, delay=10.0)
 
     cfg = build_config(
-        database_ports,
+        databases,
         model_port,
         {
             "instance": "hung-webhook-instance",
@@ -746,18 +746,18 @@ def main():
         require(actual == backend, f"expected a {backend} server, got {actual}")
 
     with ExitStack() as stack:
-        database_ports = SUITE["start_databases"](stack)
+        databases = SUITE["start_databases"](stack)
         model_port = stack.enter_context(mock_model_server())
         feishu = stack.enter_context(mock_feishu())
         for backend, binary in servers.items():
             version_text = check_version_flag(binary)
-            check_summary_only_top10_and_overflow(binary, database_ports, model_port, feishu, version_text)
+            check_summary_only_top10_and_overflow(binary, databases, model_port, feishu, version_text)
             print(f"PASS {backend}/summary-only mode + Top-10 ordering + overflow", flush=True)
-            check_empty_window_and_header_colors(binary, database_ports, model_port, feishu, version_text)
+            check_empty_window_and_header_colors(binary, databases, model_port, feishu, version_text)
             print(f"PASS {backend}/summary_send_when_empty toggle + orange/green headers", flush=True)
-            check_summary_self_metrics_and_queue_drops(binary, database_ports, model_port, feishu)
+            check_summary_self_metrics_and_queue_drops(binary, databases, model_port, feishu)
             print(f"PASS {backend}/summary self-metrics (sent/suppressed/delivery_failed/dropped)", flush=True)
-            check_hung_webhook_non_blocking_and_fast_sigterm(binary, database_ports, model_port, feishu)
+            check_hung_webhook_non_blocking_and_fast_sigterm(binary, databases, model_port, feishu)
             print(f"PASS {backend}/hung webhook non-blocking + fast SIGTERM", flush=True)
 
 

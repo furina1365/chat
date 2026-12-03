@@ -517,6 +517,7 @@ def reasoning_model_unsupported(chat, model, _start_peer):
 
 
 def stale(chat, model, start_peer):
+    chat = SUITE["Chat"](chat.port, chat.process)
     question = "stale:" + uuid.uuid4().hex
     username = "continue_" + uuid.uuid4().hex[:12]
     password = "isolated previous writer fixture"
@@ -568,14 +569,14 @@ CASES = {"same-reply": same_reply, "large-history": large_history, "mounted-pref
          "reasoning-model-unsupported": reasoning_model_unsupported}
 
 
-def run_backend(name, binary, ports, cases):
+def run_backend(name, binary, databases, cases):
     failures = 0
     with model_server() as model:
         def start_peer(base_path="/v1"):
             models = [{"provider": provider, "model": name, "api": "openai-completions",
                        "base_url": f"http://{HOST}:{model.server_port}{base_path}", "api_key": "local-test"}
                       for provider, name in (("deepseek", "deepseek-flash"), ("ordinary", "ordinary-model"))]
-            return SUITE["chat_server"](binary, model, *ports, models=models,
+            return SUITE["chat_server"](binary, model, databases, models=models,
                                        server_options={"generation_lease_ms": 1200})
 
         with start_peer() as chat:
@@ -602,8 +603,8 @@ def main():
         require(actual == name, f"--{name} received a {actual} binary")
     cases = args.case or CASES
     with ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
-        ports = SUITE["start_databases"](stack)
-        futures = [pool.submit(run_backend, name, binary, ports, cases) for name, binary in backends.items()]
+        databases = SUITE["start_databases"](stack)
+        futures = [pool.submit(run_backend, name, binary, databases, cases) for name, binary in backends.items()]
         failures = sum(future.result() for future in futures)
     print(f"{2 * len(cases) - failures} passed, {failures} failed")
     return int(failures > 0)

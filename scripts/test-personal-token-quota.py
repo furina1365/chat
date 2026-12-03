@@ -260,7 +260,7 @@ CASES = {'nonstream': nonstream, 'personal-limit': personal_limit, 'stream-usage
          'error-usage': error_usage, 'detail-usage': detail_usage, 'queued-limit': queued_limit}
 
 
-def run_backend(name, binary, ports, cases, model_factory, api, options_by_case):
+def run_backend(name, binary, databases, cases, model_factory, api, options_by_case):
     failures = 0
     for case, test in cases.items():
         with model_factory() as model:
@@ -268,7 +268,7 @@ def run_backend(name, binary, ports, cases, model_factory, api, options_by_case)
                        'base_url': f'http://{HOST}:{model.server_port}/v1', 'api_key': 'local-test'}]
             try:
                 options = options_by_case.get(case)
-                with SUITE['chat_server'](binary, model, *ports, models=models, server_options=options) as chat:
+                with SUITE['chat_server'](binary, model, databases, models=models, server_options=options) as chat:
                     test(chat, model)
             except Exception as error:
                 print(f'FAIL {name}/{case}: {error}', flush=True)
@@ -290,8 +290,8 @@ def run_suite(description, cases, model_factory, api, options_by_case):
         require(actual == name, f'--{name} received a {actual} binary')
     selected = {case: cases[case] for case in args.case or cases}
     with ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
-        ports = SUITE['start_databases'](stack)
-        futures = [pool.submit(run_backend, name, binary, ports, selected, model_factory, api, options_by_case)
+        databases = SUITE['start_databases'](stack)
+        futures = [pool.submit(run_backend, name, binary, databases, selected, model_factory, api, options_by_case)
                    for name, binary in backends.items()]
         failures = sum(future.result() for future in futures)
     print(f'{2 * len(selected) - failures} passed, {failures} failed')

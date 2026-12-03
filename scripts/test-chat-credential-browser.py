@@ -37,8 +37,8 @@ class BrowserModel(CREDENTIAL["QUOTA"]["Model"]):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
-def scenarios(binary, name, ports, model, env, chrome, *, protected):
-    config = CREDENTIAL["configuration"](ports, model, enabled=protected, ttl=TTL, uses=2)
+def scenarios(binary, name, databases, model, env, chrome, *, protected):
+    config = CREDENTIAL["configuration"](databases, model, enabled=protected, ttl=TTL, uses=2)
     config["auth"]["secure_cookie"] = False
     config["models"][0]["timeout_ms"] = (TTL + 8) * 1000
     config["models"][0]["stream_idle_timeout_ms"] = (TTL + 6) * 1000
@@ -49,7 +49,7 @@ def scenarios(binary, name, ports, model, env, chrome, *, protected):
         if protected:
             # Seed pre-upgrade sessions for scenarios that start without a grant.
             legacy = deepcopy(config)
-            legacy["server"]["port"] = REGISTRATION["server_config"](ports)["server"]["port"]
+            legacy["server"]["port"] = REGISTRATION["server_config"](databases)["server"]["port"]
             legacy["auth"]["turnstile"]["enabled"] = False
             session_port, session_process, _ = servers.enter_context(SSE.server_process(binary, legacy, env=env))
         client = REGISTRATION["chat_ready"](session_port, session_process)
@@ -78,7 +78,7 @@ def main():
     if not binaries:
         parser.error("pass --reactor and/or --proactor")
     with ExitStack() as stack:
-        ports = SSE.start_databases(stack)
+        databases = SSE.start_databases(stack)
         for name, binary in binaries:
             assert subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip() == name
             fixture = REGISTRATION["fixture"]
@@ -89,7 +89,7 @@ def main():
                 siteverify.tokens = Counter()
                 env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(siteverify.server_port)}
                 for protected in (True, False):
-                    scenarios(binary, name, ports, model, env, args.chromium, protected=protected)
+                    scenarios(binary, name, databases, model, env, args.chromium, protected=protected)
 
 
 if __name__ == "__main__":

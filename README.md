@@ -299,13 +299,13 @@ npm run build       # 类型检查 + 打包浏览器脚本与 vendor 资源
 
 ### 自动化回归测试
 
-仓库提供 HTTP/SSE、鉴权、历史与续写、Token 额度和 Webhook 通知的 Python 回归脚本，以及包含 146 个请求的 Postman 集合。
+仓库提供 HTTP/SSE、鉴权、历史与续写、Token 额度和 Webhook 通知的 Python 回归脚本，以及包含 146 个请求的 Postman 集合。集成回归优先使用本机 MySQL 和 Redis，并可回退到常驻测试容器。[数据库准备步骤](docs/testing.md#python-回归的数据库依赖)
 
 ```bash
 # HTTP 分块 / SSE 分帧单元测试
 python3 scripts/test-sse-http-framing.py -v
 
-# 双后端（Reactor + Proactor）隔离容器集成回归（需 Docker）
+# 双后端（Reactor + Proactor）集成回归
 python3 scripts/test-server-safe-defaults.py \
   --reactor ./build-reactor/server \
   --proactor ./build-proactor/server

@@ -40,8 +40,8 @@ def register(client):
     return body["username"]
 
 
-def challenge_required(binary, ports, model, siteverify, env):
-    config = CREDENTIAL["configuration"](ports, model)
+def challenge_required(binary, databases, model, siteverify, env):
+    config = CREDENTIAL["configuration"](databases, model)
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         account = REGISTRATION["chat_ready"](port, process)
         username = register(account)
@@ -52,11 +52,13 @@ def challenge_required(binary, ports, model, siteverify, env):
         assert siteverify.tokens == before, siteverify.tokens
 
 
-def enabled_login(binary, ports, model, env):
-    config = CREDENTIAL["configuration"](ports, model, uses=1)
+def enabled_login(binary, databases, model, env):
+    config = CREDENTIAL["configuration"](databases, model, uses=1)
     config["server"]["business_threads"] = 1
     config["mysql"]["pool_size"] = 1
     config["auth"]["login_attempts"] = 20
+    redis_user = databases.redis_acl_credentials
+    config["redis"].update(redis_user)
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         first = register(client)
@@ -69,12 +71,11 @@ def enabled_login(binary, ports, model, env):
         login(client, second, 503, token="login-unavailable", code="turnstile_unavailable")
         login(client, second, 401, token="login-bad-password", password="wrong password", code="invalid_credentials")
         login(client, second, 403, token="login-bad-password", code="turnstile_failed")
-        redis_command = REGISTRATION["redis_command"]
-        assert redis_command(ports[1], "ACL", "SETUSER", "default", "-hset") == b"+OK"
+        databases.redis("ACL", "SETUSER", redis_user["username"], "-hset")
         try:
             login(client, second, 503, token="login-session-unavailable", code="unavailable")
         finally:
-            assert redis_command(ports[1], "ACL", "SETUSER", "default", "+hset") == b"+OK"
+            databases.redis("ACL", "SETUSER", redis_user["username"], "+hset")
         assert client.api("/api/auth/me", 200)[0] == previous
         client.api("/api/chat", 200, CREDENTIAL["QUOTA"]["question"](client, "grant-after-failed-switch"))
 
@@ -96,8 +97,8 @@ def enabled_login(binary, ports, model, env):
         assert login(client, second, token="login-after-logout")[1] != cookie
 
 
-def verification_does_not_block_history(binary, ports, model, siteverify, env):
-    config = CREDENTIAL["configuration"](ports, model)
+def verification_does_not_block_history(binary, databases, model, siteverify, env):
+    config = CREDENTIAL["configuration"](databases, model)
     config["server"]["business_threads"] = 1
     config["mysql"]["pool_size"] = 1
     with SSE.server_process(binary, config, env=env) as (port, process, _):
@@ -120,8 +121,8 @@ def verification_does_not_block_history(binary, ports, model, siteverify, env):
                 future.result(timeout=5)
 
 
-def rate_limited_and_disabled(binary, ports, model, siteverify, env):
-    config = CREDENTIAL["configuration"](ports, model)
+def rate_limited_and_disabled(binary, databases, model, siteverify, env):
+    config = CREDENTIAL["configuration"](databases, model)
     config["auth"]["login_attempts"] = 1
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
@@ -130,7 +131,7 @@ def rate_limited_and_disabled(binary, ports, model, siteverify, env):
         login(client, username, 429, token="login-rate-limited", code="rate_limited")
         assert not siteverify.tokens["login-rate-limited"], siteverify.tokens
 
-    config = CREDENTIAL["configuration"](ports, model, enabled=False)
+    config = CREDENTIAL["configuration"](databases, model, enabled=False)
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         username = register(client)
@@ -140,29 +141,28 @@ def rate_limited_and_disabled(binary, ports, model, siteverify, env):
         assert siteverify.tokens == before, siteverify.tokens
 
 
-def overlapping_rate_limits(binary, ports, model, env):
-    config = CREDENTIAL["configuration"](ports, model, enabled=False)
+def overlapping_rate_limits(binary, databases, model, env):
+    config = CREDENTIAL["configuration"](databases, model, enabled=False)
     config["auth"]["login_attempts"] = 1
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         username = register(REGISTRATION["chat_ready"](port, process))
         prefix = config["auth"]["key_namespace"] + ":login:"
         global_key = prefix + "global"
         identifier_key = prefix + sha256(username.encode()).hexdigest()
-        command = REGISTRATION["redis_command"]
 
         def seconds_left(key):
-            ttl_ms = int(command(ports[1], "PTTL", key)[1:])
+            ttl_ms = int(databases.redis("PTTL", key))
             assert ttl_ms > 0, ttl_ms
             return (ttl_ms + 999) // 1000
 
         for global_count, global_ttl, identifier_ttl, blocking_key, final_identifier_count in (
-            (100, "3500", "8500", identifier_key, b"1"),
-            (100, "8500", "3500", global_key, b"1"),
-            (99, "8500", "3500", global_key, b"2"),
-            (98, "8500", "3500", identifier_key, b"2"),
+            (100, "3500", "8500", identifier_key, "1"),
+            (100, "8500", "3500", global_key, "1"),
+            (99, "8500", "3500", global_key, "2"),
+            (98, "8500", "3500", identifier_key, "2"),
         ):
-            assert command(ports[1], "SET", global_key, str(global_count), "PX", global_ttl) == b"+OK"
-            assert command(ports[1], "SET", identifier_key, "1", "PX", identifier_ttl) == b"+OK"
+            assert databases.redis("SET", global_key, str(global_count), "PX", global_ttl) == "OK"
+            assert databases.redis("SET", identifier_key, "1", "PX", identifier_ttl) == "OK"
             before = seconds_left(blocking_key)
             with closing(HTTPConnection(SSE.HOST, port, timeout=5)) as connection:
                 connection.request("POST", "/api/auth/login", json.dumps({"identifier": username, "password": PASSWORD}),
@@ -174,12 +174,12 @@ def overlapping_rate_limits(binary, ports, model, env):
                 after = seconds_left(blocking_key)
                 assert after <= wait <= before, (after, wait, before)
                 assert body["error"] == f"操作过于频繁，请在 {wait} 秒后重试。", body
-            assert command(ports[1], "GET", global_key) == str(global_count + 1).encode()
-            assert command(ports[1], "GET", identifier_key) == final_identifier_count
+            assert databases.redis("GET", global_key) == str(global_count + 1)
+            assert databases.redis("GET", identifier_key) == final_identifier_count
 
 
-def browser_regression(binary, ports, model, env, browser, protected, screenshot):
-    config = CREDENTIAL["configuration"](ports, model, enabled=protected)
+def browser_regression(binary, databases, model, env, browser, protected, screenshot):
+    config = CREDENTIAL["configuration"](databases, model, enabled=protected)
     config["auth"]["secure_cookie"] = False
     with SSE.server_process(binary, config, env=env, serve_frontend=True) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
@@ -192,8 +192,8 @@ def browser_regression(binary, ports, model, env, browser, protected, screenshot
                        env={**env, "CHAT_USER_TEST_USERNAME": username, "CHAT_USER_TEST_PASSWORD": PASSWORD})
 
 
-def browser_retry_after(binary, ports, model, env, browser, screenshot=None):
-    config = CREDENTIAL["configuration"](ports, model, enabled=False)
+def browser_retry_after(binary, databases, model, env, browser, screenshot=None):
+    config = CREDENTIAL["configuration"](databases, model, enabled=False)
     config["auth"].update(secure_cookie=False, login_attempts=1, login_window_seconds=5)
     with SSE.server_process(binary, config, env=env, serve_frontend=True) as (port, process, _):
         username = register(REGISTRATION["chat_ready"](port, process))
@@ -219,7 +219,7 @@ def main():
     if (args.case == "browser" or args.screenshot) and not args.browser:
         parser.error("pass --browser for browser verification")
     with ExitStack() as stack:
-        ports = SSE.start_databases(stack)
+        databases = SSE.start_databases(stack, redis_acl=args.case != "browser")
         for name, binary in binaries:
             assert subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip() == name
             with CREDENTIAL["QUOTA"]["model_server"]() as model, REGISTRATION["fixture"](
@@ -227,16 +227,16 @@ def main():
                 siteverify.tokens = Counter()
                 env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(siteverify.server_port)}
                 if args.case != "browser":
-                    challenge_required(binary, ports, model, siteverify, env)
-                    enabled_login(binary, ports, model, env)
-                    verification_does_not_block_history(binary, ports, model, siteverify, env)
-                    rate_limited_and_disabled(binary, ports, model, siteverify, env)
-                    overlapping_rate_limits(binary, ports, model, env)
+                    challenge_required(binary, databases, model, siteverify, env)
+                    enabled_login(binary, databases, model, env)
+                    verification_does_not_block_history(binary, databases, model, siteverify, env)
+                    rate_limited_and_disabled(binary, databases, model, siteverify, env)
+                    overlapping_rate_limits(binary, databases, model, env)
                     print(f"PASS {name}/http-user-login-turnstile", flush=True)
                 if args.browser and args.case != "http":
                     for protected in (True, False):
-                        browser_regression(binary, ports, model, env, args.browser, protected, args.screenshot)
-                    browser_retry_after(binary, ports, model, env, args.browser)
+                        browser_regression(binary, databases, model, env, args.browser, protected, args.screenshot)
+                    browser_retry_after(binary, databases, model, env, args.browser)
                     print(f"PASS {name}/browser-user-login-turnstile", flush=True)
 
 

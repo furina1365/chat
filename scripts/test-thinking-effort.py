@@ -55,7 +55,7 @@ def stream_chat(chat, body):
         connection.close()
 
 
-def run(binary, upstream, mysql_port, redis_port):
+def run(binary, upstream, databases):
     models = [
         {
             "provider": provider, "model": model, "api": api,
@@ -70,7 +70,7 @@ def run(binary, upstream, mysql_port, redis_port):
             ("local", "deepseek-flash", "openai-completions"),
         ]
     ]
-    with SUITE["chat_server"](binary, upstream, mysql_port, redis_port, models=models) as chat:
+    with SUITE["chat_server"](binary, upstream, databases, models=models) as chat:
         result, _ = chat.api("/api/models", 200)
         capabilities = {(entry["provider"], entry["model"]): entry.get("reasoning_efforts")
                         for entry in result["models"]}
@@ -133,7 +133,7 @@ def main():
         parser.error("provide at least one of --reactor and --proactor")
 
     with ExitStack() as stack:
-        mysql_port, redis_port = SUITE["start_databases"](stack)
+        databases = SUITE["start_databases"](stack)
         upstream = stack.enter_context(ThreadingHTTPServer((HOST, 0), Upstream))
         upstream.calls = Queue()
         thread = threading.Thread(target=upstream.serve_forever)
@@ -141,7 +141,7 @@ def main():
         stack.callback(thread.join)
         stack.callback(upstream.shutdown)
         for backend, binary in binaries:
-            run(binary, upstream, mysql_port, redis_port)
+            run(binary, upstream, databases)
             print(f"{backend}: model capability, default High, explicit High/Max, invalid input and existing models")
 
 

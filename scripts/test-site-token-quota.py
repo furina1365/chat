@@ -6,7 +6,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 import runpy
-import socket
 import subprocess
 import time
 import uuid
@@ -106,19 +105,7 @@ def site_limit(first, second, model, **_):
             f'blocked or replayed generation contacted upstream: {model.calls}')
 
 
-def redis_command(port, *args):
-    command = '*' + str(len(args)) + '\r\n' + ''.join(f'${len(arg)}\r\n{arg}\r\n' for arg in args)
-    with socket.create_connection((SUITE['HOST'], port), timeout=5) as connection:
-        connection.sendall(command.encode())
-        with connection.makefile('rb') as response:
-            result = response.readline()
-            if result.startswith(b'$') and (size := int(result[1:])) >= 0:
-                return response.read(size)
-    require(not result.startswith(b'-'), f'Redis test command failed: {result}')
-    return result.strip()
-
-
-def rejected_continuation(first, second, model, *, redis_port, namespace):
+def rejected_continuation(first, second, model, *, databases, namespace):
     original = question(second, 'capped')
     reply, _ = second.api('/api/chat', 200, original)
     history_path = '/api/conversation?id=' + original['conversation_id']
@@ -144,20 +131,20 @@ def rejected_continuation(first, second, model, *, redis_port, namespace):
 
     require(model.calls['continued-capped'] == 0, 'rejected continuation contacted upstream')
     scope = f'{namespace}:auth:token-quota:site'
-    redis_command(redis_port, 'DEL', f'{scope}:times', f'{scope}:records')
+    databases.redis('DEL', f'{scope}:times', f'{scope}:records')
     continued, _ = second.api('/api/chat', 200, {**waiting, 'stream': False})
     require(continued['assistant_message_id'] == reply['assistant_message_id'] and
             continued['reply'] == 'answeranswer' and model.calls['continued-capped'] == 1,
             f'original continuation request was not reusable: {continued}')
 
 
-def settlement_retry(first, second, model, *, redis_port, namespace):
+def settlement_retry(first, second, model, *, databases, namespace):
     scope = f'{namespace}:auth:token-quota:site'
     with stream(first, question(first, 'worker-first', stream=True)) as events:
         require(model.started['worker-first'].wait(3), 'upstream call did not start')
         # Fail the Redis settlement after the personal write to exercise replay idempotency.
-        redis_command(redis_port, 'SET', f'{scope}:records', 'test settlement error')
-        before_settle = time.time() * 1000
+        databases.redis('SET', f'{scope}:records', 'test settlement error')
+        before_settle = time.time_ns() // 1_000_000
         model.gates['worker-first'].set()
         require(list(events)[-1][0] == 'done', 'settlement failure interrupted the reply')
 
@@ -166,11 +153,11 @@ def settlement_retry(first, second, model, *, redis_port, namespace):
     require(error['code'] == 'token_usage_unavailable' and model.calls['blocked-during-retry'] == 0,
             f'known settlement failure allowed a new call: {error}')
     time.sleep(1.2)
-    before_recovery = time.time() * 1000
-    redis_command(redis_port, 'DEL', f'{scope}:records')
+    before_recovery = time.time_ns() // 1_000_000
+    databases.redis('DEL', f'{scope}:records')
 
     def settled():
-        return redis_command(redis_port, 'HGET', f'{scope}:records', 'tokens') == b'18'
+        return databases.redis('HGET', f'{scope}:records', 'tokens') == '18'
 
     SUITE['wait_for']('pending settlement to retry on its own', 5, settled)
     snapshot, _ = first.api('/api/token-usage', 200)
@@ -181,7 +168,7 @@ def settlement_retry(first, second, model, *, redis_port, namespace):
     site_rejection(error, snapshot['site']['recover_at'])
 
 
-def age_usage(redis_port, namespace, first, second):
+def age_usage(databases, namespace, first, second):
     # Place HTTP-created records near expiry so the production 24-hour window runs at its usual setting.
     ids = [chat.api('/api/auth/me', 200)[0]['user']['id'] for chat in (first, second)]
     scope = f'{namespace}:auth:token-quota'
@@ -198,18 +185,18 @@ for i = 1, 2 do
 end
 return now + tonumber(ARGV[2])
 '''
-    result = redis_command(redis_port, 'EVAL', script, '3', *(f'{scope}:personal:{user}:times' for user in ids),
-                           f'{scope}:site:times', '1500', '4500')
-    require(result.startswith(b':'), f'could not age test usage records: {result}')
-    return int(result[1:])
+    result = databases.redis('EVAL', script, '3', *(f'{scope}:personal:{user}:times' for user in ids),
+                             f'{scope}:site:times', '1500', '4500')
+    require(result.isdecimal(), f'could not age test usage records: {result}')
+    return int(result)
 
 
-def rolling_expiry(first, second, model, *, redis_port, namespace):
+def rolling_expiry(first, second, model, *, databases, namespace):
     with stream(first, question(first, 'missing', stream=True)) as events:
         require(list(events)[-1][0] == 'done', 'missing report prevented completion')
     first.api('/api/chat', 502, question(first, 'body-error'))
     second.api('/api/chat', 200, question(second, 'other-user'))
-    recovered_at = age_usage(redis_port, namespace, first, second)
+    recovered_at = age_usage(databases, namespace, first, second)
     snapshot, _ = first.api('/api/token-usage', 200)
     require(snapshot['personal']['confirmed_tokens'] == 9 and snapshot['personal']['missing_usage'] and
             snapshot['site'] == {'confirmed_tokens': 27, 'limit': 18, 'missing_usage': True,
@@ -239,7 +226,7 @@ def rolling_expiry(first, second, model, *, redis_port, namespace):
     require(model.calls['allowed-after-expiry'] == 1, 'a request did not resume after expiry')
 
 
-def bounded_recovery(first, _second, model, *, redis_port, namespace):
+def bounded_recovery(first, _second, model, *, databases, namespace):
     scope = f'{namespace}:auth:token-quota:site'
     seed = '''
 local clock = redis.call('TIME')
@@ -253,7 +240,7 @@ end
 redis.call('HSET', KEYS[2], 'tokens', 2900)
 return 1
 '''
-    redis_command(redis_port, 'EVAL', seed, '2', f'{scope}:times', f'{scope}:records')
+    databases.redis('EVAL', seed, '2', f'{scope}:times', f'{scope}:records')
     data, _ = first.api('/api/token-usage', 200)
     require(data['site']['confirmed_tokens'] == 2200 and data['site']['recover_at'] is None,
             f'expiry batches or bounded estimate returned unexpected usage: {data}')
@@ -270,7 +257,7 @@ CASES = {'shared-usage': (shared_usage, None),
          'rolling-expiry': (rolling_expiry, {'site_token_quota': 18})}
 
 
-def run_backend(name, binary, ports, cases):
+def run_backend(name, binary, databases, cases):
     failures = 0
     for case in cases:
         with ExitStack() as stack:
@@ -278,12 +265,12 @@ def run_backend(name, binary, ports, cases):
             models = [{'provider': 'deepseek', 'model': 'deepseek-flash', 'api': 'openai-completions',
                        'base_url': f"http://{SUITE['HOST']}:{model.server_port}/v1", 'api_key': 'local-test'}]
             test, options = CASES[case]
-            namespace = f'site-test:{uuid.uuid4().hex}'
+            namespace = f'{databases.namespace}:site:{uuid.uuid4().hex}'
             config = {'server_options': options, 'models': models, 'namespace': namespace}
             try:
-                first = stack.enter_context(SUITE['chat_server'](binary, model, *ports, **config))
-                second = stack.enter_context(SUITE['chat_server'](binary, model, *ports, **config))
-                test(first, second, model, redis_port=ports[1], namespace=namespace)
+                first = stack.enter_context(SUITE['chat_server'](binary, model, databases, **config))
+                second = stack.enter_context(SUITE['chat_server'](binary, model, databases, **config))
+                test(first, second, model, databases=databases, namespace=namespace)
             except Exception as error:
                 print(f'FAIL {name}/{case}: {error}', flush=True)
                 failures += 1
@@ -304,8 +291,8 @@ def main():
         require(actual == name, f'--{name} received a {actual} binary')
     cases = args.case or CASES
     with ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
-        ports = SUITE['start_databases'](stack)
-        futures = [pool.submit(run_backend, name, binary, ports, cases) for name, binary in backends.items()]
+        databases = SUITE['start_databases'](stack)
+        futures = [pool.submit(run_backend, name, binary, databases, cases) for name, binary in backends.items()]
         failures = sum(future.result() for future in futures)
     print(f'{2 * len(cases) - failures} passed, {failures} failed')
     return int(failures > 0)

@@ -444,12 +444,12 @@ CASES = {
 }
 
 
-def run_backend(name, binary, ports, cases):
+def run_backend(name, binary, databases, cases):
     failures = 0
     options = {"worker_threads": 1, "model_queue_size": 1}
     for case in cases:
         try:
-            with model_server() as model, SUITE["chat_server"](binary, model, *ports, server_options=options) as chat:
+            with model_server() as model, SUITE["chat_server"](binary, model, databases, server_options=options) as chat:
                 result = CASES[case](chat, model)
             print(f"PASS {name}/{case}: {result}", flush=True)
         except Exception as error:
@@ -474,8 +474,8 @@ def main():
             parser.error(f"--{name} expects a {name} binary, got {result.stdout.strip()!r}")
     cases = tuple(dict.fromkeys(args.case)) if args.case else CASES
     with ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
-        ports = SUITE["start_databases"](stack)
-        futures = [pool.submit(run_backend, name, binary, ports, cases) for name, binary in backends.items()]
+        databases = SUITE["start_databases"](stack)
+        futures = [pool.submit(run_backend, name, binary, databases, cases) for name, binary in backends.items()]
         failures = sum(future.result() for future in futures)
     print(f"{2 * len(cases) - failures} passed, {failures} failed")
     return int(failures > 0)

@@ -18,8 +18,9 @@ import threading
 import time
 import uuid
 
+from regression_databases import HOST, MYSQL_USER, start_databases
+
 ROOT = Path(__file__).resolve().parents[1]
-HOST = "127.0.0.1"
 IDLE_SECONDS = 60
 MODEL_TIMEOUT_SECONDS = 3
 UPSTREAM_IDLE_SECONDS = 1.6
@@ -28,7 +29,6 @@ LEASE_SECONDS = 3
 LONG_SECONDS = IDLE_SECONDS + 4
 TOTAL_TIMEOUT_MESSAGE = "已达到单次调用总时限"
 IDLE_TIMEOUT_MESSAGE = "流式响应空闲超时"
-DB_PASSWORD = "sse-regression-only"
 PRESSURE_CASES = ("backpressure", "slow-reader")
 CASES = (
     "body", "heartbeat", "silent", "partial", *PRESSURE_CASES, "model-timeout",
@@ -51,56 +51,23 @@ def wait_for(description, seconds, probe):
     raise AssertionError(f"timed out waiting for {description}")
 
 
-def docker(*args, **kwargs):
-    return subprocess.run(
-        ["docker", *args], capture_output=True, text=True, timeout=120, **kwargs
-    )
-
-
-def docker_output(*args, **kwargs):
-    result = docker(*args, **kwargs)
-    require(result.returncode == 0, f"docker {args[0]}: {result.stderr.strip()}")
-    return result.stdout.strip()
-
-
-def published_container(stack, image, port, *options):
-    container = docker_output(
-        "run", "--rm", "-d", "-p", f"{HOST}::{port}", *options, image
-    )
-    stack.callback(docker, "rm", "-f", "-v", container)
-    endpoint = docker_output("port", container, f"{port}/tcp")
-    return container, int(endpoint.rsplit(":", 1)[1])
-
-
-def start_databases(stack):
-    mysql, mysql_port = published_container(
-        stack, "mysql:8.4", 3306,
-        "-e", f"MYSQL_ROOT_PASSWORD={DB_PASSWORD}",
-        "-e", "MYSQL_DATABASE=sse_test",
-        "-e", "MYSQL_USER=sse_test",
-        "-e", f"MYSQL_PASSWORD={DB_PASSWORD}",
-    )
-    redis, redis_port = published_container(stack, "redis:8.0-alpine", 6379)
-    mysql_client = (
-        "exec", "-i", "-e", f"MYSQL_PWD={DB_PASSWORD}", mysql,
-        "mysql", "--protocol=tcp", "-h", HOST, "-u", "sse_test", "sse_test",
-    )
-    wait_for("MySQL", 60, lambda: docker(*mysql_client, "-e", "SELECT 1").returncode == 0)
-    docker_output(*mysql_client, input=(ROOT / "backend/db/schema.sql").read_text())
-    wait_for("Redis", 10, lambda: docker("exec", redis, "redis-cli", "ping").stdout.strip() == "PONG")
-    return mysql_port, redis_port
-
-
-def server_config(mysql_port, redis_port, *, pool_size):
+def server_config(databases, *, pool_size):
     with socket.socket() as reservation:
         reservation.bind((HOST, 0))
         port = reservation.getsockname()[1]
     config = json.loads((ROOT / "config.json.example").read_text())
     config["server"]["port"] = port
     config["mysql"].update(
-        port=mysql_port, database="sse_test", username="sse_test", password=DB_PASSWORD, pool_size=pool_size
+        host=HOST, port=databases.mysql_port, database=databases.database,
+        username=MYSQL_USER, password=databases.mysql_password, pool_size=pool_size,
     )
-    config["redis"].update(port=redis_port, pool_size=pool_size)
+    config["redis"].update(
+        host=HOST, port=databases.redis_port, pool_size=pool_size,
+        username=databases.redis_username, password=databases.redis_password,
+    )
+    config["auth"].update(key_namespace=f"{databases.namespace}:auth",
+                          session_namespace=f"{databases.namespace}:session")
+    config["email"]["key_namespace"] = f"{databases.namespace}:email"
     return config
 
 
@@ -340,13 +307,13 @@ def timeout_models(port):
 
 
 @contextmanager
-def chat_server(binary, model, mysql_port, redis_port, *, server_options=None, model_options=None, models=None,
+def chat_server(binary, model, databases, *, server_options=None, model_options=None, models=None,
                 namespace=None, serve_frontend=False):
-    config = server_config(mysql_port, redis_port, pool_size=4)
+    config = server_config(databases, pool_size=4)
     config["server"].update(host=HOST, io_threads=2, worker_threads=6, business_threads=2)
     if server_options:
         config["server"].update(server_options)
-    namespace = namespace or f"sse-test:{uuid.uuid4().hex}"
+    namespace = namespace or f"{databases.namespace}:sse:{uuid.uuid4().hex}"
     config["auth"].update(secure_cookie=False, key_namespace=f"{namespace}:auth",
                           session_namespace=f"{namespace}:session")
     config["models"] = models if models is not None else [
@@ -627,9 +594,9 @@ def backpressure(chat, case, pressure):
         pressure.stop.set()
 
 
-def run_backend(name, binary, database_ports, cases):
+def run_backend(name, binary, databases, cases):
     with model_server() as model, chat_server(
-        binary, model, *database_ports,
+        binary, model, databases,
         server_options={"generation_lease_ms": LEASE_SECONDS * 1000, "worker_threads": 9},
         models=timeout_models(model.server_port),
     ) as chat:
@@ -680,10 +647,10 @@ def main():
             parser.error(f"--{name} expects a {name} server, but {binary} reports {reported!r}")
     cases = tuple(dict.fromkeys(args.case)) if args.case else CASES
     with ExitStack() as stack:
-        database_ports = start_databases(stack)
+        databases = start_databases(stack)
         failures = 0
         with ThreadPoolExecutor(max_workers=len(servers)) as pool:
-            runs = {pool.submit(run_backend, name, binary, database_ports, cases): name
+            runs = {pool.submit(run_backend, name, binary, databases, cases): name
                     for name, binary in servers.items()}
             for future in as_completed(runs):
                 try:

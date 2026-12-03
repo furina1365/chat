@@ -273,8 +273,12 @@ def wait_for_server(port, process):
     wait_for(f"HTTP server on {HOST}:{port}", 15, probe)
 
 
-def make_config(mysql_port, redis_port, feishu, *, turnstile=False, cooldown=0):
-    cfg = SUITE["server_config"](mysql_port, redis_port, pool_size=2)
+def make_config(databases, feishu, *, mysql_port=None, redis_port=None, turnstile=False, cooldown=0):
+    cfg = SUITE["server_config"](databases, pool_size=2)
+    if mysql_port is not None:
+        cfg["mysql"]["port"] = mysql_port
+    if redis_port is not None:
+        cfg["redis"]["port"] = redis_port
     cfg["server"]["io_threads"] = 1
     cfg["server"]["worker_threads"] = 1
     cfg["server"]["business_threads"] = 2
@@ -314,11 +318,11 @@ def make_config(mysql_port, redis_port, feishu, *, turnstile=False, cooldown=0):
     return cfg
 
 
-def check_mysql_and_redis_outages(binary, mysql_real_port, redis_real_port, feishu, siteverify):
-    with tcp_proxy(mysql_real_port) as mysql_proxy, tcp_proxy(redis_real_port) as redis_proxy:
+def check_mysql_and_redis_outages(binary, databases, feishu, siteverify):
+    with tcp_proxy(databases.mysql_port) as mysql_proxy, tcp_proxy(databases.redis_port) as redis_proxy:
         # 1. MySQL outage -> Critical mysql_unavailable pointing to MySql.cc:<line>, single alert
         feishu.clear()
-        cfg = make_config(mysql_proxy.port, redis_proxy.port, feishu, turnstile=False, cooldown=0)
+        cfg = make_config(databases, feishu, mysql_port=mysql_proxy.port, redis_port=redis_proxy.port, turnstile=False, cooldown=0)
         with SUITE["server_process"](binary, cfg) as (port, process, _):
             wait_for_server(port, process)
             client = SUITE["Chat"](port, process)
@@ -363,7 +367,7 @@ def check_mysql_and_redis_outages(binary, mysql_real_port, redis_real_port, feis
         # 3. Turnstile-enabled login where Redis fails AFTER Siteverify succeeds ->
         #    MUST report Critical redis_unavailable at Redis.cc:<line>, NOT warning turnstile_unavailable!
         feishu.clear()
-        cfg = make_config(mysql_proxy.port, redis_proxy.port, feishu, turnstile=True, cooldown=0)
+        cfg = make_config(databases, feishu, mysql_port=mysql_proxy.port, redis_port=redis_proxy.port, turnstile=True, cooldown=0)
         env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(siteverify.port)}
         with SUITE["server_process"](binary, cfg, env=env) as (port, process, _):
             wait_for_server(port, process)
@@ -442,13 +446,13 @@ def tls_smtp_inbox():
             server.server_close()
 
 
-def check_turnstile_and_smtp(binary, mysql_real_port, redis_real_port, feishu, siteverify):
+def check_turnstile_and_smtp(binary, databases, feishu, siteverify):
     # 1. Turnstile upstream errors -> Warning turnstile_unavailable at Turnstile.cc:<line>;
     #    Turnstile invalid token -> 403 turnstile_failed with ZERO alerts;
     #    Turnstile chat-credential Redis outage -> Critical redis_unavailable at Redis.cc:<line>.
-    with tcp_proxy(redis_real_port) as redis_proxy:
+    with tcp_proxy(databases.redis_port) as redis_proxy:
         feishu.clear()
-        cfg = make_config(mysql_real_port, redis_proxy.port, feishu, turnstile=True, cooldown=0)
+        cfg = make_config(databases, feishu, redis_port=redis_proxy.port, turnstile=True, cooldown=0)
         env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(siteverify.port)}
         with SUITE["server_process"](binary, cfg, env=env) as (port, process, _):
             wait_for_server(port, process)
@@ -517,7 +521,7 @@ def check_turnstile_and_smtp(binary, mysql_real_port, redis_real_port, feishu, s
 
     with tls_smtp_inbox() as (inbox, ca_file), tcp_proxy(inbox.server_address[1]) as smtp_proxy:
         feishu.clear()
-        cfg = make_config(mysql_real_port, redis_real_port, feishu, turnstile=False, cooldown=0)
+        cfg = make_config(databases, feishu, turnstile=False, cooldown=0)
         cfg["email"]["smtp"].update(
             host=HOST,
             port=smtp_proxy.port,
@@ -603,7 +607,7 @@ def check_turnstile_and_smtp(binary, mysql_real_port, redis_real_port, feishu, s
 
     # 3. Empty email.smtp.host -> ZERO alerts on all email endpoints!
     feishu.clear()
-    cfg = make_config(mysql_real_port, redis_real_port, feishu, turnstile=False, cooldown=0)
+    cfg = make_config(databases, feishu, turnstile=False, cooldown=0)
     cfg["email"]["smtp"]["host"] = ""
     with SUITE["server_process"](binary, cfg) as (port, process, _):
         wait_for_server(port, process)
@@ -691,13 +695,13 @@ def mock_model():
         server.close()
 
 
-def check_quota_and_4xx_filters(binary, mysql_real_port, redis_real_port, feishu):
-    with mock_model() as model, tcp_proxy(redis_real_port) as redis_proxy:
+def check_quota_and_4xx_filters(binary, databases, feishu):
+    with mock_model() as model, tcp_proxy(databases.redis_port) as redis_proxy:
         # 1. Personal quota exceeded -> ZERO alerts; Site quota exceeded -> Critical site_token_quota_exceeded;
         #    /api/token-usage with Redis down -> Critical redis_unavailable at Redis.cc:<line>;
         #    Normal 4xx (400/401/403/404/409/429) -> ZERO alerts.
         feishu.clear()
-        cfg = make_config(mysql_real_port, redis_proxy.port, feishu, turnstile=False, cooldown=0)
+        cfg = make_config(databases, feishu, redis_port=redis_proxy.port, turnstile=False, cooldown=0)
         cfg["server"]["personal_token_quota"] = 20
         cfg["server"]["site_token_quota"] = 40
         cfg["auth"]["login_attempts"] = 2
@@ -846,7 +850,7 @@ def check_quota_and_4xx_filters(binary, mysql_real_port, redis_real_port, feishu
         #    Ledger::Settle fails -> Warning quota_settlement_pending at Ledger.cc:<line>,
         #    and SIGTERM exits cleanly without emitting any extra webhook in ~Ledger().
         feishu.clear()
-        cfg = make_config(mysql_real_port, redis_proxy.port, feishu, turnstile=False, cooldown=0)
+        cfg = make_config(databases, feishu, redis_port=redis_proxy.port, turnstile=False, cooldown=0)
         cfg["server"]["personal_token_quota"] = 100000
         cfg["server"]["site_token_quota"] = 200000
         cfg["models"] = [{
@@ -919,15 +923,15 @@ def main():
         require(actual == backend, f"expected a {backend} server, got {actual}")
 
     with ExitStack() as stack:
-        mysql_port, redis_port = SUITE["start_databases"](stack)
+        databases = SUITE["start_databases"](stack)
         feishu = stack.enter_context(mock_feishu())
         siteverify = stack.enter_context(mock_siteverify())
         for backend, binary in servers.items():
-            check_mysql_and_redis_outages(binary, mysql_port, redis_port, feishu, siteverify)
+            check_mysql_and_redis_outages(binary, databases, feishu, siteverify)
             print(f"PASS {backend}/mysql + redis + turnstile-redis root-cause propagation", flush=True)
-            check_turnstile_and_smtp(binary, mysql_port, redis_port, feishu, siteverify)
+            check_turnstile_and_smtp(binary, databases, feishu, siteverify)
             print(f"PASS {backend}/turnstile + smtp failures + empty smtp silence", flush=True)
-            check_quota_and_4xx_filters(binary, mysql_port, redis_port, feishu)
+            check_quota_and_4xx_filters(binary, databases, feishu)
             print(f"PASS {backend}/quota alerts + settlement pending + 4xx filters", flush=True)
 
 

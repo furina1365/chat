@@ -25,8 +25,8 @@ def request(host, port, method, path, body=None):
         client.close()
 
 
-def server(binary, database_ports, **server_options):
-    config = SUITE["server_config"](*database_ports, pool_size=2)
+def server(binary, databases, **server_options):
+    config = SUITE["server_config"](databases, pool_size=2)
     config["server"] = {"port": config["server"]["port"], "io_threads": 1, **server_options}
     return SUITE["server_process"](binary, config, serve_frontend=True)
 
@@ -43,18 +43,18 @@ def wait_for_http(host, port, process):
     require(status == 200 and content_type == "text/html; charset=utf-8", f"GET /: HTTP {status} {content_type}")
 
 
-def check_listener(binary, database_ports):
+def check_listener(binary, databases):
     for host, expected, access_host in ((None, "127.0.0.1", HOST), ("0.0.0.0", "0.0.0.0", "127.0.0.2")):
         options = {} if host is None else {"host": host}
-        with server(binary, database_ports, **options) as (port, process, _):
+        with server(binary, databases, **options) as (port, process, _):
             wait_for_http(access_host, port, process)
             output = subprocess.check_output(["ss", "-H", "-ltn", "sport", "=", f":{port}"], text=True, timeout=5)
             endpoints = [line.split()[3] for line in output.splitlines()]
             require(endpoints == [f"{expected}:{port}"], f"expected {expected}:{port}, found {endpoints}")
 
 
-def check_routes_disabled(binary, database_ports, **options):
-    with server(binary, database_ports, **options) as (port, process, _):
+def check_routes_disabled(binary, databases, **options):
+    with server(binary, databases, **options) as (port, process, _):
         wait_for_http(HOST, port, process)
         for method, path, body, status in (("GET", "/api/hello", None, 404), ("POST", "/api/echo", b"echo", 405)):
             missing = request(HOST, port, method, "/api/unmatched", body)
@@ -63,8 +63,8 @@ def check_routes_disabled(binary, database_ports, **options):
                     f"{method} {path} should return the HTTP {status} fallback, got {response!r}")
 
 
-def check_routes_enabled(binary, database_ports):
-    with server(binary, database_ports, enable_test_routes=True) as (port, process, _):
+def check_routes_enabled(binary, databases):
+    with server(binary, databases, enable_test_routes=True) as (port, process, _):
         wait_for_http(HOST, port, process)
         hello = request(HOST, port, "GET", "/api/hello")
         require(hello == (200, "text/plain; charset=utf-8", b"Hello from C++ HTTP server\n"), f"GET /api/hello: {hello!r}")
@@ -73,8 +73,8 @@ def check_routes_enabled(binary, database_ports):
         require(echo == (200, "text/plain; charset=utf-8", body), f"POST /api/echo: {echo!r}")
 
 
-def check_invalid_switch(binary, database_ports):
-    with server(binary, database_ports, enable_test_routes="true") as (_, process, log):
+def check_invalid_switch(binary, databases):
+    with server(binary, databases, enable_test_routes="true") as (_, process, log):
         exit_code = process.wait(timeout=5)
         log.seek(0)
         output = log.read()
@@ -92,17 +92,17 @@ def main():
         actual = subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip()
         require(actual == backend, f"expected a {backend} server, got {actual}")
     with ExitStack() as stack:
-        database_ports = SUITE["start_databases"](stack)
+        databases = SUITE["start_databases"](stack)
         for backend, binary in servers.items():
-            check_listener(binary, database_ports)
+            check_listener(binary, databases)
             print(f"PASS {backend}/listener", flush=True)
-            check_routes_disabled(binary, database_ports)
+            check_routes_disabled(binary, databases)
             print(f"PASS {backend}/test routes omitted", flush=True)
-            check_routes_disabled(binary, database_ports, enable_test_routes=False)
+            check_routes_disabled(binary, databases, enable_test_routes=False)
             print(f"PASS {backend}/test routes false", flush=True)
-            check_routes_enabled(binary, database_ports)
+            check_routes_enabled(binary, databases)
             print(f"PASS {backend}/test routes true", flush=True)
-            check_invalid_switch(binary, database_ports)
+            check_invalid_switch(binary, databases)
             print(f"PASS {backend}/test routes invalid type", flush=True)
 
 
