@@ -1,0 +1,28 @@
+$kind: http-request
+url: '{{base_url}}/api/admin/login'
+method: POST
+headers:
+  Cookie: ''
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "password": "{{admin_password}}",
+      "turnstile_token": "ok_admin_login_{{run_id}}_1"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("管理登录签发管理 Cookie", () => {
+      pm.expect(pm.response.json().ok).to.eql(true);
+      const setCookie = pm.response.headers.get("Set-Cookie");
+      pm.expect(setCookie).to.include("_admin=");
+      pm.variables.set("cookie_ts_admin", setCookie.split(";")[0]);
+    });
+settings:
+  disableCookies: true
+order: 17000

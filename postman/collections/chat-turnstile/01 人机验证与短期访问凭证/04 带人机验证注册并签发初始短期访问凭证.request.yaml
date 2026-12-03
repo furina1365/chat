@@ -1,0 +1,31 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/register'
+method: POST
+headers:
+  Cookie: ''
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "username": "{{ts_user}}",
+      "password": "{{ts_pass}}",
+      "turnstile_token": "ok_register_{{run_id}}_1"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 201", () => pm.response.to.have.status(201));
+    pm.test("注册建立会话并设置 Cookie", () => {
+      const body = pm.response.json();
+      pm.expect(body.user.username).to.eql(pm.variables.get("ts_user"));
+      pm.expect(body.session_id).to.be.a("string").and.not.empty;
+      const setCookie = pm.response.headers.get("Set-Cookie");
+      pm.expect(setCookie).to.be.a("string");
+      pm.variables.set("cookie_ts", setCookie.split(";")[0]);
+    });
+settings:
+  disableCookies: true
+order: 4000

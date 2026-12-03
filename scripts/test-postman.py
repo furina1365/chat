@@ -524,7 +524,13 @@ def running_server(
                     proc.wait(timeout=5)
 
 
-def extract_summary_stats(summary: dict, collection_path: Path) -> tuple[int, int, int, int, int]:
+SUITE_EXPECTED_UPSTREAM_CALLS = {
+    "chat": 7,
+    "turnstile": 2,
+}
+
+
+def extract_summary_stats(summary: dict, collection_path: Path, output_dir: Path) -> tuple[int, int, int, int, int]:
     """Return (executed_requests, skipped_requests, total_assertions, failed_assertions, request_errors)."""
     stats = summary.get("stats") or {}
 
@@ -543,6 +549,11 @@ def extract_summary_stats(summary: dict, collection_path: Path) -> tuple[int, in
         assertions_failed = len(failures_list)
     total_files = len(list(collection_path.rglob("*.request.yaml")))
     skipped = max(0, total_files - executed)
+    # Also scan streaming execution log for pm.execution.skipRequest() markers.
+    for exec_file in sorted(output_dir.glob("*.collection-run-executions.yaml")):
+        text = exec_file.read_text(encoding="utf-8", errors="replace")
+        skipped_entries = len(re.findall(r"(?m)^\s*skipped:\s*true\s*$", text))
+        skipped = max(skipped, skipped_entries)
     return executed, skipped, assertions_total, assertions_failed, request_errors
 
 
@@ -624,7 +635,7 @@ def run_suite(
 
         summary = load_run_summary(suite_output)
         executed, skipped, assertions_total, assertions_failed, request_errors = extract_summary_stats(
-            summary, collection_path
+            summary, collection_path, suite_output
         )
         # Also detect skipped requests from console table if summary omits skipped count.
         console_skipped = 0
@@ -663,8 +674,8 @@ def main() -> int:
     parser.add_argument(
         "--suite",
         choices=["chat", "turnstile", "all"],
-        default="chat",
-        help="Which Postman v3 suite to execute",
+        default="all",
+        help="Which Postman v3 suite to execute (default: all)",
     )
     parser.add_argument("--collection", type=Path, help="Override collection path (single-suite mode)")
     parser.add_argument(
@@ -728,7 +739,12 @@ def main() -> int:
 
         for label, binary in targets:
             for suite_name, collection_path in suites:
-                expected = args.expected_upstream_calls if len(suites) == 1 else None
+                if args.expected_upstream_calls is not None and len(suites) == 1:
+                    expected = args.expected_upstream_calls
+                elif args.collection is None:
+                    expected = SUITE_EXPECTED_UPSTREAM_CALLS.get(suite_name)
+                else:
+                    expected = None
                 run_suite(
                     postman_cli,
                     binary,

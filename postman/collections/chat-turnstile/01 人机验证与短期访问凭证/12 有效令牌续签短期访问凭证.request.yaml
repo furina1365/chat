@@ -1,0 +1,27 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/chat-credential'
+method: POST
+headers:
+  Cookie: '{{cookie_ts}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "turnstile_token": "ok_chat_credential_{{run_id}}_1"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("返回短期访问凭证有效期与生成次数", () => {
+      const body = pm.response.json();
+      pm.expect(body).to.have.all.keys("expires_in", "max_generations");
+      pm.expect(body.expires_in).to.be.above(0).and.at.most(1800);
+      pm.expect(body.max_generations).to.eql(1);
+    });
+settings:
+  disableCookies: true
+order: 12000

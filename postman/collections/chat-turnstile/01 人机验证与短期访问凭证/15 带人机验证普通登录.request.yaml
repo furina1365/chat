@@ -1,0 +1,28 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/login'
+method: POST
+headers:
+  Cookie: ''
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "identifier": "{{ts_user}}",
+      "password": "{{ts_pass}}",
+      "turnstile_token": "ok_login_{{run_id}}_1"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("普通登录签发新会话", () => {
+      const setCookie = pm.response.headers.get("Set-Cookie");
+      pm.expect(setCookie).to.be.a("string");
+      pm.variables.set("cookie_ts_login", setCookie.split(";")[0]);
+    });
+settings:
+  disableCookies: true
+order: 15000
