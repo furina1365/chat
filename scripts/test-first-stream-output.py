@@ -261,9 +261,9 @@ CASES = {
 }
 
 
-def run_backend(name, binary, ports, cases):
+def run_backend(name, binary, databases, cases):
     failures = 0
-    with model_server() as model, SUITE["chat_server"](binary, model, *ports) as chat:
+    with model_server() as model, SUITE["chat_server"](binary, model, databases) as chat:
         for case in cases:
             try:
                 CASES[case](chat, case)
@@ -287,8 +287,8 @@ def main():
         require(actual == name, f"--{name} received a {actual} binary")
     cases = args.case or CASES
     with ExitStack() as stack, ThreadPoolExecutor(max_workers=2) as pool:
-        ports = SUITE["start_databases"](stack)
-        futures = [pool.submit(run_backend, name, binary, ports, cases) for name, binary in backends.items()]
+        databases = SUITE["start_databases"](stack)
+        futures = [pool.submit(run_backend, name, binary, databases, cases) for name, binary in backends.items()]
         failures = sum(future.result() for future in futures)
     print(f"{2 * len(cases) - failures} passed, {failures} failed")
     return int(failures > 0)

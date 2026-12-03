@@ -44,8 +44,8 @@ class Siteverify(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(data).encode())
 
 
-def configuration(ports, enabled=True):
-    config = REGISTRATION["enabled_config"](ports)
+def configuration(databases, enabled=True):
+    config = REGISTRATION["enabled_config"](databases)
     config["auth"]["turnstile"]["enabled"] = enabled
     salt = "57d63be80ddc4338a34c94b005ef0871"
     digest = hashlib.scrypt(PASSWORD.encode(), salt=salt.encode(), n=32768, r=8, p=3,
@@ -67,8 +67,8 @@ def admin_login(client, status=200, token=None, password=PASSWORD, code=None):
     return cookie.split(";", 1)[0]
 
 
-def requires_challenge(binary, ports, env, siteverify):
-    config = configuration(ports)
+def requires_challenge(binary, databases, env, siteverify):
+    config = configuration(databases)
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         public, _ = client.api("/api/auth/config", 200)
@@ -95,8 +95,8 @@ def requires_challenge(binary, ports, env, siteverify):
         assert admin_login(client, token="admin_login-fresh") != client.cookie
 
 
-def rate_limit(binary, ports, env, siteverify):
-    config = configuration(ports)
+def rate_limit(binary, databases, env, siteverify):
+    config = configuration(databases)
     config["auth"]["login_attempts"] = 1
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
@@ -105,8 +105,8 @@ def rate_limit(binary, ports, env, siteverify):
         assert "admin_login-limited" not in siteverify.tokens, siteverify.tokens
 
 
-def independent_sessions(binary, ports, env, siteverify):
-    config = configuration(ports, False)
+def independent_sessions(binary, databases, env, siteverify):
+    config = configuration(databases, False)
     old_call_count = len(siteverify.tokens)
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
@@ -148,8 +148,8 @@ def independent_sessions(binary, ports, env, siteverify):
         client.api("/api/admin/me", 200)
 
 
-def browser_regression(binary, ports, env, browser, enabled, screenshot=None):
-    config = configuration(ports, False)
+def browser_regression(binary, databases, env, browser, enabled, screenshot=None):
+    config = configuration(databases, False)
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         client.login()
@@ -179,7 +179,7 @@ def main():
     if (args.case == "browser" or args.screenshot) and not args.browser:
         parser.error("pass --browser for browser verification")
     with ExitStack() as stack:
-        ports = SSE.start_databases(stack)
+        databases = SSE.start_databases(stack)
         for name, binary in binaries:
             assert subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip() == name
             with REGISTRATION["fixture"](ThreadingHTTPServer((SSE.HOST, 0), Siteverify)) as siteverify:
@@ -189,11 +189,11 @@ def main():
                 env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(siteverify.server_address[1])}
                 if args.case != "browser":
                     for scenario in (requires_challenge, rate_limit, independent_sessions):
-                        scenario(binary, ports, env, siteverify)
+                        scenario(binary, databases, env, siteverify)
                         print(f"PASS {name}/{scenario.__name__}", flush=True)
                 if args.browser and args.case != "http":
-                    browser_regression(binary, ports, env, args.browser, True, args.screenshot)
-                    browser_regression(binary, ports, env, args.browser, False)
+                    browser_regression(binary, databases, env, args.browser, True, args.screenshot)
+                    browser_regression(binary, databases, env, args.browser, False)
                     print(f"PASS {name}/browser", flush=True)
 
 

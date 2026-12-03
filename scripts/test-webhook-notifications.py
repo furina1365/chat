@@ -182,8 +182,8 @@ def wait_for_server(port, process):
     wait_for(f"HTTP server on {HOST}:{port}", 15, probe)
 
 
-def base_config(database_ports):
-    config = SUITE["server_config"](*database_ports, pool_size=2)
+def base_config(databases):
+    config = SUITE["server_config"](databases, pool_size=2)
     config["server"]["io_threads"] = 1
     config["server"]["worker_threads"] = 1
     config["server"]["business_threads"] = 2
@@ -199,7 +199,7 @@ def check_version_flag(binary):
     return output
 
 
-def check_config_validation(binary, database_ports):
+def check_config_validation(binary, databases):
     invalid_cases = [
         ("unknown top-level notification field", {"unknown_field": 1}, "notifications.unknown_field"),
         ("unknown channel name", {"channels": {"info": {"webhook_url": ""}}}, "notifications.channels.info"),
@@ -214,7 +214,7 @@ def check_config_validation(binary, database_ports):
         ("summary_send_when_empty wrong type", {"summary_send_when_empty": "true"}, "notifications.summary_send_when_empty"),
     ]
     for label, notif_cfg, expected_err in invalid_cases:
-        cfg = base_config(database_ports)
+        cfg = base_config(databases)
         cfg["notifications"] = notif_cfg
         with SUITE["server_process"](binary, cfg) as (_, process, log):
             code = process.wait(timeout=5)
@@ -224,10 +224,10 @@ def check_config_validation(binary, database_ports):
             require(expected_err in output, f"{label}: expected {expected_err!r} in output, got:\n{output}")
 
 
-def check_disabled_by_default(binary, database_ports, feishu):
+def check_disabled_by_default(binary, databases, feishu):
     for label, mode in (("omitted", "omit"), ("all-empty", "empty")):
         feishu.clear()
-        cfg = base_config(database_ports)
+        cfg = base_config(databases)
         if mode == "omit":
             cfg.pop("notifications", None)
         else:
@@ -249,11 +249,11 @@ def check_disabled_by_default(binary, database_ports, feishu):
         require(len(feishu.requests()) == 0, f"{label}: expected zero webhook requests, got {feishu.requests()!r}")
 
 
-def check_startup_failed_and_sanitization(binary, database_ports, feishu, version_text):
+def check_startup_failed_and_sanitization(binary, databases, feishu, version_text):
     feishu.clear()
     secret = "super-secret-feishu-signing-key"
     hook_url = feishu.url("/hook/startup-critical")
-    cfg = base_config(database_ports)
+    cfg = base_config(databases)
     cfg["mysql"]["port"] = pick_unused_port()
     cfg["mysql"]["connect_timeout_seconds"] = 1
     cfg["notifications"] = {
@@ -293,7 +293,7 @@ def check_startup_failed_and_sanitization(binary, database_ports, feishu, versio
     )
     require("db_code=" in md, f"expected db_code metadata in startup_failed card:\n{md}")
     raw_card = json.dumps(payload, ensure_ascii=False)
-    require(SUITE["DB_PASSWORD"] not in raw_card, "DB password leaked into startup_failed card")
+    require(databases.mysql_password not in raw_card, "DB password leaked into startup_failed card")
     require(secret not in raw_card, "webhook secret leaked into startup_failed card")
     require(hook_url not in raw_card, "webhook URL leaked into startup_failed card")
 
@@ -340,12 +340,12 @@ def trigger_503_busy(port):
     return len(busy_hits)
 
 
-def check_live_routing_cooldown_and_summary(binary, database_ports, feishu, version_text):
+def check_live_routing_cooldown_and_summary(binary, databases, feishu, version_text):
     feishu.clear()
     sec_crit = "secret-critical-channel"
     sec_warn = "secret-warning-channel"
     sec_sum = "secret-summary-channel"
-    cfg = base_config(database_ports)
+    cfg = base_config(databases)
     cfg["server"]["enable_test_routes"] = True
     cfg["server"]["business_threads"] = 1
     cfg["server"]["business_queue_size"] = 1
@@ -441,11 +441,11 @@ def check_live_routing_cooldown_and_summary(binary, database_ports, feishu, vers
         require("test-instance-live" in sum_md, f"summary card missing instance:\n{sum_md}")
 
 
-def check_shared_webhook_channel(binary, database_ports, feishu):
+def check_shared_webhook_channel(binary, databases, feishu):
     feishu.clear()
     secret = "shared-bot-secret"
     shared_url = feishu.url("/hook/shared")
-    cfg = base_config(database_ports)
+    cfg = base_config(databases)
     cfg["server"]["enable_test_routes"] = True
     cfg["server"]["business_threads"] = 1
     cfg["server"]["business_queue_size"] = 1
@@ -482,10 +482,10 @@ def check_shared_webhook_channel(binary, database_ports, feishu):
             verify_feishu_signature(req["payload"], secret)
 
 
-def check_fast_shutdown_with_slow_webhook(binary, database_ports, feishu):
+def check_fast_shutdown_with_slow_webhook(binary, databases, feishu):
     feishu.clear()
     feishu.set_behavior("/hook/slow", status=200, body={"code": 0}, delay=8.0)
-    cfg = base_config(database_ports)
+    cfg = base_config(databases)
     cfg["server"]["enable_test_routes"] = True
     cfg["notifications"] = {
         "instance": "slow-hook-instance",
@@ -530,22 +530,22 @@ def main():
         require(actual == backend, f"expected a {backend} server, got {actual}")
 
     with ExitStack() as stack:
-        database_ports = SUITE["start_databases"](stack)
+        databases = SUITE["start_databases"](stack)
         feishu = stack.enter_context(mock_feishu())
         for backend, binary in servers.items():
             version_text = check_version_flag(binary)
             print(f"PASS {backend}/version ({version_text})", flush=True)
-            check_config_validation(binary, database_ports)
+            check_config_validation(binary, databases)
             print(f"PASS {backend}/config validation", flush=True)
-            check_disabled_by_default(binary, database_ports, feishu)
+            check_disabled_by_default(binary, databases, feishu)
             print(f"PASS {backend}/disabled by default", flush=True)
-            check_startup_failed_and_sanitization(binary, database_ports, feishu, version_text)
+            check_startup_failed_and_sanitization(binary, databases, feishu, version_text)
             print(f"PASS {backend}/startup_failed + signing + sanitized error log", flush=True)
-            check_live_routing_cooldown_and_summary(binary, database_ports, feishu, version_text)
+            check_live_routing_cooldown_and_summary(binary, databases, feishu, version_text)
             print(f"PASS {backend}/500 + 503 busy + 3-channel routing + cooldown + summary", flush=True)
-            check_shared_webhook_channel(binary, database_ports, feishu)
+            check_shared_webhook_channel(binary, databases, feishu)
             print(f"PASS {backend}/shared single-URL routing", flush=True)
-            check_fast_shutdown_with_slow_webhook(binary, database_ports, feishu)
+            check_fast_shutdown_with_slow_webhook(binary, databases, feishu)
             print(f"PASS {backend}/non-blocking slow webhook + fast SIGTERM", flush=True)
 
 

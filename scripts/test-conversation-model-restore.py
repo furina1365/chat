@@ -17,7 +17,6 @@ import uuid
 HERE = Path(__file__).resolve().parent
 SSE = runpy.run_path(str(HERE / "test-sse-idle-timeout.py"))
 HOST = SSE["HOST"]
-DB_PASSWORD = SSE["DB_PASSWORD"]
 require = SSE["require"]
 PASSWORD = "model-restore-regression-password"
 
@@ -144,25 +143,6 @@ class MockUpstream(BaseHTTPRequestHandler):
             pass
 
 
-def start_mysql_and_redis(stack):
-    mysql, mysql_port = SSE["published_container"](
-        stack, "mysql:8.4", 3306,
-        "-e", f"MYSQL_ROOT_PASSWORD={DB_PASSWORD}",
-        "-e", "MYSQL_DATABASE=sse_test",
-        "-e", "MYSQL_USER=sse_test",
-        "-e", f"MYSQL_PASSWORD={DB_PASSWORD}",
-    )
-    redis, redis_port = SSE["published_container"](stack, "redis:8.0-alpine", 6379)
-    mysql_client = (
-        "exec", "-i", "-e", f"MYSQL_PWD={DB_PASSWORD}", mysql,
-        "mysql", "--protocol=tcp", "-h", HOST, "-u", "sse_test", "sse_test",
-    )
-    SSE["wait_for"]("MySQL", 60, lambda: SSE["docker"](*mysql_client, "-e", "SELECT 1").returncode == 0)
-    SSE["docker_output"](*mysql_client, input=(SSE["ROOT"] / "backend/db/schema.sql").read_text())
-    SSE["wait_for"]("Redis", 10, lambda: SSE["docker"]("exec", redis, "redis-cli", "ping").stdout.strip() == "PONG")
-    return mysql_client, mysql_port, redis_port
-
-
 def make_models(upstream_port, specs):
     return [
         {
@@ -190,7 +170,7 @@ def assert_message_model(message, expected_provider, expected_model, expected_ef
                 f"expected reasoning_effort {expected_effort!r}, got {message}")
 
 
-def verify_api_contract(chat, upstream, mysql_client):
+def verify_api_contract(chat, upstream, databases):
     conv, _ = chat.api("/api/conversations", 201, {"title": "API contract"})
     conv_id = conv["conversation"]["id"]
 
@@ -326,9 +306,7 @@ def verify_api_contract(chat, upstream, mysql_client):
         "content": "legacy question",
     })
     leg_a_id = leg_r["assistant_message_id"]
-    SSE["docker_output"](
-        *mysql_client,
-        "-e",
+    databases.mysql(
         f"UPDATE messages SET model_provider=NULL, model_name=NULL, reasoning_effort=NULL WHERE id={int(leg_a_id)};",
     )
     leg_view, _ = chat.api(f"/api/conversation?id={legacy_id}", 200)
@@ -344,7 +322,7 @@ def verify_api_contract(chat, upstream, mysql_client):
         assert_message_model(item, None, None)
 
 
-def run_browser_flows(binary, backend_name, upstream, mysql_client, mysql_port, redis_port, chromium):
+def run_browser_flows(binary, backend_name, upstream, databases, chromium):
     with upstream.lock:
         upstream.calls.clear()
         upstream.failed_once.clear()
@@ -356,12 +334,12 @@ def run_browser_flows(binary, backend_name, upstream, mysql_client, mysql_port, 
     ]
     # Phase 1: full multi-model browser flow (reload, follow-up, regenerate, max effort, multi-conv, branches, race, polling)
     username = f"restore_{uuid.uuid4().hex[:12]}"
-    namespace = f"restore-browser:{uuid.uuid4().hex}"
+    namespace = f"{databases.namespace}:restore:{uuid.uuid4().hex}"
     node_env = {**os.environ}
 
     saved_state = {}
     with SSE["chat_server"](
-        binary, upstream, mysql_port, redis_port,
+        binary, upstream, databases,
         models=make_models(upstream.server_port, primary_specs),
         namespace=namespace,
         serve_frontend=True,
@@ -383,9 +361,7 @@ def run_browser_flows(binary, backend_name, upstream, mysql_client, mysql_port, 
             "stream": False,
             "content": "legacy prompt",
         })
-        SSE["docker_output"](
-            *mysql_client,
-            "-e",
+        databases.mysql(
             f"UPDATE messages SET model_provider=NULL, model_name=NULL, reasoning_effort=NULL WHERE id={int(leg_reply['assistant_message_id'])};",
         )
 
@@ -471,7 +447,7 @@ def run_browser_flows(binary, backend_name, upstream, mysql_client, mysql_port, 
         ("deepseek", "deepseek-v4-pro", "openai-responses"),
     ]
     with SSE["chat_server"](
-        binary, upstream, mysql_port, redis_port,
+        binary, upstream, databases,
         models=make_models(upstream.server_port, retired_specs),
         namespace=namespace,
         serve_frontend=True,
@@ -492,7 +468,7 @@ def run_browser_flows(binary, backend_name, upstream, mysql_client, mysql_port, 
     print(f"PASS {backend_name}/browser-model-restore", flush=True)
 
 
-def run_backend(backend_name, binary, upstream, mysql_client, mysql_port, redis_port, chromium):
+def run_backend(backend_name, binary, upstream, databases, chromium):
     reported = subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip()
     require(reported == backend_name, f"expected {backend_name} binary, got {reported!r}")
 
@@ -503,14 +479,14 @@ def run_backend(backend_name, binary, upstream, mysql_client, mysql_port, redis_
         ("deepseek", "deepseek-v4-flash", "openai-completions"),
     ]
     with SSE["chat_server"](
-        binary, upstream, mysql_port, redis_port,
+        binary, upstream, databases,
         models=make_models(upstream.server_port, primary_specs),
     ) as chat:
-        verify_api_contract(chat, upstream, mysql_client)
+        verify_api_contract(chat, upstream, databases)
     print(f"PASS {backend_name}/api-history-model-fields", flush=True)
 
     if chromium:
-        run_browser_flows(binary, backend_name, upstream, mysql_client, mysql_port, redis_port, chromium)
+        run_browser_flows(binary, backend_name, upstream, databases, chromium)
     else:
         print(f"SKIP {backend_name}/browser-model-restore (pass --chromium to run browser tests)", flush=True)
 
@@ -528,7 +504,7 @@ def main():
         parser.error("provide at least one of --reactor and --proactor")
 
     with ExitStack() as stack:
-        mysql_client, mysql_port, redis_port = start_mysql_and_redis(stack)
+        databases = SSE["start_databases"](stack)
         upstream = stack.enter_context(ThreadingHTTPServer((HOST, 0), MockUpstream))
         upstream.lock = threading.Lock()
         upstream.calls = []
@@ -541,7 +517,7 @@ def main():
         stack.callback(upstream.shutdown)
 
         for name, binary in binaries:
-            run_backend(name, binary, upstream, mysql_client, mysql_port, redis_port, args.chromium)
+            run_backend(name, binary, upstream, databases, args.chromium)
 
 
 if __name__ == "__main__":

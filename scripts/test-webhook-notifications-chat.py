@@ -17,18 +17,16 @@ import threading
 import time
 import uuid
 
+from regression_databases import docker, start_fault_mysql
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITE = runpy.run_path(str(Path(__file__).with_name("test-sse-idle-timeout.py")))
 NOTIF = runpy.run_path(str(Path(__file__).with_name("test-webhook-notifications.py")))
 
 HOST = SUITE["HOST"]
-DB_PASSWORD = SUITE["DB_PASSWORD"]
 require = SUITE["require"]
 wait_for = SUITE["wait_for"]
-docker = SUITE["docker"]
-docker_output = SUITE["docker_output"]
-published_container = SUITE["published_container"]
 
 mock_feishu = NOTIF["mock_feishu"]
 verify_feishu_signature = NOTIF["verify_feishu_signature"]
@@ -51,28 +49,6 @@ def server_env():
         excluded = f"{HOST},{excluded}" if excluded else HOST
     env["no_proxy"] = env["NO_PROXY"] = excluded
     return env
-
-
-def start_databases_with_handles(stack):
-    mysql = docker_output(
-        "run", "-d", "-p", f"{HOST}::3306",
-        "-e", f"MYSQL_ROOT_PASSWORD={DB_PASSWORD}",
-        "-e", "MYSQL_DATABASE=sse_test",
-        "-e", "MYSQL_USER=sse_test",
-        "-e", f"MYSQL_PASSWORD={DB_PASSWORD}",
-        "mysql:8.4",
-    )
-    stack.callback(docker, "rm", "-f", "-v", mysql)
-    mysql_port = int(docker_output("port", mysql, "3306/tcp").rsplit(":", 1)[1])
-    redis, redis_port = published_container(stack, "redis:8.0-alpine", 6379)
-    mysql_client = (
-        "exec", "-i", "-e", f"MYSQL_PWD={DB_PASSWORD}", mysql,
-        "mysql", "--protocol=tcp", "-h", HOST, "-u", "sse_test", "sse_test",
-    )
-    wait_for("MySQL", 60, lambda: docker(*mysql_client, "-e", "SELECT 1").returncode == 0)
-    docker_output(*mysql_client, input=(ROOT / "backend/db/schema.sql").read_text())
-    wait_for("Redis", 10, lambda: docker("exec", redis, "redis-cli", "ping").stdout.strip() == "PONG")
-    return mysql, mysql_client, mysql_port, redis_port
 
 
 class ModelGate:
@@ -348,8 +324,8 @@ def read_sse_events(wire, started):
             for _, frame in SUITE["frames"](wire, started) if "event" in frame]
 
 
-def build_chat_config(mysql_port, redis_port, model_port, feishu, *, server_overrides=None):
-    cfg = SUITE["server_config"](mysql_port, redis_port, pool_size=4)
+def build_chat_config(databases, model_port, feishu, *, server_overrides=None):
+    cfg = SUITE["server_config"](databases, pool_size=4)
     cfg["server"].update(
         io_threads=1,
         worker_threads=2,
@@ -360,7 +336,7 @@ def build_chat_config(mysql_port, redis_port, model_port, feishu, *, server_over
     )
     if server_overrides:
         cfg["server"].update(server_overrides)
-    ns = f"notify-chat:{uuid.uuid4().hex}"
+    ns = f"{databases.namespace}:notify-chat:{uuid.uuid4().hex}"
     cfg["auth"].update(
         secure_cookie=False,
         key_namespace=f"{ns}:auth",
@@ -430,9 +406,9 @@ def assert_privacy_all(requests):
             require(token not in raw, f"privacy leak: found {token!r} in webhook payload:\n{raw}")
 
 
-def check_upstream_errors_and_timeouts(binary, mysql_port, redis_port, model_port, feishu):
+def check_upstream_errors_and_timeouts(binary, databases, model_port, feishu):
     feishu.clear()
-    cfg = build_chat_config(mysql_port, redis_port, model_port, feishu)
+    cfg = build_chat_config(databases, model_port, feishu)
     with SUITE["server_process"](binary, cfg, env=server_env()) as (port, process, _):
         wait_for_server(port, process)
         chat = ChatClient(port)
@@ -562,10 +538,10 @@ def check_upstream_errors_and_timeouts(binary, mysql_port, redis_port, model_por
         assert_privacy_all(feishu.requests())
 
 
-def check_model_queue_full(binary, mysql_port, redis_port, model, feishu):
+def check_model_queue_full(binary, databases, model, feishu):
     feishu.clear()
     cfg = build_chat_config(
-        mysql_port, redis_port, model.server_port, feishu,
+        databases, model.server_port, feishu,
         server_overrides={"worker_threads": 1, "model_queue_size": 1},
     )
     with SUITE["server_process"](binary, cfg, env=server_env()) as (port, process, _):
@@ -646,10 +622,10 @@ def check_model_queue_full(binary, mysql_port, redis_port, model, feishu):
         assert_privacy_all(feishu.requests())
 
 
-def check_lease_lost(binary, mysql_client, mysql_port, redis_port, model, feishu):
+def check_lease_lost(binary, databases, model, feishu):
     feishu.clear()
     cfg = build_chat_config(
-        mysql_port, redis_port, model.server_port, feishu,
+        databases, model.server_port, feishu,
         server_overrides={"worker_threads": 2, "generation_lease_ms": 1500},
     )
     with SUITE["server_process"](binary, cfg, env=server_env()) as (port, process, _):
@@ -700,7 +676,7 @@ def check_lease_lost(binary, mysql_client, mysql_port, redis_port, model, feishu
             user_id = meta_holder["meta"]["user_message_id"]
 
             # Force lease expiration and let Task B take over the conversation.
-            docker_output(*mysql_client, "-e", f"UPDATE conversations SET generation_deadline = 1 WHERE id = {int(conv)};")
+            databases.mysql(f"UPDATE conversations SET generation_deadline = 1 WHERE id = {int(conv)};")
             reply_b, _ = chat.api("/api/chat", 200, {
                 "conversation_id": conv,
                 "request_id": uuid.uuid4().hex,
@@ -739,10 +715,10 @@ def check_lease_lost(binary, mysql_client, mysql_port, redis_port, model, feishu
         assert_privacy_all(feishu.requests())
 
 
-def check_reply_save_failed(binary, mysql_container, mysql_client, mysql_port, redis_port, model, feishu):
+def check_reply_save_failed(binary, databases, model, feishu):
     feishu.clear()
     cfg = build_chat_config(
-        mysql_port, redis_port, model.server_port, feishu,
+        databases, model.server_port, feishu,
         server_overrides={"worker_threads": 2, "generation_lease_ms": 10000},
     )
     cfg["mysql"]["connect_timeout_seconds"] = 1
@@ -829,7 +805,7 @@ def check_reply_save_failed(binary, mysql_container, mysql_client, mysql_port, r
             require(gate_json.started.wait(5), "non-stream request did not reach upstream")
 
             # Stop MySQL mid-generation so progress save & final finish both fail cleanly.
-            docker_output("stop", "-t", "2", mysql_container)
+            docker("stop", "-t", "2", databases.mysql_container)
             gate_stream.release.set()
             gate_json.release.set()
 
@@ -846,8 +822,6 @@ def check_reply_save_failed(binary, mysql_container, mysql_client, mysql_port, r
             gate_json.release.set()
             t1.join(timeout=5)
             t2.join(timeout=5)
-            docker_output("start", mysql_container)
-            wait_for("MySQL restarted", 60, lambda: docker(*mysql_client, "-e", "SELECT 1").returncode == 0)
 
         wait_for("2 reply_save_failed critical alerts", 5, lambda: len(feishu.requests("/hook/critical")) >= 2)
         time.sleep(0.3)
@@ -868,12 +842,9 @@ def check_reply_save_failed(binary, mysql_container, mysql_client, mysql_port, r
                 f"save failure must not emit bogus upstream_model_failed warnings: {feishu.requests('/hook/warning')!r}")
         assert_privacy_all(feishu.requests())
 
-    return int(docker_output("port", mysql_container, "3306/tcp").rsplit(":", 1)[1])
-
-
-def check_filtered_non_alerts(binary, mysql_port, redis_port, model, feishu):
+def check_filtered_non_alerts(binary, databases, model, feishu):
     feishu.clear()
-    cfg = build_chat_config(mysql_port, redis_port, model.server_port, feishu)
+    cfg = build_chat_config(databases, model.server_port, feishu)
     with SUITE["server_process"](binary, cfg, env=server_env()) as (port, process, _):
         wait_for_server(port, process)
         chat = ChatClient(port)
@@ -987,6 +958,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for backend in ("reactor", "proactor"):
         parser.add_argument(f"--{backend}", type=Path, help=f"path to the {backend} server")
+    parser.add_argument("--case", choices=["reply-save-failed"], help="run the isolated MySQL outage case")
     args = parser.parse_args()
     servers = {}
     for backend in ("reactor", "proactor"):
@@ -1000,22 +972,24 @@ def main():
         require(actual == backend, f"expected {backend} server, got {actual}")
 
     with ExitStack() as stack:
-        mysql_container, mysql_client, mysql_port, redis_port = start_databases_with_handles(stack)
+        databases = SUITE["start_databases"](stack)
         model = stack.enter_context(mock_model_server())
         feishu = stack.enter_context(mock_feishu())
         for backend, binary in servers.items():
-            check_upstream_errors_and_timeouts(binary, mysql_port, redis_port, model.server_port, feishu)
+            if args.case == "reply-save-failed":
+                with ExitStack() as outage:
+                    fault = start_fault_mysql(outage, databases)
+                    check_reply_save_failed(binary, fault, model, feishu)
+                print(f"PASS {backend}/reply_save_failed", flush=True)
+                continue
+            check_upstream_errors_and_timeouts(binary, databases, model.server_port, feishu)
             print(f"PASS {backend}/upstream errors and timeouts", flush=True)
-            check_model_queue_full(binary, mysql_port, redis_port, model, feishu)
+            check_model_queue_full(binary, databases, model, feishu)
             print(f"PASS {backend}/model worker_queue_full", flush=True)
-            check_lease_lost(binary, mysql_client, mysql_port, redis_port, model, feishu)
+            check_lease_lost(binary, databases, model, feishu)
             print(f"PASS {backend}/generation_lease_lost", flush=True)
-            check_filtered_non_alerts(binary, mysql_port, redis_port, model, feishu)
+            check_filtered_non_alerts(binary, databases, model, feishu)
             print(f"PASS {backend}/filtered non-alerts (Cancelled/ContextLength/ReasoningPrefix)", flush=True)
-            mysql_port = check_reply_save_failed(
-                binary, mysql_container, mysql_client, mysql_port, redis_port, model, feishu
-            )
-            print(f"PASS {backend}/reply_save_failed", flush=True)
 
 
 if __name__ == "__main__":

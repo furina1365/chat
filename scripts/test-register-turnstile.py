@@ -27,7 +27,6 @@ spec = importlib.util.spec_from_file_location(
 sse = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sse)
 quota = runpy.run_path(str(Path(__file__).with_name("test-personal-token-quota.py")))
-redis_command = runpy.run_path(str(Path(__file__).with_name("test-site-token-quota.py")))["redis_command"]
 
 PASSWORD = "isolated registration regression password"
 SITE_KEY = "fixture-site-key"
@@ -111,8 +110,8 @@ def fixture(server):
             thread.join()
 
 
-def server_config(ports):
-    config = sse.server_config(*ports, pool_size=4)
+def server_config(databases):
+    config = sse.server_config(databases, pool_size=4)
     config["server"].update(io_threads=2, business_threads=1)
     config["auth"]["key_namespace"] += ":turnstile-test:" + uuid.uuid4().hex
     return config
@@ -138,8 +137,8 @@ def registration():
     return {"username": "turnstile_" + uuid.uuid4().hex[:14], "password": PASSWORD}
 
 
-def registration_without_challenge_signs_in(binary, ports, env):
-    config = server_config(ports)
+def registration_without_challenge_signs_in(binary, databases, env):
+    config = server_config(databases)
     config["auth"].pop("turnstile", None)
     with sse.server_process(binary, config, env=env) as (port, process, _):
         client = chat_ready(port, process)
@@ -149,7 +148,7 @@ def registration_without_challenge_signs_in(binary, ports, env):
         assert_signed_in(client, registration(), "not_requested")
 
 
-def registration_email_can_be_bound(binary, ports, env):
+def registration_email_can_be_bound(binary, databases, env):
     with tempfile.TemporaryDirectory(prefix="chat-registration-smtp-") as directory:
         certificate = Path(directory) / "certificate.pem"
         key = Path(directory) / "key.pem"
@@ -161,7 +160,7 @@ def registration_email_can_be_bound(binary, ports, env):
         server = socketserver.ThreadingTCPServer((sse.HOST, 0), SmtpInbox)
         server.socket = tls.wrap_socket(server.socket, server_side=True)
         with fixture(server) as inbox:
-            config = server_config(ports)
+            config = server_config(databases)
             config["email"]["smtp"].update(host=sse.HOST, port=inbox.server_address[1], ca_file=str(certificate),
                                            from_address="sender@example.test")
             with sse.server_process(binary, config, env=env) as (port, process, _):
@@ -175,8 +174,8 @@ def registration_email_can_be_bound(binary, ports, env):
                 assert bound["user"]["email"] == email, bound
 
 
-def enabled_config(ports):
-    config = server_config(ports)
+def enabled_config(databases):
+    config = server_config(databases)
     config["auth"]["turnstile"] = {
         "enabled": True,
         "site_key": SITE_KEY,
@@ -187,7 +186,7 @@ def enabled_config(ports):
     return config
 
 
-def configuration_validation(binary, ports, env):
+def configuration_validation(binary, databases, env):
     for field, values in {
         "site_key": ("", "with whitespace"),
         "secret_key": ("", "with whitespace"),
@@ -195,7 +194,7 @@ def configuration_validation(binary, ports, env):
         "timeout_ms": (1, 30001, 1000.5),
     }.items():
         for value in values:
-            config = enabled_config(ports)
+            config = enabled_config(databases)
             config["auth"]["turnstile"][field] = value
             with sse.server_process(binary, config, env=env) as (_, process, log):
                 assert process.wait(timeout=5) == 1
@@ -204,8 +203,8 @@ def configuration_validation(binary, ports, env):
                 assert f"auth.turnstile.{field}" in output and SECRET not in output, output
 
 
-def closed_and_rate_limited(binary, ports, env, siteverify):
-    config = enabled_config(ports)
+def closed_and_rate_limited(binary, databases, env, siteverify):
+    config = enabled_config(databases)
     config["auth"]["registration_enabled"] = False
     with sse.server_process(binary, config, env=env) as (port, process, _):
         client = chat_ready(port, process)
@@ -213,7 +212,7 @@ def closed_and_rate_limited(binary, ports, env, siteverify):
         assert public["registration_enabled"] is False
         assert_rejected(client, {**registration(), "turnstile_token": "closed"}, 403, "registration_closed")
 
-    config = enabled_config(ports)
+    config = enabled_config(databases)
     config["auth"]["operation_attempts"] = 1
     with sse.server_process(binary, config, env=env) as (port, process, _):
         client = chat_ready(port, process)
@@ -222,12 +221,14 @@ def closed_and_rate_limited(binary, ports, env, siteverify):
     assert all(token.startswith("login-") for token in siteverify.tokens), siteverify.tokens
 
 
-def enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp, model):
-    config = enabled_config(ports)
+def enabled_registration_requires_challenge(binary, databases, env, siteverify, smtp, model):
+    config = enabled_config(databases)
     config["auth"]["turnstile"]["chat"] = {"credential_max_generations": 1}
     config["email"]["smtp"].update(host=sse.HOST, port=smtp.server_address[1], from_address="sender@example.test")
     config["models"] = [{**sse.model_config("deepseek-flash", model.server_port, 10), "provider": "deepseek"}]
-    with sse.server_process(binary, config, env=env) as (port, process, log):
+    with databases.redis_acl_user() as redis_user, ExitStack() as stack:
+        config["redis"].update(redis_user)
+        port, process, log = stack.enter_context(sse.server_process(binary, config, env=env))
         client = chat_ready(port, process)
         public, _ = client.api("/api/auth/config", 200)
         assert public == {"registration_enabled": True,
@@ -290,11 +291,11 @@ def enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp
         assert SECRET not in output and accepted["turnstile_token"] not in output, "verification secret or token in logs"
 
         partial = {**registration(), "turnstile_token": "valid-session-unavailable"}
-        assert redis_command(ports[1], "ACL", "SETUSER", "default", "-hset") == b"+OK"
+        databases.redis("ACL", "SETUSER", redis_user["username"], "-hset")
         try:
             result, cookie = client.api("/api/auth/register", 503, partial)
         finally:
-            assert redis_command(ports[1], "ACL", "SETUSER", "default", "+hset") == b"+OK"
+            databases.redis("ACL", "SETUSER", redis_user["username"], "+hset")
         assert result["code"] == "registration_session_failed" and "session_id" not in result, result
         assert result["user"]["username"] == partial["username"] and result["email_delivery"] == "not_requested", result
         assert cookie is None, cookie
@@ -368,7 +369,7 @@ def main():
         actual = subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip()
         assert actual == name.lower(), f"expected {name}, found {actual}"
     with ExitStack() as stack:
-        ports = sse.start_databases(stack)
+        databases = sse.start_databases(stack)
         for name, binary in binaries:
             with quota["model_server"]() as model, \
                     fixture(ThreadingHTTPServer((sse.HOST, 0), Siteverify)) as siteverify, \
@@ -379,13 +380,13 @@ def main():
                 siteverify.release = threading.Event()
                 smtp.attempted = threading.Event()
                 env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(siteverify.server_address[1])}
-                registration_without_challenge_signs_in(binary, ports, env)
+                registration_without_challenge_signs_in(binary, databases, env)
                 assert not siteverify.tokens, siteverify.tokens
                 if not args.default_only:
-                    configuration_validation(binary, ports, env)
-                    closed_and_rate_limited(binary, ports, env, siteverify)
-                    enabled_registration_requires_challenge(binary, ports, env, siteverify, smtp, model)
-                    registration_email_can_be_bound(binary, ports, env)
+                    configuration_validation(binary, databases, env)
+                    closed_and_rate_limited(binary, databases, env, siteverify)
+                    enabled_registration_requires_challenge(binary, databases, env, siteverify, smtp, model)
+                    registration_email_can_be_bound(binary, databases, env)
             print(f"{name}: registration Turnstile passed", flush=True)
 
 

@@ -182,12 +182,13 @@ def overlapping_switch(port, process, siteverify, late_kind):
     check_account(winner, winner_name)
 
 
-def lost_redis_outcome(binary, ports, model, env):
+def lost_redis_outcome(binary, databases, model, env):
     with REGISTRATION["fixture"](ThreadingTCPServer((SSE.HOST, 0), RedisSessionOutcomeGate)) as redis:
-        redis.redis_port = ports[1]
+        redis.redis_port = databases.redis_port
         redis.lock = threading.Lock()
         redis.faults = []
-        config = CREDENTIAL["configuration"]((ports[0], redis.server_address[1]), model)
+        config = CREDENTIAL["configuration"](databases, model)
+        config["redis"]["port"] = redis.server_address[1]
         with SSE.server_process(binary, config, env=env) as (port, process, _):
             client = REGISTRATION["chat_ready"](port, process)
             first, target = register(client, protected=True), register(client, protected=True)
@@ -212,8 +213,8 @@ def lost_redis_outcome(binary, ports, model, env):
                 check_account(client, username)
 
 
-def browser_scenarios(binary, name, ports, model, env, chromium, *, scenario=None):
-    config = CREDENTIAL["configuration"](ports, model, enabled=False)
+def browser_scenarios(binary, name, databases, model, env, chromium, *, scenario=None):
+    config = CREDENTIAL["configuration"](databases, model, enabled=False)
     config["auth"]["secure_cookie"] = False
     if scenario == "legacy":
         config["auth"]["session_idle_seconds"] = 5
@@ -242,7 +243,7 @@ def main():
     if not binaries:
         parser.error("pass --reactor and/or --proactor")
     with ExitStack() as stack:
-        ports = SSE.start_databases(stack)
+        databases = SSE.start_databases(stack)
         fixture = REGISTRATION["fixture"]
         with CREDENTIAL["QUOTA"]["model_server"]() as model, \
                 fixture(ThreadingHTTPServer((SSE.HOST, 0), CREDENTIAL["Siteverify"])) as siteverify:
@@ -251,7 +252,7 @@ def main():
             for name, binary in binaries:
                 assert subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip() == name
                 if not args.browser_only:
-                    config = CREDENTIAL["configuration"](ports, model)
+                    config = CREDENTIAL["configuration"](databases, model)
                     configure_admin(config)
                     with SSE.server_process(binary, config, env=env) as (port, process, _):
                         session_isolation(port, process)
@@ -263,12 +264,12 @@ def main():
                     with SSE.server_process(binary, config, env=env) as (port, process, _):
                         idle_expiry(port, process)
                     print(f"PASS {name}/account-switch-idle-expiry", flush=True)
-                    lost_redis_outcome(binary, ports, model, env)
+                    lost_redis_outcome(binary, databases, model, env)
                     print(f"PASS {name}/account-switch-redis-outcome-unknown", flush=True)
                 if args.chromium:
-                    browser_scenarios(binary, name, ports, model, env, args.chromium, scenario="drafts")
-                    browser_scenarios(binary, name, ports, model, env, args.chromium)
-                    browser_scenarios(binary, name, ports, model, env, args.chromium, scenario="legacy")
+                    browser_scenarios(binary, name, databases, model, env, args.chromium, scenario="drafts")
+                    browser_scenarios(binary, name, databases, model, env, args.chromium)
+                    browser_scenarios(binary, name, databases, model, env, args.chromium, scenario="legacy")
 
 
 if __name__ == "__main__":

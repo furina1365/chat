@@ -137,9 +137,9 @@ def check_all(chat):
     check_recovery(chat)
 
 
-def run_backend(name, binary, model, ports):
+def run_backend(name, binary, model, databases):
     try:
-        with SUITE["chat_server"](binary, model, *ports) as chat:
+        with SUITE["chat_server"](binary, model, databases) as chat:
             check_all(chat)
         print(f"PASS {name}/context-length-exceeded", flush=True)
         return 0
@@ -162,8 +162,8 @@ def main():
         if result.stdout.strip() != name:
             parser.error(f"--{name} expects a {name} binary, got {result.stdout.strip()!r}")
     with ExitStack() as stack, model_server() as model, ThreadPoolExecutor(max_workers=2) as pool:
-        ports = SUITE["start_databases"](stack)
-        futures = [pool.submit(run_backend, name, binary, model, ports) for name, binary in backends.items()]
+        databases = SUITE["start_databases"](stack)
+        futures = [pool.submit(run_backend, name, binary, model, databases) for name, binary in backends.items()]
         failures = sum(future.result() for future in futures)
     print(f"{2 - failures} passed, {failures} failed")
     return int(failures > 0)

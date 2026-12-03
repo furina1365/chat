@@ -20,15 +20,10 @@ import threading
 import time
 import uuid
 
-ROOT = Path(__file__).resolve().parents[1]
 SUITE = runpy.run_path(str(Path(__file__).with_name("test-sse-idle-timeout.py")))
 HOST = SUITE["HOST"]
-DB_PASSWORD = SUITE["DB_PASSWORD"]
 require = SUITE["require"]
 wait_for = SUITE["wait_for"]
-docker = SUITE["docker"]
-docker_output = SUITE["docker_output"]
-published_container = SUITE["published_container"]
 
 LEASE_MS = 3000
 OVER_LEASE_SECONDS = 4.6
@@ -44,25 +39,6 @@ CASES = (
     "stale-takeover-finish",
     "config-validation",
 )
-
-
-def start_databases_with_handles(stack):
-    mysql, mysql_port = published_container(
-        stack, "mysql:8.4", 3306,
-        "-e", f"MYSQL_ROOT_PASSWORD={DB_PASSWORD}",
-        "-e", "MYSQL_DATABASE=sse_test",
-        "-e", "MYSQL_USER=sse_test",
-        "-e", f"MYSQL_PASSWORD={DB_PASSWORD}",
-    )
-    redis, redis_port = published_container(stack, "redis:8.0-alpine", 6379)
-    mysql_client = (
-        "exec", "-i", "-e", f"MYSQL_PWD={DB_PASSWORD}", mysql,
-        "mysql", "--protocol=tcp", "-h", HOST, "-u", "sse_test", "sse_test",
-    )
-    wait_for("MySQL", 60, lambda: docker(*mysql_client, "-e", "SELECT 1").returncode == 0)
-    docker_output(*mysql_client, input=(ROOT / "backend/db/schema.sql").read_text())
-    wait_for("Redis", 10, lambda: docker("exec", redis, "redis-cli", "ping").stdout.strip() == "PONG")
-    return mysql_client, mysql_port, redis_port
 
 
 class Scenario:
@@ -230,18 +206,15 @@ class ChatClient:
                 yield peer, wire, started
 
 
-def build_config(port, model_port, mysql_port, redis_port, namespace, *, server_options=None):
-    config = json.loads((ROOT / "config.json.example").read_text())
+def build_config(port, model_port, databases, namespace, *, server_options=None):
+    config = SUITE["server_config"](databases, pool_size=4)
     config["server"].update(
         host=HOST, port=port, io_threads=2, worker_threads=4, business_threads=2,
         generation_lease_ms=LEASE_MS,
     )
     if server_options:
         config["server"].update(server_options)
-    config["mysql"].update(
-        port=mysql_port, database="sse_test", username="sse_test", password=DB_PASSWORD, pool_size=6
-    )
-    config["redis"].update(port=redis_port, pool_size=4)
+    config["mysql"]["pool_size"] = 6
     config["auth"].update(
         secure_cookie=False,
         key_namespace=f"{namespace}:auth",
@@ -271,13 +244,13 @@ def server_env():
 
 
 @contextmanager
-def start_server(binary, model, mysql_port, redis_port, *, namespace=None, server_options=None, cookie=None):
-    ns = namespace or f"lease-test:{uuid.uuid4().hex}"
+def start_server(binary, model, databases, *, namespace=None, server_options=None, cookie=None):
+    ns = namespace or f"{databases.namespace}:lease:{uuid.uuid4().hex}"
     with tempfile.TemporaryDirectory(prefix="chat-lease-") as directory:
         with socket.socket() as reservation:
             reservation.bind((HOST, 0))
             port = reservation.getsockname()[1]
-        config = build_config(port, model.server_port, mysql_port, redis_port, ns, server_options=server_options)
+        config = build_config(port, model.server_port, databases, ns, server_options=server_options)
         (Path(directory) / "config.json").write_text(json.dumps(config))
         with tempfile.TemporaryFile(mode="w+t") as log:
             process = subprocess.Popen([binary], cwd=directory, env=server_env(), stdout=log, stderr=subprocess.STDOUT)
@@ -419,8 +392,8 @@ def case_non_stream(chat, model):
     return f"JSON 200 at {elapsed:.2f}s"
 
 
-def case_queued_request(binary, model, mysql_port, redis_port):
-    with start_server(binary, model, mysql_port, redis_port, server_options={"worker_threads": 1}) as chat:
+def case_queued_request(binary, model, databases):
+    with start_server(binary, model, databases, server_options={"worker_threads": 1}) as chat:
         key1 = f"q1-{uuid.uuid4().hex}"
         key2 = f"q2-{uuid.uuid4().hex}"
         s1 = model.scenarios[key1] = Scenario("silent", delay=OVER_LEASE_SECONDS, reply="first")
@@ -456,14 +429,14 @@ def case_queued_request(binary, model, mysql_port, redis_port):
         return f"queued request waited >{LEASE_MS}ms and completed at {r2[-1][0]:.2f}s"
 
 
-def case_crash_recovery(binary, model, mysql_port, redis_port):
-    ns = f"lease-crash:{uuid.uuid4().hex}"
+def case_crash_recovery(binary, model, databases):
+    ns = f"{databases.namespace}:lease-crash:{uuid.uuid4().hex}"
     key1 = f"crash-{uuid.uuid4().hex}"
     s1 = Scenario("gate", reply="never", partial=("partial-", "before-crash"))
     s2 = Scenario("non-stream", delay=0.05, reply="recovered")
     model.scenarios[key1] = [s1, s2]
 
-    with start_server(binary, model, mysql_port, redis_port, namespace=ns) as chat:
+    with start_server(binary, model, databases, namespace=ns) as chat:
         cookie = chat.cookie
         conv = create_conversation(chat, "crash-recovery")
         with chat.stream_request({
@@ -487,7 +460,7 @@ def case_crash_recovery(binary, model, mysql_port, redis_port):
             chat.process.wait(timeout=5)
 
     # Restart a fresh instance sharing MySQL + Redis + session namespace.
-    with start_server(binary, model, mysql_port, redis_port, namespace=ns, cookie=cookie) as recovered:
+    with start_server(binary, model, databases, namespace=ns, cookie=cookie) as recovered:
         remaining = (LEASE_MS / 1000.0 + 0.4) - (time.monotonic() - killed_at)
         if remaining > 0:
             time.sleep(remaining)
@@ -535,7 +508,7 @@ def case_cancel_release(chat, model):
     return f"cancelled and cleared in {latency:.3f}s (< lease {LEASE_MS}ms)"
 
 
-def case_stale_takeover(chat, model, mysql_client, *, trigger_via_finish):
+def case_stale_takeover(chat, model, databases, *, trigger_via_finish):
     key_a = f"stale-a-{uuid.uuid4().hex}"
     sa = Scenario("gate", reply="stale-reply")
     sb = Scenario("non-stream", delay=0.05, reply="new-reply")
@@ -567,7 +540,7 @@ def case_stale_takeover(chat, model, mysql_client, *, trigger_via_finish):
         assistant_a_id = meta_holder["meta"]["assistant_message_id"]
 
         # Simulate lease expiry (e.g. partition / pause) and takeover by Task B.
-        docker_output(*mysql_client, "-e", f"UPDATE conversations SET generation_deadline = 1 WHERE id = {int(conv)};")
+        databases.mysql(f"UPDATE conversations SET generation_deadline = 1 WHERE id = {int(conv)};")
         reply_b, _ = chat.api("/api/chat", 200, {
             "conversation_id": conv, "request_id": uuid.uuid4().hex,
             "provider": "local-test", "model": "lease-model", "stream": False,
@@ -611,11 +584,11 @@ def case_stale_takeover(chat, model, mysql_client, *, trigger_via_finish):
     return f"stale Task A rejected ({'finish' if trigger_via_finish else 'renew'} path), Task B intact"
 
 
-def case_config_validation(binary, model, mysql_port, redis_port):
+def case_config_validation(binary, model, databases):
     for bad in (0, -1, 500, 999, "3000", True, 1000.5):
         with tempfile.TemporaryDirectory(prefix="chat-lease-cfg-") as directory:
-            config = build_config(53499, model.server_port, mysql_port, redis_port,
-                                  f"cfg:{uuid.uuid4().hex}", server_options={"generation_lease_ms": bad})
+            config = build_config(53499, model.server_port, databases,
+                                  f"{databases.namespace}:cfg:{uuid.uuid4().hex}", server_options={"generation_lease_ms": bad})
             (Path(directory) / "config.json").write_text(json.dumps(config))
             result = subprocess.run([binary], cwd=directory, env=server_env(),
                                     capture_output=True, text=True, timeout=5)
@@ -628,7 +601,7 @@ def case_config_validation(binary, model, mysql_port, redis_port):
         with socket.socket() as reservation:
             reservation.bind((HOST, 0))
             port = reservation.getsockname()[1]
-        config = build_config(port, model.server_port, mysql_port, redis_port, f"cfg:{uuid.uuid4().hex}")
+        config = build_config(port, model.server_port, databases, f"{databases.namespace}:cfg:{uuid.uuid4().hex}")
         config["server"].pop("generation_lease_ms")
         (Path(directory) / "config.json").write_text(json.dumps(config))
         proc = subprocess.Popen([binary], cwd=directory, env=server_env(),
@@ -649,18 +622,18 @@ def case_config_validation(binary, model, mysql_port, redis_port):
     return "invalid generation_lease_ms rejected, omitted defaults cleanly"
 
 
-def run_backend(name, binary, mysql_client, mysql_port, redis_port, cases):
-    with model_server() as model, start_server(binary, model, mysql_port, redis_port) as chat:
+def run_backend(name, binary, databases, cases):
+    with model_server() as model, start_server(binary, model, databases) as chat:
         checks = {
             "silent-stream": lambda: case_silent_stream(chat, model),
             "heartbeat-stream": lambda: case_heartbeat_stream(chat, model),
             "non-stream": lambda: case_non_stream(chat, model),
-            "queued-request": lambda: case_queued_request(binary, model, mysql_port, redis_port),
-            "crash-recovery": lambda: case_crash_recovery(binary, model, mysql_port, redis_port),
+            "queued-request": lambda: case_queued_request(binary, model, databases),
+            "crash-recovery": lambda: case_crash_recovery(binary, model, databases),
             "cancel-release": lambda: case_cancel_release(chat, model),
-            "stale-takeover-renew": lambda: case_stale_takeover(chat, model, mysql_client, trigger_via_finish=False),
-            "stale-takeover-finish": lambda: case_stale_takeover(chat, model, mysql_client, trigger_via_finish=True),
-            "config-validation": lambda: case_config_validation(binary, model, mysql_port, redis_port),
+            "stale-takeover-renew": lambda: case_stale_takeover(chat, model, databases, trigger_via_finish=False),
+            "stale-takeover-finish": lambda: case_stale_takeover(chat, model, databases, trigger_via_finish=True),
+            "config-validation": lambda: case_config_validation(binary, model, databases),
         }
         failures = 0
         with ThreadPoolExecutor(max_workers=min(4, len(cases))) as pool:
@@ -698,11 +671,11 @@ def main():
 
     cases = tuple(dict.fromkeys(args.case)) if args.case else CASES
     with ExitStack() as stack:
-        mysql_client, mysql_port, redis_port = start_databases_with_handles(stack)
+        databases = SUITE["start_databases"](stack)
         failures = 0
         for name, binary in servers.items():
             try:
-                failures += run_backend(name, binary, mysql_client, mysql_port, redis_port, cases)
+                failures += run_backend(name, binary, databases, cases)
             except Exception as error:
                 print(f"FAIL {name} setup: {error}", flush=True)
                 failures += len(cases)

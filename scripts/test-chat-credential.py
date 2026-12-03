@@ -26,7 +26,6 @@ HERE = Path(__file__).parent
 REGISTRATION = runpy.run_path(str(HERE / "test-register-turnstile.py"))
 ADMIN = runpy.run_path(str(HERE / "test-admin-turnstile.py"))
 QUOTA = runpy.run_path(str(HERE / "test-personal-token-quota.py"))
-SITE_QUOTA = runpy.run_path(str(HERE / "test-site-token-quota.py"))
 SSE = REGISTRATION["sse"]
 HOST = SSE.HOST
 
@@ -96,8 +95,8 @@ class RedisAdmissionGate(StreamRequestHandler):
                 relay.join()
 
 
-def configuration(ports, model, *, enabled=True, ttl=30, uses=2):
-    config = REGISTRATION["enabled_config"](ports)
+def configuration(databases, model, *, enabled=True, ttl=30, uses=2):
+    config = REGISTRATION["enabled_config"](databases)
     config["auth"]["turnstile"].update(enabled=enabled, chat={
         "credential_ttl_seconds": ttl, "credential_max_generations": uses,
     })
@@ -139,8 +138,8 @@ def assert_chat_rejected(client, body, status=403, code="chat_credential_require
     assert data["code"] == code, data
 
 
-def first_admission(binary, ports, env, model, siteverify):
-    config = configuration(ports, model)
+def first_admission(binary, databases, env, model, siteverify):
+    config = configuration(databases, model)
     config["auth"]["turnstile"].pop("chat")
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
@@ -160,9 +159,9 @@ def first_admission(binary, ports, env, model, siteverify):
         assert 1790 <= credential["expires_in"] <= 1800 and credential["max_generations"] == 10, credential
 
 
-def pre_upgrade_session(binary, ports, env, model, siteverify):
-    config = configuration(ports, model, enabled=False)
-    config["auth"]["admin_password_hash"] = ADMIN["configuration"](ports)["auth"]["admin_password_hash"]
+def pre_upgrade_session(binary, databases, env, model, siteverify):
+    config = configuration(databases, model, enabled=False)
+    config["auth"]["admin_password_hash"] = ADMIN["configuration"](databases)["auth"]["admin_password_hash"]
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         sign_in(client)
@@ -175,7 +174,7 @@ def pre_upgrade_session(binary, ports, env, model, siteverify):
     legacy_token = "a" * 64
     legacy_digest = sha256(legacy_token.encode()).hexdigest()
     legacy_key = f'{config["auth"]["key_namespace"]}:chat-credential:{legacy_digest}'
-    assert REGISTRATION["redis_command"](ports[1], "SET", legacy_key, session["session_id"] + ":5", "EX", "600") == b"+OK"
+    assert databases.redis("SET", legacy_key, session["session_id"] + ":5", "EX", "600") == "OK"
     config["auth"]["turnstile"]["enabled"] = True
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         tab = REGISTRATION["chat_ready"](port, process)
@@ -201,10 +200,10 @@ def pre_upgrade_session(binary, ports, env, model, siteverify):
         assert tab.api("/api/auth/me", 200)[0] == session
 
 
-def public_config(binary, ports, env, model, siteverify):
-    admin_hash = ADMIN["configuration"](ports)["auth"]["admin_password_hash"]
+def public_config(binary, databases, env, model, siteverify):
+    admin_hash = ADMIN["configuration"](databases)["auth"]["admin_password_hash"]
     for enabled in (False, True):
-        config = configuration(ports, model, enabled=enabled, uses=1)
+        config = configuration(databases, model, enabled=enabled, uses=1)
         config["auth"]["admin_password_hash"] = admin_hash
         body = REGISTRATION["registration"]()
         login = {"identifier": body["username"], "password": body["password"]}
@@ -252,17 +251,17 @@ def public_config(binary, ports, env, model, siteverify):
             REGISTRATION["assert_registration_error"](client, REGISTRATION["registration"](), 403, "registration_closed")
 
 
-def invalid_config(binary, ports, env, model, _):
+def invalid_config(binary, databases, env, model, _):
     for field in ("credential_ttl_seconds", "credential_max_generations"):
         for value in (0, -1, 1.5, "1"):
-            config = configuration(ports, model)
+            config = configuration(databases, model)
             config["auth"]["turnstile"]["chat"][field] = value
             with SSE.server_process(binary, config, env=env) as (_, process, log):
                 assert process.wait(timeout=5) == 1
                 log.seek(0)
                 assert f"auth.turnstile.chat.{field}" in log.read()
     for field, value in (("site_key", ""), ("secret_key", ""), ("expected_hostnames", []), ("timeout_ms", 0)):
-        config = configuration(ports, model)
+        config = configuration(databases, model)
         config["auth"]["turnstile"][field] = value
         with SSE.server_process(binary, config, env=env) as (_, process, log):
             assert process.wait(timeout=5) == 1
@@ -270,9 +269,9 @@ def invalid_config(binary, ports, env, model, _):
             assert f"auth.turnstile.{field}" in log.read()
 
 
-def legacy_config_error(binary, ports, env, model, _):
+def legacy_config_error(binary, databases, env, model, _):
     for old_setting in (False, True):
-        config = configuration(ports, model)
+        config = configuration(databases, model)
         config["auth"]["turnstile"]["chat"]["enabled"] = old_setting
         with SSE.server_process(binary, config, env=env) as (_, process, log):
             assert process.wait(timeout=5) == 1
@@ -292,8 +291,8 @@ def post(client, path, request):
         connection.close()
 
 
-def signing_and_sessions(binary, ports, env, model, siteverify):
-    config = configuration(ports, model, uses=2)
+def signing_and_sessions(binary, databases, env, model, siteverify):
+    config = configuration(databases, model, uses=2)
     with SSE.server_process(binary, config, env=env) as (port, process, log):
         client = REGISTRATION["chat_ready"](port, process)
         username = sign_in(client)
@@ -363,8 +362,8 @@ def signing_and_sessions(binary, ports, env, model, siteverify):
         assert REGISTRATION["SECRET"] not in log.read()
 
 
-def fixed_expiry(binary, ports, env, model, _):
-    config = configuration(ports, model, ttl=3, uses=4)
+def fixed_expiry(binary, databases, env, model, _):
+    config = configuration(databases, model, ttl=3, uses=4)
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         sign_in(client)
@@ -404,8 +403,8 @@ def fixed_expiry(binary, ports, env, model, _):
         assert model.calls["after-expiry"] == 1 and model.calls["continued-capped"] == 1 and model.calls["capped"] == 2, model.calls
 
 
-def simultaneous_admissions(binary, ports, env, model, _):
-    config = configuration(ports, model, uses=1)
+def simultaneous_admissions(binary, databases, env, model, _):
+    config = configuration(databases, model, uses=1)
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         sign_in(client)
@@ -440,8 +439,8 @@ def simultaneous_admissions(binary, ports, env, model, _):
         assert_chat_rejected(client, question(client, "renewal-exhausted"))
 
 
-def queue_and_history(binary, ports, env, model, _):
-    config = configuration(ports, model, uses=4)
+def queue_and_history(binary, databases, env, model, _):
+    config = configuration(databases, model, uses=4)
     config["server"].update(worker_threads=1, model_queue_size=1)
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
@@ -488,8 +487,8 @@ def queue_and_history(binary, ports, env, model, _):
         assert model.calls["queue-full"] == 1 and model.calls["continued-capped"] == 1 and not model.calls["exhausted"], model.calls
 
 
-def quota_retry(binary, ports, env, model, _):
-    config = configuration(ports, model, uses=1)
+def quota_retry(binary, databases, env, model, _):
+    config = configuration(databases, model, uses=1)
     config["server"].update(worker_threads=1, site_token_quota=36)
     with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
@@ -520,12 +519,11 @@ def quota_retry(binary, ports, env, model, _):
         assert_chat_rejected(client, held, 429, "site_token_quota_exceeded")
         assert not model.calls["held-by-quota"], model.calls
         scope = f'{config["auth"]["key_namespace"]}:token-quota:site'
-        redis = SITE_QUOTA["redis_command"]
-        redis(ports[1], "DEL", f"{scope}:times", f"{scope}:records")
+        databases.redis("DEL", f"{scope}:times", f"{scope}:records")
         user, _ = client.api("/api/auth/me", 200)
         receipt = (f'{config["auth"]["key_namespace"]}:chat-admission:{user["user"]["id"]}:'
                    f'{continuation["conversation_id"]}:{continuation["request_id"]}')
-        assert redis(ports[1], "DEL", receipt) == b":1"
+        assert databases.redis("DEL", receipt) == "1"
         changed = {**original, "request_id": continuation["request_id"]}
         assert_chat_rejected(client, changed, 409, "conflict")
         continued, _ = client.api("/api/chat", 200, {**continuation, "stream": False})
@@ -534,12 +532,13 @@ def quota_retry(binary, ports, env, model, _):
         assert model.calls["continued-capped"] == 1 and model.calls["held-by-quota"] == 1, model.calls
 
 
-def disconnected_during_admission(binary, ports, env, model, _):
+def disconnected_during_admission(binary, databases, env, model, _):
     with REGISTRATION["fixture"](ThreadingTCPServer((HOST, 0), RedisAdmissionGate)) as redis:
-        redis.redis_port = ports[1]
+        redis.redis_port = databases.redis_port
         redis.blocked = threading.Event()
         redis.release = threading.Event()
-        config = configuration((ports[0], redis.server_address[1]), model, uses=1)
+        config = configuration(databases, model, uses=1)
+        config["redis"]["port"] = redis.server_address[1]
         config["server"]["generation_lease_ms"] = 1000
         with SSE.server_process(binary, config, env=env) as (port, process, _):
             client = REGISTRATION["chat_ready"](port, process)
@@ -582,7 +581,7 @@ def main():
     if not binaries:
         parser.error("pass --reactor and/or --proactor")
     with ExitStack() as stack:
-        ports = SSE.start_databases(stack)
+        databases = SSE.start_databases(stack)
         for name, binary in binaries:
             assert subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip() == name
             for scenario in scenarios:
@@ -594,7 +593,7 @@ def main():
                     siteverify.release = threading.Event()
                     siteverify.duplicate = threading.Barrier(2)
                     env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(siteverify.server_address[1])}
-                    scenario(binary, ports, env, model, siteverify)
+                    scenario(binary, databases, env, model, siteverify)
                 print(f"PASS {name}/{scenario.__name__}", flush=True)
 
 

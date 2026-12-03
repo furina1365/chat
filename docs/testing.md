@@ -255,7 +255,7 @@ python3 scripts/test-server-safe-defaults.py \
   --reactor build-reactor/server --proactor build-proactor/server
 ```
 
-脚本需要 Linux、`ss` 和 Docker。它启动临时 MySQL 与 Redis，分别核对两种后端的实际监听地址、回环访问、显式监听配置与测试路由开关。同机 Nginx 的部署验收保持默认监听地址，经代理请求 `/` 并确认首页返回 200。
+脚本需要 Linux、`ss` 和[回归数据库依赖](#python-回归的数据库依赖)。它分别核对两种后端的实际监听地址、回环访问、显式监听配置与测试路由开关。同机 Nginx 的部署验收保持默认监听地址，经代理请求 `/` 并确认首页返回 200。
 
 | 编号 | 优先级 | 操作与输入 | 预期结果 |
 | --- | --- | --- | --- |
@@ -335,9 +335,35 @@ python3 scripts/test-server-safe-defaults.py \
 
 发布验收要求：两种后端的 P0 用例全部通过；变更涉及的 P1 通过；故障恢复后可重新登录并完成新一轮聊天；所有失败有问题记录。P2 按预先填写的性能目标判定。
 
+### Python 回归的数据库依赖
+
+回归脚本默认先检查回环地址上的 MySQL 8 和 Redis。已有 APT 服务时，安装本机客户端，并在 MySQL 中一次性创建专用回归账号：
+
+```bash
+sudo apt install mysql-client redis-tools
+sudo mysql
+```
+
+```sql
+CREATE USER 'chat_regression'@'127.0.0.1' IDENTIFIED BY '你的测试密码';
+GRANT ALL ON `chatregression%`.* TO 'chat_regression'@'127.0.0.1';
+```
+
+通过 `CHAT_TEST_MYSQL_PASSWORD` 提供测试密码。MySQL 和 Redis 默认使用端口 3306 和 6379，可分别通过 `CHAT_TEST_MYSQL_PORT` 和 `CHAT_TEST_REDIS_PORT` 覆盖。Redis 使用逻辑库 0。启用认证时设置 `CHAT_TEST_REDIS_PASSWORD`，使用命名 ACL 用户时同时设置 `CHAT_TEST_REDIS_USERNAME`。注册和登录 Turnstile 的故障用例需要 Redis `ACL SETUSER` 和 `ACL DELUSER` 权限，用于临时修改本轮专用用户的权限。
+
+本机服务不可用时，脚本在 Docker 中启动一组专用 MySQL 8.4 和 Redis 8.0 容器，端口绑定到回环地址。后续脚本复用同一组容器和端口。每轮导入自己的 MySQL 测试库，用独有前缀写入 Redis，并在退出时清理本轮数据。可设置 `CHAT_TEST_DATABASES=local` 或 `CHAT_TEST_DATABASES=docker` 单独验证某种依赖来源。
+
+```bash
+# 验证两轮并行使用与退出清理
+python3 scripts/test-regression-databases.py
+
+# 显式移除 Docker 测试容器和它们的匿名卷
+python3 scripts/regression_databases.py cleanup
+```
+
 ### 9.1 SSE 空闲超时回归
 
-在允许 `io_uring` 的 Linux 主机上安装 Python 3 和本地 Docker，从项目根目录运行。脚本使用本机模拟模型，启动临时 MySQL 8.4 和 Redis 8.0，两种后端一起跑，按实际的 60 秒空闲阈值计时。首次运行可能需要拉取容器镜像。
+在允许 `io_uring` 的 Linux 主机上安装 Python 3，准备[回归数据库依赖](#python-回归的数据库依赖)，从项目根目录运行。脚本使用本机模拟模型，两种后端一起跑，按实际的 60 秒空闲阈值计时。
 
 ```bash
 cmake -S . -B build-reactor -DNET_BACKEND=reactor -DCMAKE_BUILD_TYPE=Release
@@ -350,11 +376,11 @@ python3 scripts/test-sse-idle-timeout.py \
 
 两种后端都验证正文流和浏览器收到的心跳跨过 60 秒、静默连接、半截请求、停止读取和极慢读取。使用模拟上游和较短的配置验证连接、首字节和相邻响应字节的空闲时限，验证心跳流最终达到总时限，以及超时后通过历史恢复正文和思考。租约用例缩短生成租约至 3 秒，验证上游仅发送心跳并跨过租约后仍能保存回复并发送 `done`。可用 `--case` 选跑，用 `--help` 查看用例名。[回归脚本](../scripts/test-sse-idle-timeout.py)
 
-脚本先用 `server --network-backend` 核对两个二进制的编译后端，再启动临时依赖。可用 `python3 scripts/test-sse-http-framing.py -v` 单独验证回归客户端能识别 HTTP 分块截断，仅需 Python 3 和本机回环连接。[分块测试](../scripts/test-sse-http-framing.py)
+脚本先用 `server --network-backend` 核对两个二进制的编译后端，再准备本轮测试数据。可用 `python3 scripts/test-sse-http-framing.py -v` 单独验证回归客户端能识别 HTTP 分块截断，仅需 Python 3 和本机回环连接。[分块测试](../scripts/test-sse-http-framing.py)
 
 ### 9.2 聊天断开取消回归
 
-使用上节的 Reactor 和 Proactor 二进制。测试使用同样的 Docker 依赖，另用 Node.js 的 `fetch` 和 `AbortController` 模拟客户端停止读取 SSE。
+使用上节的 Reactor 和 Proactor 二进制。测试使用同样的数据库依赖，另用 Node.js 的 `fetch` 和 `AbortController` 模拟客户端停止读取 SSE。
 
 ```bash
 python3 scripts/test-client-disconnect-cancel.py \
@@ -425,7 +451,7 @@ python3 scripts/test-chat-credential.py \
   --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server
 ```
 
-浏览器回归复用同一组二进制，启动独立的 MySQL、Redis、模拟模型和 Siteverify。脚本通过 Playwright 为 Chromium 提供测试组件，覆盖注册后直接发送首条消息、多窗口、刷新、验证失败后的原请求重试、响应丢失后的回放、以及凭证过期后的完成和停止。
+浏览器回归复用同一组二进制，使用本轮独立的数据库和键空间，并启动模拟模型和 Siteverify。脚本通过 Playwright 为 Chromium 提供测试组件，覆盖注册后直接发送首条消息、多窗口、刷新、验证失败后的原请求重试、响应丢失后的回放、以及凭证过期后的完成和停止。
 
 ```bash
 npm install --prefix /tmp/chat-browser-deps playwright-core@1.65.1
@@ -489,8 +515,12 @@ python3 scripts/test-webhook-notifications.py \
 python3 scripts/test-webhook-notifications-infra.py \
   --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server
 
-# 上游模型错误/超时、模型队列满、租约丢失、回复保存失败与正常业务过滤
+# 上游模型错误/超时、模型队列满、租约丢失与正常业务过滤
 python3 scripts/test-webhook-notifications-chat.py \
+  --reactor build-reactor/server --proactor build-proactor/server
+
+# 回复保存失败（需要 Docker，每个后端使用单独的临时 MySQL）
+python3 scripts/test-webhook-notifications-chat.py --case reply-save-failed \
   --reactor build-reactor/server --proactor build-proactor/server
 
 # 周期运行汇总（仅 summary 模式、Top 10 与溢出、空窗开关、自监控指标、挂起 Webhook 非阻塞与快速 SIGTERM）
