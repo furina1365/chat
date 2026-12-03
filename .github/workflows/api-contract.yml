@@ -1,0 +1,132 @@
+name: API Contract & Postman CI
+
+on:
+  pull_request:
+    branches:
+      - master
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-contract-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-contract:
+    name: Static API Contract Gate (Offline)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Postman CLI and Python YAML
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml
+          npm install -g postman-cli
+          postman --version
+
+      - name: Run zero-cloud static contract gate
+        run: python3 scripts/check-api-contract.py
+
+  postman-regression:
+    name: Isolated Postman v3 Regression
+    needs: static-contract
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install build dependencies and Postman CLI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates cmake g++ make pkg-config openssl \
+            libcurl4-openssl-dev libmysqlclient-dev libssl-dev \
+            liburing-dev python3-yaml
+          npm install -g postman-cli
+          postman --version
+
+      - name: Build Reactor server binary (with Siteverify test endpoint)
+        run: |
+          cmake -S . -B build-reactor -DCMAKE_BUILD_TYPE=Release \
+            -DNET_BACKEND=reactor \
+            -DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON
+          cmake --build build-reactor --target server --parallel "$(nproc)"
+
+      - name: Build Proactor server binary (with Siteverify test endpoint)
+        run: |
+          cmake -S . -B build-proactor -DCMAKE_BUILD_TYPE=Release \
+            -DNET_BACKEND=proactor \
+            -DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON
+          cmake --build build-proactor --target server --parallel "$(nproc)"
+
+      - name: Run Reactor full Postman v3 suites (chat + chat-turnstile)
+        env:
+          CHAT_TEST_DATABASES: docker
+        run: |
+          python3 scripts/test-postman.py \
+            --reactor build-reactor/server \
+            --suite all \
+            --output artifacts/postman-reactor
+
+      - name: Verify Reactor manual no-mail graceful skip mode
+        env:
+          CHAT_TEST_DATABASES: docker
+        run: |
+          python3 scripts/test-postman.py \
+            --reactor build-reactor/server \
+            --suite chat \
+            --no-mail \
+            --output artifacts/postman-reactor-nomail
+
+      - name: Run Proactor full Postman v3 suites when io_uring is supported
+        env:
+          CHAT_TEST_DATABASES: docker
+        run: |
+          python3 - <<'PY'
+          import ctypes, os, sys
+          libc = ctypes.CDLL(None, use_errno=True)
+          # __NR_io_uring_setup on x86_64/arm64 is 425
+          params = (ctypes.c_ubyte * 120)()
+          fd = libc.syscall(425, 2, params)
+          if fd >= 0:
+              os.close(fd)
+              print("io_uring supported on runner")
+              sys.exit(0)
+          err = ctypes.get_errno()
+          print(f"io_uring unavailable on runner (errno={err}); skipping Proactor live execution")
+          sys.exit(10)
+          PY
+          status=$?
+          if [ "$status" -eq 0 ]; then
+            python3 scripts/test-postman.py \
+              --proactor build-proactor/server \
+              --suite all \
+              --output artifacts/postman-proactor
+          elif [ "$status" -ne 10 ]; then
+            exit "$status"
+          fi
+
+      - name: Upload Postman run reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postman-run-reports
+          path: artifacts/
+          if-no-files-found: ignore
