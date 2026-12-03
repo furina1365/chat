@@ -1,0 +1,24 @@
+$kind: http-request
+id: 632a4027-d697-4093-8b17-6ca8372bb6d4
+url: "{{base_url}}/api/auth/password/verify"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "password": "{{password}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("操作成功", () => { pm.expect(pm.response.json().ok).to.eql(true); });
+      pm.test("验证有效期", () => { pm.expect(pm.response.json().expires_in).to.be.above(0).and.at.most(3600); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 30000

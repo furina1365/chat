@@ -1,0 +1,23 @@
+$kind: http-request
+id: 555a49e0-f6f2-44d5-abed-452138be49a2
+url: "{{base_url}}/api/auth/password/forgot"
+method: POST
+headers:
+  Cookie: ""
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "email": "{{missing_email}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 202", () => pm.response.to.have.status(202));
+      pm.test("统一受理信息", () => { pm.expect(pm.response.json().message).to.be.a("string").and.not.empty; pm.variables.set("forgot_response",pm.response.text()); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 33000

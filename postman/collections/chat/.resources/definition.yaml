@@ -1,0 +1,13 @@
+$kind: collection
+name: chat
+description: 本地 Git 原生（v3）常规全量接口回归集合。按文件夹顺序执行；每轮自动创建随机测试账号、通过 pm.variables 传递 Cookie
+  与会话状态，并在结束前清理测试对话与退出会话。支持配合 scripts/test-postman.py 离线隔离运行，也可加载 postman/environments/local.environment.yaml
+  手工调试。
+variables:
+  base_url: http://localhost:53411
+  test_mail_url: ''
+  admin_password: ''
+auth:
+- id: ''
+  type: noauth
+  name: No Auth

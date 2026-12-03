@@ -1,0 +1,28 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: GET
+  url: '{{base_url}}/api/auth/me'
+  headers:
+  - key: Cookie
+    value: '{{cookie_a}}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "user": {
+          "id": "1",
+          "username": "alice_demo",
+          "email": null
+        },
+        "session_id": "sess_demo_2"
+      }
+order: 1000

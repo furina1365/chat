@@ -1,0 +1,26 @@
+$kind: http-request
+id: f8b7a7d7-bc80-4e4f-8347-0bd3fa2a40a7
+url: "{{base_url}}/api/hello"
+method: GET
+headers:
+  Cookie: ""
+scripts:
+  - type: beforeRequest
+    code: |-
+      const suffix = pm.variables.replaceIn('{{$guid}}').replace(/-/g, '').slice(0, 18);
+      pm.variables.set('run_id', suffix);
+      for (const who of ['a','b']) { pm.variables.set('username_'+who, 'pm_'+who+'_'+suffix); pm.variables.set('cookie_'+who, ''); }
+      pm.variables.set('username_renamed', 'pm_r_'+suffix);
+      pm.variables.set('password', 'Chat123!');
+      pm.variables.set('new_password', 'Changed456!');
+      pm.variables.set('email', 'pm_'+suffix+'@example.test');
+      pm.variables.set('missing_email', 'missing_'+suffix+'@example.test');
+    language: text/javascript
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("正文与类型", () => { pm.expect(pm.response.text()).to.eql("Hello from C++ HTTP server\n"); pm.expect(pm.response.headers.get("Content-Type")).to.include("text/plain"); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 1000

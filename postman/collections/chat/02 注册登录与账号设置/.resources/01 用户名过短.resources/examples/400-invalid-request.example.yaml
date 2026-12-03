@@ -1,0 +1,33 @@
+$kind: http-example
+name: 400 Invalid Request
+request:
+  method: POST
+  url: '{{base_url}}/api/auth/register'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  body:
+    type: json
+    content: |-
+      {
+        "username": "ab",
+        "password": "ExamplePassword123!"
+      }
+response:
+  statusCode: 400
+  statusText: Bad Request
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "code": "invalid_request",
+        "error": "用户名格式不正确。"
+      }
+order: 1000

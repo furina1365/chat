@@ -1,0 +1,26 @@
+$kind: http-example
+name: 409 Session Changed
+request:
+  method: GET
+  url: '{{base_url}}/api/auth/me'
+  headers:
+  - key: Cookie
+    value: '{{cookie_a}}'
+  - key: X-Chat-Session
+    value: stale_session_id
+response:
+  statusCode: 409
+  statusText: Conflict
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "code": "session_changed",
+        "error": "登录会话已变化。"
+      }
+order: 1000

@@ -1,0 +1,24 @@
+$kind: http-request
+id: c68f36ad-807b-4f6a-89cf-697cf92360b1
+url: "{{base_url}}/api/auth/username"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "username": "{{username_renamed}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("用户字段与 ID 类型", () => { const u = pm.response.json().user; pm.expect(u).to.have.all.keys("id","username","email"); pm.expect(u.id).to.match(/^[1-9][0-9]*$/); });
+      pm.test("身份保持", () => { pm.expect(pm.response.json().user.id).to.eql(pm.variables.get("user_a")); pm.expect(pm.response.json().user.username).to.eql(pm.variables.get("username_renamed")); pm.variables.set("old_username",pm.variables.get("username_a")); pm.variables.set("username_a",pm.variables.get("username_renamed")); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 23000

@@ -1,0 +1,18 @@
+$kind: http-request
+id: aae9ecdc-f195-4105-a252-ffe1aac477f5
+url: "{{base_url}}/api/chat"
+method: OPTIONS
+headers:
+  Cookie: ""
+  Origin: "{{base_url}}"
+  Access-Control-Request-Method: POST
+  Access-Control-Request-Headers: Content-Type, X-Chat-Request
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 204", () => pm.response.to.have.status(204));
+      pm.test("精确来源与凭据", () => { pm.expect(pm.response.headers.get("Access-Control-Allow-Origin")).to.eql(pm.variables.get("base_url")); pm.expect(pm.response.headers.get("Access-Control-Allow-Credentials")).to.eql("true"); pm.expect(pm.response.headers.get("Access-Control-Allow-Headers")).to.include("X-Chat-Request"); pm.expect(pm.response.text()).to.eql(""); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 9000

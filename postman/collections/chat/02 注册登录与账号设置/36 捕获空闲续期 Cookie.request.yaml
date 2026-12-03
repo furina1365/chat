@@ -1,0 +1,23 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/me'
+method: GET
+headers:
+  Cookie: '{{cookie_a}}'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("返回 _renewal 续期 Cookie 与 session_id", () => {
+      const body = pm.response.json();
+      pm.expect(body.user.id).to.eql(pm.variables.get("user_a"));
+      pm.expect(body.session_id).to.be.a("string").and.not.empty;
+      pm.variables.set("session_a", body.session_id);
+      const cookies = pm.response.headers.filter(h => h.key.toLowerCase() === "set-cookie").map(h => h.value);
+      const renewal = cookies.find(v => v.includes("_renewal="));
+      pm.expect(renewal, "应下发 _renewal 续期 Cookie").to.be.a("string");
+      pm.variables.set("renewal_cookie_a", renewal.split(";")[0]);
+    });
+settings:
+  disableCookies: true
+order: 36000

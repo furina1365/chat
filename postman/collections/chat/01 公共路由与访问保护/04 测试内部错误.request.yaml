@@ -1,0 +1,19 @@
+$kind: http-request
+url: '{{base_url}}/api/test/error'
+method: GET
+headers:
+  Cookie: ''
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 500", () => pm.response.to.have.status(500));
+    pm.test("内部错误 JSON 契约", () => {
+      pm.expect(pm.response.headers.get("Content-Type")).to.include("application/json");
+      const body = pm.response.json();
+      pm.expect(body.code).to.eql("internal");
+      pm.expect(body.error).to.be.a("string").and.not.empty;
+    });
+settings:
+  disableCookies: true
+order: 3500

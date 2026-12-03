@@ -1,0 +1,24 @@
+$kind: http-request
+id: 9e5a5fd9-e37b-491e-95c6-142e580ea038
+name: 26 邮箱操作要求重新验证 /api/auth/email/code
+url: "{{base_url}}/api/auth/email/code"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "email": "{{email}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 403", () => pm.response.to.have.status(403));
+      pm.test("错误代码与 JSON 类型", () => { pm.expect(pm.response.headers.get("Content-Type")).to.include("application/json"); pm.expect(pm.response.json().code).to.eql("reauthentication_required"); pm.expect(pm.response.json().error).to.be.a("string").and.not.empty; });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 26000
