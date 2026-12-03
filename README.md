@@ -20,18 +20,16 @@
 
 ## 简介
 
-**Chat** 是一个从底层网络运行时到前端交互完全自主构建的全栈 AI 对话应用：后端使用 **C++17** 实现，自带可在编译期切换的 **Linux `io_uring` Proactor / `epoll` Reactor** 网络库、`llhttp` HTTP/1.1 解析器、SSE 流式网关与多级有界线程池；前端采用 **严格 TypeScript + 原生 HTML/CSS**，无重型前端框架与运行时 CDN 依赖。
-
-同一可执行文件同时托管 Web 页面、账号鉴权、对话历史、`/admin` 管理后台以及 OpenAI / Anthropic 多协议上游模型调用，适用于个人自托管、团队内部 AI 门户以及高性能 C++ 网络编程工程参考。
+**Chat** 是一个自托管 AI 对话应用。C++17 服务托管 Web 页面、账号鉴权、对话历史和 `/admin` 管理后台，并通过 OpenAI 兼容协议或 Anthropic Messages 调用上游模型。网络后端可在编译时选择 `io_uring` 或 `epoll`，浏览器界面使用 TypeScript 和原生 HTML/CSS。
 
 ---
 
 ## 界面预览
 
 <div align="center">
-  <img src="docs/assets/chat-desktop.png" alt="Chat 桌面端对话与 Markdown / KaTeX 公式渲染界面" width="900" />
+  <img src="docs/assets/chat-desktop.png" alt="Chat 桌面端的 Markdown、KaTeX 公式和代码高亮" width="900" />
   <br />
-  <sub>桌面端主界面：流式对话、Markdown 排版与 KaTeX 数学公式渲染</sub>
+  <sub>桌面端对话中的 Markdown、KaTeX 公式与代码高亮</sub>
 </div>
 
 <details>
@@ -40,9 +38,9 @@
 <table>
   <tr>
     <td align="center" width="32%">
-      <img src="docs/assets/chat-mobile.png" alt="Chat 移动端自适应界面" height="360" />
+      <img src="docs/assets/chat-mobile.png" alt="Chat 移动端深色主题下的对话界面" height="360" />
       <br />
-      <sub>移动端自适应布局</sub>
+      <sub>移动端深色主题</sub>
     </td>
     <td align="center" width="68%">
       <img src="docs/assets/admin-desktop.png" alt="Chat 用户管理后台 /admin" height="360" />
@@ -57,45 +55,70 @@
 
 ## 核心特性
 
-- **双模 Linux 网络引擎**：自研 `chat_net` 静态库封装公共网络抽象，支持编译期一键切换 **`io_uring`（Proactor）** 与 **`epoll`（Reactor）**，保留异步完成模型与就绪模型的真实语义；搭配 `llhttp` 严格增量解析、连接有界缓冲与 `1 MiB` 单连接流式背压保护。
-- **多协议 LLM 网关与流式可靠性**：统一适配 `openai-completions`、`openai-responses`、`anthropic-messages` 三大协议；原生支持 SSE 流式输出、正文与思考过程（Reasoning / Thinking）分离展示、客户端断连即时取消上游请求。
-- **可恢复生成与多版本历史分支**：基于 `request_id` 的请求幂等去重、生成租约（Lease）后台自动续期、定时/定量进度快照落盘；支持停止后保存已输出内容、在原回复续写、重新生成和切换回复版本。新对话在零输出时失败，刷新后可对原问题重新生成。
-- **生产级认证体系与管理后台**：账号密码使用随机盐 + scrypt（OWASP 参数）哈希，Redis 管理多设备会话与共享限流；支持用户名/邮箱登录、SMTP 验证码绑定与找回密码、敏感操作二次复验、单台/全设备强制下线，以及独立密码登录的 `/admin` 用户管理后台。
-- **零框架轻量前端**：严格 TypeScript + 原生 CSS，内置 `markdown-it`、KaTeX 公式、`highlight.js` 代码高亮、DOMPurify 清理、**SVG 安全预览与沙箱化 HTML 实时预览**；构建产物随仓库提交，部署无需 Node.js 或外部 CDN。
+- **双模 Linux 网络引擎**通过 `chat_net` 在编译期选择 `io_uring`（Proactor）或 `epoll`（Reactor）。HTTP/1.1 由 `llhttp` 增量解析，单条 SSE 连接的跨线程待发送队列上限为 `1 MiB`。
+- **多协议模型接入**支持 `openai-completions`、`openai-responses` 和 `anthropic-messages`。SSE 分开传输回复和可见的思考内容，服务检测到客户端断连后会取消上游请求。
+- **可恢复生成与多版本历史**通过 `request_id` 去重，后台续期生成租约并保存进度快照。支持停止后保留已输出内容、重新生成和切换回复版本，兼容续写的模型可在原回复上继续生成。
+- **滚动 Token 额度**由 Redis 记录个人和全站最近 24 小时的用量。达到任一额度后限制新的生成请求。[额度配置](docs/configuration.md#server服务与线程模型)
+- **账号认证与管理后台**支持用户名或已验证邮箱登录、SMTP 验证码找回密码和设备会话管理。`/admin` 使用独立管理密码。可选的 Turnstile 验证覆盖注册、普通登录、管理登录与聊天生成。
+- **分级 Webhook 通知**支持通过飞书机器人发送启动告警、运行告警与周期汇总。`critical`、`warning` 和 `summary` 通道可独立配置。[通知配置](docs/configuration.md#notifications线上分级通知与周期汇总)
+- **浏览器界面**支持浅色与深色主题、独立的登录与注册页面、Markdown、KaTeX 公式、代码高亮、SVG 与沙箱内 HTML 预览。前端构建产物随仓库提交，可由 C++ 服务直接托管。
 
 ---
 
 ## 架构概览
 
 ```mermaid
-flowchart LR
-    Client["Web 浏览器 / API 客户端"]
-    Proxy["Nginx 反向代理 (可选 TLS)"]
+---
+config:
+  flowchart:
+    nodeSpacing: 24
+    rankSpacing: 36
+    subGraphTitleMargin:
+      bottom: 12
+---
+flowchart TB
+    Client["浏览器 / API 客户端"]
 
-    subgraph Server["C++17 单进程服务 (build/server)"]
-        Net["chat_net：io_uring Proactor / epoll Reactor"]
-        Http["HTTP/1.1 (llhttp) · 路由 · SSE 编码"]
-        Api["ApiHandler：Origin/CSRF 校验 · 鉴权 · 限流"]
-        BizPool["有界业务线程池：Auth / History / Admin"]
-        ModelPool["有界模型线程池：ModelManager + libcurl"]
-        Lease["后台租约续期线程"]
+    subgraph Server["Chat 服务 · C++17 单进程"]
+        Net["chat_net<br/>io_uring Proactor<br/>epoll Reactor"]
+        Http["HTTP/1.1 · llhttp<br/>路由 · JSON / SSE"]
+        Web["frontend/ 静态文件<br/>对话页（/）<br/>管理后台（/admin）"]
+        Api["ApiHandler<br/>Origin / CSRF 校验"]
+        BizPool["有界业务线程池<br/>会话鉴权 · 历史与管理<br/>准备生成任务"]
+        VerifyPool["有界验证线程池"]
+        ModelPool["有界模型线程池<br/>生成 · 推送 SSE 增量"]
+        Lease["租约续期线程"]
+        Auth["auth<br/>账号、会话与管理"]
+        Adapter["ai · libcurl<br/>模型协议适配"]
+        Storage["db<br/>MySQL / Redis 连接池"]
+        Notify["notify · 可选通知服务<br/>有界队列 · 后台线程<br/>冷却去重 · 周期汇总"]
     end
 
-    MySQL[("MySQL 8：账号 · 对话 · 消息分支")]
-    Redis[("Redis：多设备会话 · 限流 · 验证码")]
-    SMTP["SMTP 邮件服务"]
-    LLM["上游 LLM API：OpenAI / Anthropic / DeepSeek"]
+    MySQL[("MySQL 8<br/>账号、对话与生成状态")]
+    Redis[("Redis<br/>会话、限流、验证码<br/>聊天凭证与 Token 用量")]
+    AuthServices["可选验证与邮件服务<br/>Cloudflare Turnstile<br/>SMTP"]
+    LLM["上游模型 API<br/>OpenAI · Anthropic<br/>DeepSeek"]
+    Feishu["飞书机器人 Webhook"]
 
-    Client --> Proxy --> Net
-    Net --> Http --> Api
+    Client -->|HTTP 直连 / Nginx 代理| Server
+    Net --> Http
+    Http -->|页面与资源| Web
+    Http -->|API| Api
     Api --> BizPool
-    Api --> ModelPool
-    BizPool --> MySQL
-    BizPool --> Redis
-    BizPool --> SMTP
-    ModelPool --> LLM
-    ModelPool --> MySQL
-    Lease -.-> MySQL
+    Api -->|Turnstile 验证请求| VerifyPool --> Auth
+    BizPool --->|/api/chat 入队| ModelPool
+    BizPool --> Lease -->|history| Storage
+    BizPool --> Auth
+    BizPool -->|history / quota| Storage
+    ModelPool -->|history / quota| Storage
+    ModelPool --> Adapter --> LLM
+    Auth --> Storage
+    Auth --> AuthServices
+    Storage --> MySQL
+    Storage --> Redis
+    Api -.->|运行异常事件| Notify
+    ModelPool -.-> Notify
+    Notify -->|分级通知与汇总| Feishu
 ```
 
 ### 目录结构
@@ -110,14 +133,16 @@ flowchart LR
 │   ├── ai/                    # 模型管理、增量 SSE 解析与多协议客户端
 │   ├── auth/                  # 账号、scrypt、Redis 多设备会话、验证码与 SMTP 投递
 │   ├── history/               # 归属校验、游标分页、多版本分支与幂等快照落盘
+│   ├── quota/                 # 个人与全站滚动 Token 配额与用量结算
 │   ├── db/                    # SOCI MySQL / redis++ 连接池、schema.sql 与 migrations/
-│   └── core/                  # 服务装配、业务/模型线程池与 API 路由实现
+│   ├── notify/                # 分级通知、冷却去重、周期汇总与飞书 Webhook 投递
+│   └── core/                  # 服务装配、API 路由与有界线程池
 ├── frontend/
 │   ├── index.html / admin.html
 │   ├── src/                   # TypeScript 源码、样式与编译产物
 │   └── vendor/                # 本地打包的 Markdown / KaTeX / 高亮 / DOMPurify 资源
 ├── scripts/                   # 管理员密码设置脚本与 Python 回归测试套件
-├── postman/                   # 145 用例 Postman 接口回归集合
+├── postman/                   # Postman 接口回归集合
 ├── docs/                      # 配置、部署、API、认证架构与测试文档
 ├── CMakeLists.txt             # C++17 构建与 FetchContent 依赖校验
 ├── Dockerfile / compose*.yaml # 多架构容器镜像与默认/独立全栈/本地构建编排
@@ -132,13 +157,15 @@ flowchart LR
 | **Reactor** | `reactor` | 通用 Linux（无需 `liburing`） | 容器、受限沙箱或旧内核生产部署 |
 
 ```bash
-# 方式一：独立构建目录（推荐，方便双后端并行对比验证）
-cmake -S . -B build-proactor -DNET_BACKEND=proactor && cmake --build build-proactor -j
-cmake -S . -B build-reactor  -DNET_BACKEND=reactor  && cmake --build build-reactor  -j
+# 分别构建两种后端
+cmake -S . -B build-proactor -DNET_BACKEND=proactor
+cmake --build build-proactor --parallel 4
+cmake -S . -B build-reactor -DNET_BACKEND=reactor
+cmake --build build-reactor --parallel 4
 
-# 方式二：在已有 build 目录中快捷切换
-cd build && make reactor   # 切换为 epoll Reactor
-cd build && make proactor  # 切换回 io_uring Proactor
+# 在已有构建目录中切换到所需后端
+cmake --build build --target reactor
+cmake --build build --target proactor
 ```
 
 ---
@@ -147,11 +174,11 @@ cd build && make proactor  # 切换回 io_uring Proactor
 
 ### 1. 安装依赖
 
-需要 **C++17 编译器**、**CMake 3.23+**、**MySQL 8** 和 **Redis**。在 Ubuntu / Debian 上安装编译与运行依赖：
+准备 **MySQL 8** 和 **Redis** 实例。源码构建需要 **C++17 编译器**和 **CMake 3.23+**。Ubuntu 24.04 的构建依赖如下。
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential cmake pkg-config \
+sudo apt install -y build-essential ca-certificates cmake pkg-config \
   libcurl4-openssl-dev libssl-dev libmysqlclient-dev liburing-dev mysql-client
 ```
 
@@ -160,43 +187,46 @@ sudo apt install -y build-essential cmake pkg-config \
 ### 2. 准备配置与数据库
 
 ```bash
-# 1) 复制配置模板并填写 MySQL、Redis 与模型 API Key
+# 首次部署时复制模板，填写 MySQL、Redis 与模型配置
 cp config.json.example config.json
 ```
 
-> [!TIP]
-> 本机通过 HTTP（`http://localhost:53411`）访问时，请将 `config.json` 中的 `auth.secure_cookie` 设为 `false`；上线 HTTPS 后再改回 `true`。SMTP 字段留空时自动禁用邮件功能，不影响用户名注册与登录。
+首次部署时，由数据库管理员创建 MySQL 库与账号，导入 `backend/db/schema.sql`，并为应用账号授予日常读写权限。[初始化 MySQL](docs/deployment.md#11-初始化-mysql-数据库与最小权限账号)
+
+本机通过 HTTP 访问时，将 `auth.secure_cookie` 设为 `false`。通过 HTTPS 部署时设为 `true`。
 
 ```bash
-# 2) 导入初始表结构（将 example_user / example_db 替换为你的实际值）
-mysql -h 127.0.0.1 -u example_user -p example_db < backend/db/schema.sql
-
-# 3) （可选）设置 /admin 用户管理后台独立密码
+# 可选，设置 /admin 的独立管理密码
 python3 scripts/set-admin-password.py
 ```
 
-已有数据库须在启动新版前由数据库管理员执行尚未应用的迁移。升级到支持回复续写的版本时执行 `20261128-continue-reply.sql`。[数据库升级步骤](docs/deployment.md#12-已有数据库升级迁移)
+升级部署前，按需应用尚未执行的数据库迁移，并将旧的 Turnstile 配置迁移到 `auth.turnstile.enabled`。[数据库升级步骤](docs/deployment.md#12-已有数据库升级迁移) · [Turnstile 配置迁移](docs/configuration.md#turnstile-配置迁移)
 
 ### 3. 编译并启动
 
 ```bash
 cmake -S . -B build
-cmake --build build -j
+cmake --build build --parallel 4
+./build/server --version
 ./build/server
 ```
 
-应用默认监听 `127.0.0.1:53411`。启动后访问 **[http://localhost:53411](http://localhost:53411)**（管理后台为 `/admin`）。
+从仓库根目录运行。服务启动时读取当前目录下的 `config.json`，并从 `frontend/` 提供页面。`--version` 显示构建版本与提交号，`--network-backend` 显示网络后端。
 
-- `Enter` 发送消息，`Shift+Enter` 换行；生成过程中点击停止按钮可立即中断上游调用并保留已接收内容。
-- 按 `Ctrl+C` 或发送 `SIGTERM` 可优雅关闭服务并取消在途模型请求。
+应用默认监听 `127.0.0.1:53411`，管理后台位于 `/admin`。[打开本机 Chat](http://127.0.0.1:53411)
+
+- `Enter` 发送消息，`Shift+Enter` 换行。点击停止按钮可取消生成并保留已输出内容。
+- 按 `Ctrl+C` 或发送 `SIGTERM` 可关闭服务，并取消在途模型请求与 Webhook 投递。
 
 ### 4. Docker 快速启动
 
-升级到使用 Turnstile 总开关的版本时，从现有配置中删除 `auth.turnstile.chat.enabled` 并设置 `auth.turnstile.enabled`。`true` 同时开启注册、普通登录、管理登录和聊天生成的人机验证，并要求配置站点密钥、服务端密钥和域名。`false` 关闭这四处验证。`auth.turnstile.chat` 下的 `credential_ttl_seconds` 和 `credential_max_generations` 可继续保留。[Turnstile 配置迁移](docs/configuration.md#turnstile-配置迁移)
+下载同一版本的 `chat-deploy-vX.Y.Z.tar.gz` 和 `SHA256SUMS.txt`。发布包默认拉取对应版本的 `ghcr.io/furina1365/chat`，镜像使用 `epoll` Reactor，支持 `linux/amd64` 和 `linux/arm64`。[GitHub Releases](https://github.com/furina1365/chat/releases)
 
-直接从 [GitHub Releases](https://github.com/furina1365/chat/releases) 下载 `chat-deploy-vX.Y.Z.tar.gz` 与 `SHA256SUMS.txt` 并拉取预构建双架构镜像（`ghcr.io/furina1365/chat`，支持 `linux/amd64` 与 `linux/arm64`）。提供两种开箱即用的运行方式（升级迁移、本地源码构建 `compose.build.yaml`、离线打包与 Nginx HTTPS 见 [生产部署指南](docs/deployment.md)）：
+本机通过 HTTP 试跑时，在启动前将 `auth.secure_cookie` 设为 `false`。
 
 **方式 A：复用宿主机 MySQL 与 Redis（默认，`compose.yaml`）**
+
+先在 Linux 宿主机上准备 MySQL、Redis 和表结构。Compose 使用宿主机网络。[宿主机部署步骤](docs/deployment.md#2-方式一docker-compose复用宿主机-mysqlredis默认)
 
 ```bash
 sha256sum -c SHA256SUMS.txt
@@ -208,18 +238,18 @@ docker compose pull && docker compose up -d
 
 **方式 B：全栈独立部署（自带 MySQL 8.4 与 Redis 8.0，`compose.standalone.yaml`）**
 
-MySQL 与 Redis 仅在内部网络运行，不向宿主机暴露 `3306` / `6379` 端口；应用默认监听 `127.0.0.1:53411`：
+MySQL 和 Redis 使用 Compose 内部网络。MySQL 数据卷为空时会自动导入 `backend/db/schema.sql`，应用默认通过宿主机的 `127.0.0.1:53411` 访问。
 
 ```bash
 sha256sum -c SHA256SUMS.txt
 tar -xzf chat-deploy-vX.Y.Z.tar.gz
 cp -n .env.standalone.example .env && chmod 600 .env
 cp -n config.standalone.json.example config.json && chmod 644 config.json
-# 编辑 .env 与 config.json（使 mysql.password 与 MYSQL_PASSWORD 一致；本地 HTTP 试跑时将 auth.secure_cookie 设为 false）
+# 编辑 .env 和 config.json，保持 MySQL 库名、账号和密码一致
 docker compose -f compose.standalone.yaml up -d
 ```
 
-> 在源码仓库中需从本地源码构建镜像时，可使用 `docker compose -f compose.yaml -f compose.build.yaml up -d --build`。
+在源码仓库中可用 `docker compose -f compose.yaml -f compose.build.yaml up -d --build` 构建并启动本地镜像。离线打包、配置重载和 HTTPS 反代详见部署文档。[生产部署指南](docs/deployment.md)
 
 ---
 
@@ -233,19 +263,21 @@ docker compose -f compose.standalone.yaml up -d
 | `openai-responses` | `{base_url}/responses` | OpenAI Responses API，支持公开思考摘要 |
 | `anthropic-messages` | `{base_url}/messages` | Anthropic Messages API，支持 `thinking` 块展示 |
 
-最小配置示例（完整字段与限制见 [配置参考](docs/configuration.md)）：
+在现有 `config.json` 中设置 `models` 字段，替换示例 URL、API Key 和模型名。[模型配置参考](docs/configuration.md#models模型协议与上游参数)
 
 ```json
-"models": [
-  {
-    "provider": "openai",
-    "api": "openai-completions",
-    "base_url": "https://api.example.invalid/v1",
-    "api_key": "replace-with-your-model-api-key",
-    "model": "example-model",
-    "max_output_tokens": 4096
-  }
-]
+{
+  "models": [
+    {
+      "provider": "openai",
+      "api": "openai-completions",
+      "base_url": "https://api.example.invalid/v1",
+      "api_key": "replace-with-your-model-api-key",
+      "model": "example-model",
+      "max_output_tokens": 4096
+    }
+  ]
+}
 ```
 
 ---
@@ -254,7 +286,7 @@ docker compose -f compose.standalone.yaml up -d
 
 ### 前端开发（Node.js 22+）
 
-前端源码位于 `frontend/src/*.ts`，编译产物随仓库提交以便零依赖部署。修改 TypeScript 后需重新构建：
+前端 TypeScript 和 CSS 源码位于 `frontend/src/`。修改 TypeScript 或浏览器依赖后，重新构建并提交生成的脚本与资源。
 
 ```bash
 cd frontend
@@ -263,11 +295,11 @@ npm run typecheck   # 严格类型检查
 npm run build       # 类型检查 + 打包浏览器脚本与 vendor 资源
 ```
 
-> 若单独启动前端静态服务调试（如 `python3 -m http.server 8000 --directory frontend`），请在 `config.json` 的 `auth.allowed_origins` 中添加 `"http://localhost:8000"`。
+对话页和管理后台可直接通过 C++ 服务调试。单独调试对话页时，在仓库根目录运行 `python3 -m http.server 8000 --bind 127.0.0.1 --directory frontend`。浏览器访问 `http://127.0.0.1:8000`，API 仍由 `127.0.0.1:53411` 提供。将 `"http://127.0.0.1:8000"` 加入后端的 `auth.allowed_origins` 后重启服务。
 
 ### 自动化回归测试
 
-仓库提供覆盖监听地址、测试路由开关、HTTP 分帧、SSE 空闲超时、断连取消、生成租约续期和回复续写的 Python 回归脚本，以及包含 145 个请求的 Postman 接口回归集合。
+仓库提供 HTTP/SSE、鉴权、历史与续写、Token 额度和 Webhook 通知的 Python 回归脚本，以及包含 146 个请求的 Postman 集合。
 
 ```bash
 # HTTP 分块 / SSE 分帧单元测试
@@ -293,9 +325,13 @@ python3 scripts/test-generation-lease.py \
 python3 scripts/test-continue-reply.py \
   --reactor ./build-reactor/server \
   --proactor ./build-proactor/server
+
+python3 scripts/test-webhook-notifications.py \
+  --reactor ./build-reactor/server \
+  --proactor ./build-proactor/server
 ```
 
-完整测试矩阵、冒烟命令与故障验收步骤见 [测试文档](docs/testing.md) 与 [Postman 回归说明](postman/README.md)。
+完整测试矩阵、通知与周期汇总回归，以及 Postman 运行说明。[测试文档](docs/testing.md) · [通知回归](docs/testing.md#912-线上分级通知与周期汇总回归) · [Postman 回归说明](postman/README.md)
 
 ---
 
@@ -308,7 +344,7 @@ python3 scripts/test-continue-reply.py \
 | [HTTP / SSE 接口文档](docs/api.md) | 账号、设备、管理后台、会话分支、幂等重试与 SSE 事件契约 |
 | [认证架构设计](docs/auth-architecture.md) | 认证模块调用图、职责边界与安全策略设计 |
 | [测试计划与回归指南](docs/testing.md) | P0/P1/P2 测试矩阵、接口冒烟脚本与异常恢复验收 |
-| [Postman 接口回归集合](postman/README.md) | 145 请求自动化接口回归与本地隔离验收方法 |
+| [Postman 接口回归集合](postman/README.md) | 接口回归与本地隔离验收方法 |
 | [领域术语表](GLOSSARY.md) | 对话、首段输出、继续生成与重新生成等统一术语定义 |
 
 ---
@@ -319,5 +355,5 @@ python3 scripts/test-continue-reply.py \
 | --- | --- | --- |
 | 网络与 HTTP | 自研 `chat_net` (`epoll` / `io_uring`)、[llhttp 9.4.3](https://github.com/nodejs/llhttp) | 异步事件循环与严格 HTTP/1.1 增量解析 |
 | 数据存储 | [SOCI 4.1.4](https://github.com/SOCI/soci)、[redis-plus-plus 1.3.15](https://github.com/sewenew/redis-plus-plus)、[hiredis 1.3.0](https://github.com/redis/hiredis) | MySQL 事务/参数绑定与 Redis 连接池 |
-| 上游与基础 | libcurl、OpenSSL、[nlohmann/json 3.12.0](https://github.com/nlohmann/json)、[fmt 11.2.0](https://github.com/fmtlib/fmt) | HTTPS 模型流式调用、SMTP/TLS、scrypt 与 JSON 解析 |
+| 上游与基础 | libcurl、OpenSSL、[nlohmann/json 3.12.0](https://github.com/nlohmann/json)、[fmt 11.2.0](https://github.com/fmtlib/fmt) | 模型流式调用、Turnstile、SMTP、Webhook、scrypt 与 JSON 解析 |
 | 前端渲染 | TypeScript 7、esbuild、[markdown-it](https://github.com/markdown-it/markdown-it)、[KaTeX](https://katex.org/)、[highlight.js](https://highlightjs.org/)、[DOMPurify](https://github.com/cure53/DOMPurify) | 严格类型前端、富文本公式渲染与 XSS 防护 |
