@@ -1,22 +1,29 @@
 # 账号与聊天接口
 
+机器可读的 OpenAPI 3.1 接口定义见 [chat.openapi.yaml](../postman/specs/chat.openapi.yaml)，本地 Git 原生 Postman v3 请求集合与测试用例见 [postman/](../postman/README.md)。
+
 业务接口使用 JSON；ID 以十进制字符串表示。错误为 `{ "code": "稳定错误码", "error": "说明" }`。
-缺少登录为 401，参数错误为 400，来源或 CSRF 校验失败为 403，归属不符与不存在统一为 404，并发冲突为 409，限流为 429，内部故障为 500 `internal`，依赖故障为 503，超时为 504。SSE 开始后的错误以 `error` 事件结束流。`outcome_unknown` 表示写入结果需通过查询确认，不能直接重复写入。
+缺少登录为 401，参数错误为 400，来源或 CSRF 校验失败为 403，归属不符与不存在统一为 404，并发冲突为 409，限流为 429，内部故障为 500 `internal`，依赖故障为 503，超时为 504。SSE 开始后的错误以 `error` 事件结束流。`outcome_unknown` 表示写入结果需通过查询确认，不能直接重复写入。未匹配静态路径的 404 与不支持方法的 405 返回 `{ "error": "说明" }`。
 
 浏览器携带 `credentials: 'include'`。业务 POST 使用 `Content-Type: application/json` 和 `X-Chat-Request: 1`。浏览器通过 `Sec-Fetch-Site: same-origin` 标记的同源请求可通过来源检查，兼容反向代理改写 Host 和终止 TLS；其他请求的非空 Origin 必须匹配服务来源或 `auth.allowed_origins`。缺少 Fetch Metadata 的客户端沿用 Origin 检查，服务来源按 `auth.secure_cookie` 对应协议和 Host 组成。通过检查的非空 Origin 获得带凭据 CORS 响应。会话 Cookie 使用 HttpOnly、SameSite=Lax，Secure 由部署配置决定。静态资源允许匿名，业务 API 响应禁止缓存。
 
 ## 测试路由
 
-隔离回归环境将 `server.enable_test_routes` 设为 `true` 后，`GET /api/hello` 返回问候，`POST /api/echo` 原样返回请求正文。两个路由均返回 `200` 和 `text/plain; charset=utf-8`，允许匿名访问。开关默认关闭，此时两个请求分别按未匹配路由返回 404 和 405。
+隔离回归环境将 `server.enable_test_routes` 设为 `true` 后，启用以下 3 个允许匿名访问的测试路由（不纳入生产 OpenAPI 接口定义）：
+- `GET /api/hello`：返回 `200`、`text/plain; charset=utf-8` 问候文本。
+- `POST /api/echo`：返回 `200`、`text/plain; charset=utf-8`，原样返回请求正文。
+- `GET /api/test/error`：触发未捕获内部异常，返回 `500` 与 `{"code": "internal", "error": "..."}`，用于回归内部错误兜底与通知链路。
+
+开关默认关闭，此时三个请求分别按未匹配路由返回 404（GET）和 405（POST）。
 
 ## 账号
 
 | 接口 | JSON 输入 | 成功结果 |
 | --- | --- | --- |
 | GET /api/auth/config | 无 | registration_enabled、turnstile（enabled、site_key） |
-| POST /api/auth/register | username、password，email 可选，启用 Turnstile 时需传 turnstile_token | 201，user、session_id、email_delivery（sent / failed / not_requested），并设置普通登录 Cookie |
+| POST /api/auth/register | username、password，email/recover_session 可选，启用 Turnstile 时需传 turnstile_token | 201，user、session_id、email_delivery（sent / failed / not_requested），并设置普通登录 Cookie |
 | POST /api/auth/chat-credential | turnstile_token | 200，expires_in（秒）、max_generations |
-| POST /api/auth/login | identifier、password，启用 Turnstile 时需传 turnstile_token | user、session_id，并设置普通登录 Cookie |
+| POST /api/auth/login | identifier、password，recover_session 可选，启用 Turnstile 时需传 turnstile_token | user、session_id，并设置普通登录 Cookie |
 | GET /api/auth/me | 无 | user、session_id |
 | POST /api/auth/username | username | user，保留已有登录状态 |
 | POST /api/auth/logout | {} | ok，仅退出当前设备 |
@@ -94,7 +101,7 @@
 | POST /api/conversation/delete | conversation_id | ok，删除消息和请求幂等记录 |
 | GET /api/conversation/messages | conversation_id，可选 limit（1–500）、before | items、next_before；包含保留的旧分支 |
 | GET /api/conversation/context | conversation_id、last_message_id | items，沿 parent_id 读取上下文 |
-| POST /api/chat | conversation_id、request_id；stream 可选；content、regenerate_message_id、continue_message_id 三选一 | 流式 SSE 或普通 JSON |
+| POST /api/chat | conversation_id、request_id；stream、provider、model、reasoning_effort 可选；content、regenerate_message_id、continue_message_id（配 continue_from）三选一 | 流式 SSE 或普通 JSON |
 | POST /api/chat/stop | conversation_id、正在生成的请求的 request_id | ok，标记主动停止并取消当前任务 |
 
 `GET /api/models` 为支持思考强度的 DeepSeek Chat Completions 模型返回 `reasoning_efforts: ["high", "max"]`。对应聊天请求可传 `reasoning_effort: "high"` 或 `"max"`，缺省为 `"high"`，两档均启用思考模式。给其他模型传该字段，或使用该模型未声明的档位，返回 `400 invalid_request`。
