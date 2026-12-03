@@ -144,7 +144,7 @@ def settlement_retry(first, second, model, *, databases, namespace):
         require(model.started['worker-first'].wait(3), 'upstream call did not start')
         # Fail the Redis settlement after the personal write to exercise replay idempotency.
         databases.redis('SET', f'{scope}:records', 'test settlement error')
-        before_settle = time.time() * 1000
+        before_settle = time.time_ns() // 1_000_000
         model.gates['worker-first'].set()
         require(list(events)[-1][0] == 'done', 'settlement failure interrupted the reply')
 
@@ -153,7 +153,7 @@ def settlement_retry(first, second, model, *, databases, namespace):
     require(error['code'] == 'token_usage_unavailable' and model.calls['blocked-during-retry'] == 0,
             f'known settlement failure allowed a new call: {error}')
     time.sleep(1.2)
-    before_recovery = time.time() * 1000
+    before_recovery = time.time_ns() // 1_000_000
     databases.redis('DEL', f'{scope}:records')
 
     def settled():
@@ -186,7 +186,7 @@ end
 return now + tonumber(ARGV[2])
 '''
     result = databases.redis('EVAL', script, '3', *(f'{scope}:personal:{user}:times' for user in ids),
-                           f'{scope}:site:times', '1500', '4500')
+                             f'{scope}:site:times', '1500', '4500')
     require(result.isdecimal(), f'could not age test usage records: {result}')
     return int(result)
 

@@ -3,10 +3,10 @@
 import argparse
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
-import fcntl
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import time
 import uuid
@@ -17,7 +17,7 @@ SCHEMA = Path(__file__).resolve().parents[1] / "backend/db/schema.sql"
 MYSQL_USER = "chat_regression"
 MYSQL_PASSWORD = "chat-regression-only"
 OWNER_LABEL = "io.github.furina1365.chat.regression"
-DOCKER_OWNER = f"{os.getuid()}-v1"
+DOCKER_OWNER = f"{os.getuid() if hasattr(os, 'getuid') else 0}-v1"
 MYSQL_CONTAINER = f"chat-regression-mysql-{DOCKER_OWNER}"
 REDIS_CONTAINER = f"chat-regression-redis-{DOCKER_OWNER}"
 
@@ -59,6 +59,7 @@ class Databases:
     redis_container: str = ""
     redis_username: str = ""
     redis_password: str = field(default="", repr=False)
+    redis_acl_credentials: dict = field(default_factory=dict, repr=False)
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     @property
@@ -70,32 +71,38 @@ class Databases:
         return f"chat-regression:{self.run_id}"
 
     def mysql(self, sql, *, use_database=True):
-        args = ["mysql", "--no-defaults", "--no-login-paths", "--protocol=tcp",
+        args = ["mysql", "--no-defaults", "--protocol=tcp",
                 "-h", HOST, "-P", str(3306 if self.mysql_container else self.mysql_port),
                 "-u", MYSQL_USER, "--connect-timeout=2", "--batch", "--skip-column-names"]
         if use_database:
             args.append(self.database)
-        env = {**os.environ, "MYSQL_PWD": self.mysql_password}
+        env = {**os.environ, "MYSQL_PWD": self.mysql_password, "MYSQL_TEST_LOGIN_FILE": os.devnull}
         if self.mysql_container:
-            args = ["docker", "exec", "-i", "-e", "MYSQL_PWD", self.mysql_container, *args]
+            args = ["docker", "exec", "-i", "-e", "MYSQL_PWD", "-e", "MYSQL_TEST_LOGIN_FILE", self.mysql_container, *args]
         return command(args, input=sql, env=env)
 
+    def _redis(self, *args):
+        try:
+            with socket.create_connection((HOST, self.redis_port), timeout=3) as connection, connection.makefile("rb") as reply:
+                if self.redis_password:
+                    auth = ("AUTH", self.redis_username, self.redis_password) if self.redis_username else ("AUTH", self.redis_password)
+                    send_redis_command(connection, reply, *auth)
+                return send_redis_command(connection, reply, *args)
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"Redis on {HOST}:{self.redis_port}: {error}") from None
+
     def redis(self, *args):
-        if self.redis_container:
-            return docker("exec", self.redis_container, "redis-cli", "-e", "--raw", *args)
-        cli = ["redis-cli", "-e", "--raw", "-h", HOST, "-p", str(self.redis_port)]
-        if self.redis_username:
-            cli.extend(["--user", self.redis_username])
-        env = {**os.environ, "REDISCLI_AUTH": self.redis_password}
-        if not self.redis_password:
-            env.pop("REDISCLI_AUTH")
-        return command([*cli, *args], env=env)
+        response = self._redis(*args)
+        if response is None:
+            return ""
+        return response.decode() if isinstance(response, bytes) else str(response)
 
     @contextmanager
     def redis_acl_user(self):
         """Give a fault test a user whose ACL it can change during a request."""
         username = f"chat_regression_{self.run_id}"
         password = uuid.uuid4().hex
+        self.redis("ACL", "DELUSER", username)
         self.redis("ACL", "SETUSER", username, "on", f">{password}",
                    f"~{self.namespace}:*", "+@all", "-@admin", "-@dangerous")
         try:
@@ -103,13 +110,13 @@ class Databases:
         finally:
             self.redis("ACL", "DELUSER", username)
 
-    def prepare(self, stack, *, drop_mysql=True):
+    def prepare(self, stack, *, redis_acl=False, drop_mysql=True):
         # Probe the commands needed for Redis isolation before creating the SQL schema.
         self.redis("PING")
         probe = f"{self.namespace}:probe"
         self.redis("SET", probe, "1", "EX", "30")
         try:
-            self.redis("--scan", "--pattern", probe)
+            self._redis("SCAN", "0", "MATCH", probe, "COUNT", "100")
         finally:
             self.redis("UNLINK", probe)
         self.mysql(f"CREATE DATABASE `{self.database}`;", use_database=False)
@@ -117,17 +124,62 @@ class Databases:
             stack.callback(self.mysql, f"DROP DATABASE `{self.database}`;", use_database=False)
         self.mysql(SCHEMA.read_text())
         stack.callback(self.delete_redis_keys)
+        if redis_acl:
+            return replace(self, redis_acl_credentials=stack.enter_context(self.redis_acl_user()))
+        return self
 
     def delete_redis_keys(self):
-        prefix = f"{self.namespace}:"
-        keys = [key for key in self.redis("--scan", "--pattern", f"{prefix}*").splitlines()
-                if key.startswith(prefix)]
-        for offset in range(0, len(keys), 100):
-            self.redis("UNLINK", *keys[offset:offset + 100])
+        cursor = b"0"
+        while True:
+            cursor, keys = self._redis("SCAN", cursor, "MATCH", f"{self.namespace}:*", "COUNT", "100")
+            if keys:
+                self._redis("UNLINK", *keys)
+            if cursor == b"0":
+                break
+
+
+def send_redis_command(connection, reply, *args):
+    fields = [arg.encode() if isinstance(arg, str) else arg for arg in args]
+    wire = [f"*{len(fields)}\r\n".encode()]
+    for field in fields:
+        wire.extend((f"${len(field)}\r\n".encode(), field, b"\r\n"))
+    connection.sendall(b"".join(wire))
+    return read_redis_reply(reply)
+
+
+def read_redis_reply(reply):
+    header = reply.readline()
+    if not header.endswith(b"\r\n"):
+        raise RuntimeError("incomplete Redis reply")
+    kind, value = header[:1], header[1:-2]
+    if kind == b"+":
+        return value
+    if kind == b"-":
+        raise RuntimeError(f"Redis: {value.decode(errors='replace')}")
+    if kind == b":":
+        return int(value)
+    if kind == b"$":
+        size = int(value)
+        if size == -1:
+            return None
+        payload = reply.read(size + 2)
+        if len(payload) != size + 2 or not payload.endswith(b"\r\n"):
+            raise RuntimeError("incomplete Redis bulk reply")
+        return payload[:-2]
+    if kind == b"*":
+        return [read_redis_reply(reply) for _ in range(int(value))]
+    raise RuntimeError(f"unexpected Redis reply type {kind!r}")
 
 
 @contextmanager
-def docker_lock(name, operation):
+def docker_lock(name, *, exclusive=False, blocking=True):
+    try:
+        import fcntl
+    except ImportError:
+        raise RuntimeError("Docker regressions require POSIX file locking") from None
+    operation = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+    if not blocking:
+        operation |= fcntl.LOCK_NB
     directory = Path.home() / ".cache" / "chat-regression"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / f"{DOCKER_OWNER}-{name}.lock").open("a") as handle:
@@ -146,11 +198,11 @@ def owned_container(name):
 
 
 def published_port(container, port):
-    mapping, = json.loads(docker("container", "inspect", "--format",
-                                f'{{{{json (index .NetworkSettings.Ports "{port}/tcp")}}}}', container))
-    if mapping["HostIp"] != HOST:
-        raise RuntimeError(f"expected a loopback binding for Docker container {container}")
-    return int(mapping["HostPort"])
+    mappings = json.loads(docker("container", "inspect", "--format",
+                                 f'{{{{json (index .NetworkSettings.Ports "{port}/tcp")}}}}', container))
+    if not mappings or len(mappings) != 1 or mappings[0]["HostIp"] != HOST:
+        raise RuntimeError(f"Docker container {container} has no single loopback binding for {port}/tcp")
+    return int(mappings[0]["HostPort"])
 
 
 def shared_container(name, image, port, *options):
@@ -175,8 +227,8 @@ def prepare_container_mysql(container):
 
 
 def docker_databases(stack):
-    stack.enter_context(docker_lock("active", fcntl.LOCK_SH))
-    with docker_lock("setup", fcntl.LOCK_EX):
+    stack.enter_context(docker_lock("active"))
+    with docker_lock("setup", exclusive=True):
         mysql = shared_container(MYSQL_CONTAINER, "mysql:8.4", 3306,
                                  "-e", f"MYSQL_ROOT_PASSWORD={MYSQL_PASSWORD}")
         redis = shared_container(REDIS_CONTAINER, "redis:8.0-alpine", 6379)
@@ -187,7 +239,7 @@ def docker_databases(stack):
         return databases
 
 
-def start_databases(stack):
+def start_databases(stack, *, redis_acl=False):
     mode = os.environ.get("CHAT_TEST_DATABASES", "auto")
     if mode not in ("auto", "local", "docker"):
         raise SystemExit("CHAT_TEST_DATABASES must be auto, local or docker")
@@ -200,7 +252,7 @@ def start_databases(stack):
                                       os.environ.get("CHAT_TEST_MYSQL_PASSWORD", MYSQL_PASSWORD),
                                       redis_username=os.environ.get("CHAT_TEST_REDIS_USERNAME", ""),
                                       redis_password=os.environ.get("CHAT_TEST_REDIS_PASSWORD", ""))
-                databases.prepare(local)
+                databases = databases.prepare(local, redis_acl=redis_acl)
                 stack.enter_context(local.pop_all())
             print(f"Test databases on localhost: MySQL {databases.mysql_port}, Redis {databases.redis_port}",
                   flush=True)
@@ -211,7 +263,7 @@ def start_databases(stack):
                 raise SystemExit(f"{local_error}\nSee docs/testing.md#python-回归的数据库依赖") from None
     try:
         databases = docker_databases(stack)
-        databases.prepare(stack)
+        databases = databases.prepare(stack, redis_acl=redis_acl)
     except RuntimeError as error:
         reasons = [local_error] if mode == "auto" else []
         reasons.append(f"Docker test databases unavailable: {error}")
@@ -235,7 +287,7 @@ def start_fault_mysql(stack, databases):
 
 def cleanup_docker():
     try:
-        with docker_lock("active", fcntl.LOCK_EX | fcntl.LOCK_NB):
+        with docker_lock("active", exclusive=True, blocking=False):
             containers = [owned_container(name) for name in (MYSQL_CONTAINER, REDIS_CONTAINER)]
             ids = [container["Id"] for container in containers if container]
             if ids:

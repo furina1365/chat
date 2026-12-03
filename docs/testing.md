@@ -19,7 +19,7 @@
 | 维度 | 测试组合 |
 | --- | --- |
 | 网络后端 | epoll Reactor、io_uring Proactor，分别构建并启动 |
-| 数据依赖 | 独立 MySQL 测试数据库、独立 Redis 实例或逻辑库；导入 `backend/db/schema.sql` |
+| 数据依赖 | 独立 MySQL 测试数据库、Redis 测试键空间；导入 `backend/db/schema.sql` |
 | 上游模型 | 可记录请求和控制响应的本地 HTTP 模拟服务；每种协议再做一次真实上游联调 |
 | 邮件 | 测试 SMTP 收件端，支持 TLS 或 STARTTLS；自签名证书通过 `email.smtp.ca_file` 配置信任 |
 | 浏览器 | Chrome、Firefox；记录实际版本；桌面和 390px 窄屏 |
@@ -337,10 +337,10 @@ python3 scripts/test-server-safe-defaults.py \
 
 ### Python 回归的数据库依赖
 
-回归脚本默认先检查回环地址上的 MySQL 8 和 Redis。已有 APT 服务时，安装本机客户端，并在 MySQL 中一次性创建专用回归账号：
+回归脚本默认先检查回环地址上的 MySQL 8 和 Redis。已有 APT 服务时，安装 MySQL 客户端，并在 MySQL 中一次性创建专用回归账号：
 
 ```bash
-sudo apt install mysql-client redis-tools
+sudo apt install mysql-client
 sudo mysql
 ```
 
@@ -391,7 +391,7 @@ python3 scripts/test-client-disconnect-cancel.py \
 
 ### 9.3 生成租约回归
 
-使用上节的 Reactor 和 Proactor 二进制，通过短 `server.generation_lease_ms`（3 秒）在隔离的 MySQL 8.4、Redis 8.0 与模拟上游上验证长静默流、SSE 心跳流、非流式长请求、排队等待超过租约、进程强杀恢复、主动取消即时释放、以及租约过期后旧任务被拒绝且不覆盖接管任务：
+使用上节的 Reactor 和 Proactor 二进制，通过短 `server.generation_lease_ms`（3 秒）在隔离的 MySQL 测试库、Redis 键空间和模拟上游上验证长静默流、SSE 心跳流、非流式长请求、排队等待超过租约、进程强杀恢复、主动取消即时释放、以及租约过期后旧任务被拒绝且不覆盖接管任务：
 
 ```bash
 python3 scripts/test-generation-lease.py \

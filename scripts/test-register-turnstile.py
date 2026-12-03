@@ -226,9 +226,9 @@ def enabled_registration_requires_challenge(binary, databases, env, siteverify, 
     config["auth"]["turnstile"]["chat"] = {"credential_max_generations": 1}
     config["email"]["smtp"].update(host=sse.HOST, port=smtp.server_address[1], from_address="sender@example.test")
     config["models"] = [{**sse.model_config("deepseek-flash", model.server_port, 10), "provider": "deepseek"}]
-    with databases.redis_acl_user() as redis_user, ExitStack() as stack:
-        config["redis"].update(redis_user)
-        port, process, log = stack.enter_context(sse.server_process(binary, config, env=env))
+    redis_user = databases.redis_acl_credentials
+    config["redis"].update(redis_user)
+    with sse.server_process(binary, config, env=env) as (port, process, log):
         client = chat_ready(port, process)
         public, _ = client.api("/api/auth/config", 200)
         assert public == {"registration_enabled": True,
@@ -369,7 +369,7 @@ def main():
         actual = subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip()
         assert actual == name.lower(), f"expected {name}, found {actual}"
     with ExitStack() as stack:
-        databases = sse.start_databases(stack)
+        databases = sse.start_databases(stack, redis_acl=not args.default_only)
         for name, binary in binaries:
             with quota["model_server"]() as model, \
                     fixture(ThreadingHTTPServer((sse.HOST, 0), Siteverify)) as siteverify, \

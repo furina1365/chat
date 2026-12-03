@@ -57,9 +57,9 @@ def enabled_login(binary, databases, model, env):
     config["server"]["business_threads"] = 1
     config["mysql"]["pool_size"] = 1
     config["auth"]["login_attempts"] = 20
-    with databases.redis_acl_user() as redis_user, ExitStack() as stack:
-        config["redis"].update(redis_user)
-        port, process, _ = stack.enter_context(SSE.server_process(binary, config, env=env))
+    redis_user = databases.redis_acl_credentials
+    config["redis"].update(redis_user)
+    with SSE.server_process(binary, config, env=env) as (port, process, _):
         client = REGISTRATION["chat_ready"](port, process)
         first = register(client)
         previous, _ = client.api("/api/auth/me", 200)
@@ -219,7 +219,7 @@ def main():
     if (args.case == "browser" or args.screenshot) and not args.browser:
         parser.error("pass --browser for browser verification")
     with ExitStack() as stack:
-        databases = SSE.start_databases(stack)
+        databases = SSE.start_databases(stack, redis_acl=args.case != "browser")
         for name, binary in binaries:
             assert subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip() == name
             with CREDENTIAL["QUOTA"]["model_server"]() as model, REGISTRATION["fixture"](

@@ -517,6 +517,7 @@ def reasoning_model_unsupported(chat, model, _start_peer):
 
 
 def stale(chat, model, start_peer):
+    chat = SUITE["Chat"](chat.port, chat.process)
     question = "stale:" + uuid.uuid4().hex
     username = "continue_" + uuid.uuid4().hex[:12]
     password = "isolated previous writer fixture"
