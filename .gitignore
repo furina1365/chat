@@ -64,6 +64,8 @@ coverage/
 /.codex/
 *.postman_environment.json
 *.postman_globals.json
+/.postman/
+/postman/globals/
 
 # Project-local agent instructions and analysis caches
 /AGENTS.md
