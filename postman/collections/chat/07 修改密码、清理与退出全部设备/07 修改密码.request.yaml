@@ -1,0 +1,24 @@
+$kind: http-request
+id: 8aadf46f-a2bb-462a-afa9-e3ebd28e9931
+url: "{{base_url}}/api/auth/password"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "old_password": "{{password}}",
+      "new_password": "{{new_password}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("操作成功", () => { pm.expect(pm.response.json().ok).to.eql(true); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 7000

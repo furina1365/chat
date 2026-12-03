@@ -1,0 +1,15 @@
+$kind: http-request
+id: 5bce9ea7-2f08-4e58-ba6c-6a2fad38b797
+url: "{{base_url}}/api/conversation?id={{conversation_id}}"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("新标题", () => { pm.expect(pm.response.json().conversation.title).to.eql("Postman renamed"); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 11000

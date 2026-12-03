@@ -1,0 +1,15 @@
+$kind: http-request
+id: 3346c888-f64e-47dc-8140-87e5189dc7d3
+url: "{{base_url}}/api/auth/me"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("用户字段与 ID 类型", () => { const u = pm.response.json().user; pm.expect(u).to.have.all.keys("id","username","email"); pm.expect(u.id).to.match(/^[1-9][0-9]*$/); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 14000

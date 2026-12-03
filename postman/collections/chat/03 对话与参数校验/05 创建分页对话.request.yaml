@@ -1,0 +1,23 @@
+$kind: http-request
+id: 44209b54-5ee2-42dd-a1f6-112aa67cf198
+url: "{{base_url}}/api/conversations"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "title": "Postman pagination {{run_id}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 201", () => pm.response.to.have.status(201));
+      pm.variables.set('pagination_id',pm.response.json().conversation.id);
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 6000

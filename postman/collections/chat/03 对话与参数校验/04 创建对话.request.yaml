@@ -1,0 +1,23 @@
+$kind: http-request
+id: 5f1f6e12-9612-4f05-b2e8-46250d8ef771
+url: "{{base_url}}/api/conversations"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "title": "Postman {{run_id}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 201", () => pm.response.to.have.status(201));
+      pm.test("新对话无消息", () => { const c=pm.response.json().conversation; pm.expect(c.id).to.match(/^[1-9][0-9]*$/); pm.expect(c.current_message_id).to.eql(null); pm.expect(c.active_message_id).to.eql(null); pm.variables.set("conversation_id",c.id); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 5000

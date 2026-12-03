@@ -1,0 +1,24 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: GET
+  url: '{{base_url}}/api/admin/users?search=alice'
+  headers:
+  - key: Cookie
+    value: '{{cookie_admin}}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "items": [{"id": "1", "username": "alice", "email": null, "disabled": false, "created_at": 1733200000000, "updated_at": 1733200000000}],
+        "next_before_id": null
+      }
+order: 1000

@@ -1,0 +1,23 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/login'
+method: POST
+headers:
+  Cookie: ''
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "identifier": "{{username_b}}",
+      "password": "{{password_b}}"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 403", () => pm.response.to.have.status(403));
+    pm.test("停用账号返回 forbidden 错误", () => pm.expect(pm.response.json().error).to.be.a("string").and.not.empty);
+settings:
+  disableCookies: true
+order: 11000

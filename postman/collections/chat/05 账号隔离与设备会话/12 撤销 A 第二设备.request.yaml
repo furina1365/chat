@@ -1,0 +1,23 @@
+$kind: http-request
+id: 3f3501cc-5a91-46c0-a377-4637f13f29b0
+url: "{{base_url}}/api/auth/sessions/revoke"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "session_id": "{{session_a2}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("操作成功", () => { pm.expect(pm.response.json().ok).to.eql(true); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 12000

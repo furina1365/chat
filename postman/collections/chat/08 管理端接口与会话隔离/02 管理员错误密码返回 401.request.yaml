@@ -1,0 +1,22 @@
+$kind: http-request
+url: '{{base_url}}/api/admin/login'
+method: POST
+headers:
+  Cookie: ''
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "password": "WrongAdminPassword123!"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 401", () => pm.response.to.have.status(401));
+    pm.test("凭据错误码", () => pm.expect(pm.response.json().code).to.eql("invalid_credentials"));
+settings:
+  disableCookies: true
+order: 2000

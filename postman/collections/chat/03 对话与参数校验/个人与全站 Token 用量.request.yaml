@@ -1,0 +1,25 @@
+$kind: http-request
+id: a92d4c39-7d28-4fc7-aba0-5b6cf401089c
+url: "{{base_url}}/api/token-usage"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("返回个人与全站最近 24 小时的用量", () => {
+        const body = pm.response.json();
+        pm.expect(body).to.have.all.keys("personal", "site");
+        [body.personal, body.site].forEach(usage => {
+          pm.expect(usage).to.have.all.keys("confirmed_tokens", "limit", "missing_usage", "recover_at");
+          pm.expect(Number.isInteger(usage.confirmed_tokens) && usage.confirmed_tokens >= 0).to.equal(true);
+          pm.expect(Number.isInteger(usage.limit) && usage.limit > 0).to.equal(true);
+          pm.expect(usage.missing_usage).to.be.a("boolean");
+          pm.expect(usage.recover_at === null || Number.isInteger(usage.recover_at)).to.equal(true);
+        });
+      });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 2000

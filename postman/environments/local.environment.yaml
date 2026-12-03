@@ -1,27 +1,27 @@
 name: Local Dev
 values:
-  - key: base_url
-    value: 'http://localhost:53411'
-    enabled: true
-    type: default
-    description: Local Chat server base URL (no trailing slash)
-  - key: test_mail_url
-    value: ''
-    enabled: true
-    type: default
-    description: Optional loopback test SMTP code bridge URL for email flow regression
-  - key: admin_password
-    value: ''
-    enabled: true
-    type: secret
-    description: Local test admin password (inject at runtime; never commit real passwords)
-  - key: turnstile_site_key
-    value: ''
-    enabled: true
-    type: default
-    description: Expected Turnstile site key when running chat-turnstile collection
-  - key: turnstile_token
-    value: ''
-    enabled: true
-    type: secret
-    description: Optional Turnstile test token (injected at runtime by isolated runner)
+- key: base_url
+  value: http://localhost:53411
+  enabled: true
+  type: default
+  description: Local Chat server base URL (no trailing slash)
+- key: test_mail_url
+  value: ''
+  enabled: true
+  type: default
+  description: Optional loopback test SMTP code bridge URL for email flow regression
+- key: admin_password
+  value: ''
+  enabled: true
+  type: default
+  description: Local test admin password (inject at runtime; never commit real passwords)
+- key: turnstile_site_key
+  value: ''
+  enabled: true
+  type: default
+  description: Expected Turnstile site key when running chat-turnstile collection
+- key: turnstile_token
+  value: ''
+  enabled: true
+  type: default
+  description: Optional Turnstile test token (injected at runtime by isolated runner)

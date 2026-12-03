@@ -1,0 +1,25 @@
+$kind: http-request
+url: '{{base_url}}/api/admin/users?search={{username_b}}'
+method: GET
+headers:
+  Cookie: '{{cookie_admin}}'
+queryParams:
+- key: search
+  value: '{{username_b}}'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("用户列表字段与搜索匹配", () => {
+      const body = pm.response.json();
+      pm.expect(body).to.have.all.keys("items", "next_before_id");
+      pm.expect(body.items).to.be.an("array").and.not.empty;
+      const target = body.items.find(u => u.id === pm.variables.get("user_b"));
+      pm.expect(target).to.be.an("object");
+      pm.expect(target).to.have.all.keys("id", "username", "email", "disabled", "created_at", "updated_at");
+      pm.expect(target.disabled).to.eql(false);
+    });
+settings:
+  disableCookies: true
+order: 8000

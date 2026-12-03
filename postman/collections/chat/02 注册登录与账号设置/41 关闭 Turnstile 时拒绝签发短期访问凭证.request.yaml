@@ -1,0 +1,26 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/chat-credential'
+method: POST
+headers:
+  Cookie: '{{cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "turnstile_token": "unused_when_disabled"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 403", () => pm.response.to.have.status(403));
+    pm.test("关闭总开关返回 chat_credential_disabled", () => {
+      const body = pm.response.json();
+      pm.expect(body.code).to.eql("chat_credential_disabled");
+      pm.expect(body.error).to.be.a("string").and.not.empty;
+    });
+settings:
+  disableCookies: true
+order: 41000

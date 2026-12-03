@@ -1,0 +1,29 @@
+$kind: http-request
+id: 1e3d06ea-845d-472e-85ff-69cd5e0a002d
+url: "{{base_url}}/api/chat"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{conversation_id}}",
+      "request_id": "json_{{run_id}}",
+      "provider": "{{test_provider}}",
+      "model": "{{test_model}}",
+      "stream": false,
+      "content": "请简短回复：你好"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("完整 JSON 回复契约", () => { const b=pm.response.json(); pm.expect(b.conversation_id).to.eql(pm.variables.get("conversation_id")); [b.user_message_id,b.assistant_message_id].forEach(id=>pm.expect(id).to.match(/^[1-9][0-9]*$/)); pm.expect(b.reply).to.be.a("string").and.not.empty; pm.expect(b.reasoning).to.be.a("string"); pm.expect(b.finish_reason).to.be.oneOf(["stop","length","refusal","other"]); pm.expect(b.truncated).to.eql(b.finish_reason==="length"); });
+      pm.test("幂等重放", () => { pm.expect(pm.response.json()).to.eql(JSON.parse(pm.variables.get("first_reply"))); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 2000

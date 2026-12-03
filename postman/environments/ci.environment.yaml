@@ -1,27 +1,27 @@
 name: Isolated CI
 values:
-  - key: base_url
-    value: 'http://127.0.0.1:53411'
-    enabled: true
-    type: default
-    description: Ephemeral loopback Chat server URL injected via --env-var
-  - key: test_mail_url
-    value: ''
-    enabled: true
-    type: default
-    description: Ephemeral loopback test SMTP code bridge URL injected via --env-var
-  - key: admin_password
-    value: ''
-    enabled: true
-    type: secret
-    description: Per-run random test admin password injected via --env-var
-  - key: turnstile_site_key
-    value: 'test-site-key'
-    enabled: true
-    type: default
-    description: Deterministic test Turnstile site key for chat-turnstile isolated runs
-  - key: turnstile_token
-    value: ''
-    enabled: true
-    type: secret
-    description: Per-run mock Siteverify token prefix injected via --env-var
+- key: base_url
+  value: http://127.0.0.1:53411
+  enabled: true
+  type: default
+  description: Ephemeral loopback Chat server URL injected via --env-var
+- key: test_mail_url
+  value: ''
+  enabled: true
+  type: default
+  description: Ephemeral loopback test SMTP code bridge URL injected via --env-var
+- key: admin_password
+  value: ''
+  enabled: true
+  type: default
+  description: Per-run random test admin password injected via --env-var
+- key: turnstile_site_key
+  value: test-site-key
+  enabled: true
+  type: default
+  description: Deterministic test Turnstile site key for chat-turnstile isolated runs
+- key: turnstile_token
+  value: ''
+  enabled: true
+  type: default
+  description: Per-run mock Siteverify token prefix injected via --env-var

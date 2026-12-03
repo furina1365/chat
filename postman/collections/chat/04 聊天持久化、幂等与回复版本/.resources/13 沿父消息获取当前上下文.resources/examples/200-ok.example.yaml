@@ -1,0 +1,23 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: GET
+  url: '{{base_url}}/api/conversation/context?conversation_id=101&last_message_id=204'
+  headers:
+  - key: Cookie
+    value: '{{cookie_a}}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "items": [{"id": "201", "role": "user", "content": "你好"}, {"id": "202", "role": "assistant", "content": "你好世界"}]
+      }
+order: 1000

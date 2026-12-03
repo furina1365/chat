@@ -1,0 +1,15 @@
+$kind: http-request
+id: 5d28e13d-b5e3-4869-b633-b7d9f02215be
+url: "{{base_url}}/api/auth/me"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 401", () => pm.response.to.have.status(401));
+      pm.test("错误代码与 JSON 类型", () => { pm.expect(pm.response.headers.get("Content-Type")).to.include("application/json"); pm.expect(pm.response.json().code).to.eql("unauthenticated"); pm.expect(pm.response.json().error).to.be.a("string").and.not.empty; });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 20000

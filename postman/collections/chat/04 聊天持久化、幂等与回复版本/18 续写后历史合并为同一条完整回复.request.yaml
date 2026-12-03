@@ -1,0 +1,25 @@
+$kind: http-request
+url: '{{base_url}}/api/conversation?id={{conversation_id}}'
+method: GET
+headers:
+  Cookie: '{{cookie_a}}'
+queryParams:
+- key: id
+  value: '{{conversation_id}}'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("续写内容已合并到原回复且不再提供 continue_from", () => {
+      const body = pm.response.json();
+      const last = body.messages[body.messages.length - 1];
+      pm.expect(last.id).to.eql(pm.variables.get("cutoff_assistant_id"));
+      pm.expect(last.content).to.eql("截断前半段，续写完成");
+      pm.expect(last.state).to.eql("completed");
+      pm.expect(last.finish_reason).to.eql("stop");
+      pm.expect(last).not.to.have.property("continue_from");
+    });
+settings:
+  disableCookies: true
+order: 18000

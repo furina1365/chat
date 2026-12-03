@@ -1,0 +1,15 @@
+$kind: http-request
+id: ab2887d1-2ca8-4533-9473-73455c5ff485
+url: "{{base_url}}/api/conversations?limit=1&before_updated_at={{page_time}}&before_id={{page_id}}"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("分页无重复", () => { pm.expect(pm.response.json().items).to.have.lengthOf(1); pm.expect(pm.response.json().items[0].id).not.to.eql(pm.variables.get("page_first")); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 8000

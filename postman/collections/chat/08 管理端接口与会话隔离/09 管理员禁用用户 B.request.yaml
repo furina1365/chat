@@ -1,0 +1,27 @@
+$kind: http-request
+url: '{{base_url}}/api/admin/users/update'
+method: POST
+headers:
+  Cookie: '{{cookie_admin}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "user_id": "{{user_b}}",
+      "disabled": true
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("返回禁用后的用户对象", () => {
+      const u = pm.response.json().user;
+      pm.expect(u.id).to.eql(pm.variables.get("user_b"));
+      pm.expect(u.disabled).to.eql(true);
+    });
+settings:
+  disableCookies: true
+order: 9000

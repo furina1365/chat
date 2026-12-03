@@ -1,0 +1,29 @@
+$kind: http-request
+id: 7ae0ee47-bc23-41f6-9e5c-d25985d724d4
+url: "{{base_url}}/api/chat"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{conversation_id}}",
+      "request_id": "regen_{{run_id}}",
+      "provider": "{{test_provider}}",
+      "model": "{{test_model}}",
+      "stream": false,
+      "regenerate_message_id": "{{first_user}}"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("完整 JSON 回复契约", () => { const b=pm.response.json(); pm.expect(b.conversation_id).to.eql(pm.variables.get("conversation_id")); [b.user_message_id,b.assistant_message_id].forEach(id=>pm.expect(id).to.match(/^[1-9][0-9]*$/)); pm.expect(b.reply).to.be.a("string").and.not.empty; pm.expect(b.reasoning).to.be.a("string"); pm.expect(b.finish_reason).to.be.oneOf(["stop","length","refusal","other"]); pm.expect(b.truncated).to.eql(b.finish_reason==="length"); });
+      pm.test("重新生成保留问题 ID", () => { const b=pm.response.json(); pm.expect(b.user_message_id).to.eql(pm.variables.get("first_user")); pm.expect(b.assistant_message_id).not.to.eql(pm.variables.get("first_assistant")); pm.variables.set("regenerated_assistant",b.assistant_message_id); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 8000

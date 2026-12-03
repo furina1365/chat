@@ -1,0 +1,16 @@
+$kind: http-request
+id: 85375fc9-f1a6-40e4-b674-1c71a86abb66
+name: 13 参数错误 /api/conversations?limit=1&limit=2
+url: "{{base_url}}/api/conversations?limit=1&limit=2"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 400", () => pm.response.to.have.status(400));
+      pm.test("错误代码与 JSON 类型", () => { pm.expect(pm.response.headers.get("Content-Type")).to.include("application/json"); pm.expect(pm.response.json().code).to.eql("invalid_request"); pm.expect(pm.response.json().error).to.be.a("string").and.not.empty; });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 14000

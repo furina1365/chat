@@ -1,0 +1,20 @@
+$kind: http-request
+id: 401db7f8-8538-4022-b21b-87d0dc7416d1
+url: "{{base_url}}/api/auth/logout"
+method: POST
+headers:
+  Cookie: "{{cookie_b}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: "{}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("操作成功", () => { pm.expect(pm.response.json().ok).to.eql(true); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 21000

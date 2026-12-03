@@ -12,6 +12,7 @@ scripts:
       for (const who of ['a','b']) { pm.variables.set('username_'+who, 'pm_'+who+'_'+suffix); pm.variables.set('cookie_'+who, ''); }
       pm.variables.set('username_renamed', 'pm_r_'+suffix);
       pm.variables.set('password', 'Chat123!');
+      pm.variables.set('password_b', 'Chat123!');
       pm.variables.set('new_password', 'Changed456!');
       pm.variables.set('email', 'pm_'+suffix+'@example.test');
       pm.variables.set('missing_email', 'missing_'+suffix+'@example.test');

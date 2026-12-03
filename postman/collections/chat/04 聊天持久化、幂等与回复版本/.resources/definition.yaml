@@ -1,0 +1,4 @@
+$kind: collection
+id: 604eaa1b-4c0f-4af6-8659-c2df7637a911
+description: 执行模型生成，使用真实上游时会产生调用。
+order: 4000

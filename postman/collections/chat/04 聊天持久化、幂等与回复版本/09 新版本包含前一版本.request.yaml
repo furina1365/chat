@@ -1,0 +1,15 @@
+$kind: http-request
+id: 6e7cb004-4e00-43b4-ad9d-3308a367cb18
+url: "{{base_url}}/api/conversation?id={{conversation_id}}"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("版本索引", () => { const b=pm.response.json(),last=b.messages[b.messages.length-1]; pm.expect(b.messages).to.have.lengthOf(2); pm.expect(last.versions).to.eql({index:2,total:2,previous_id:pm.variables.get("first_assistant"),next_id:null}); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 9000

@@ -1,0 +1,21 @@
+$kind: http-request
+id: a6bdf685-0b0a-473a-b66f-9bbf7947d484
+url: "{{base_url}}/api/auth/email/unbind"
+method: POST
+headers:
+  Cookie: "{{cookie_a}}"
+  Content-Type: application/json
+  X-Chat-Request: "1"
+body:
+  type: json
+  content: "{}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("用户字段与 ID 类型", () => { const u = pm.response.json().user; pm.expect(u).to.have.all.keys("id","username","email"); pm.expect(u.id).to.match(/^[1-9][0-9]*$/); });
+      pm.test("取消绑定", () => { pm.expect(pm.response.json().user.email).to.eql(null); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 12000

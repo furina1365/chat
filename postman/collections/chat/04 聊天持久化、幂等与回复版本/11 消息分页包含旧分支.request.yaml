@@ -1,0 +1,15 @@
+$kind: http-request
+id: 9738a69e-85c2-4bd6-b5b7-f7e69aaaad0a
+url: "{{base_url}}/api/conversation/messages?conversation_id={{conversation_id}}&limit=2"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("消息游标", () => { const b=pm.response.json(); pm.expect(b.items).to.have.lengthOf(2); pm.expect(b.next_before).to.be.a("string"); pm.variables.set("message_before",b.next_before); pm.variables.set("message_page_ids",JSON.stringify(b.items.map(m=>m.id))); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 11000

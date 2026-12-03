@@ -1,0 +1,30 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: POST
+  url: '{{base_url}}/api/auth/email/unbind'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  - key: Cookie
+    value: '{{cookie_a}}'
+  body:
+    type: json
+    content: '{}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "user": {"id": "1", "username": "alice_renamed", "email": null}
+      }
+order: 1000

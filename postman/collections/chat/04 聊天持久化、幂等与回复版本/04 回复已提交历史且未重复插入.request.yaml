@@ -1,0 +1,15 @@
+$kind: http-request
+id: e19b1eaa-df98-4fdf-b2b9-fca86030aeb0
+url: "{{base_url}}/api/conversation?id={{conversation_id}}"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("历史和原回复一致", () => { const b=pm.response.json(),r=JSON.parse(pm.variables.get("first_reply")); pm.expect(b.messages).to.have.lengthOf(2); pm.expect(b.messages[1].id).to.eql(r.assistant_message_id); pm.expect(b.messages[1].content).to.eql(r.reply); pm.expect(b.messages[1].reasoning).to.eql(r.reasoning); pm.expect(b.messages[1].state).to.eql("completed"); pm.expect(b.conversation.current_message_id).to.eql(r.assistant_message_id); pm.expect(b.conversation.active_message_id).to.eql(null); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 4000

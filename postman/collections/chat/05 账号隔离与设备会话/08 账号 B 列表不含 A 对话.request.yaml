@@ -1,0 +1,15 @@
+$kind: http-request
+id: c5a88360-8254-41aa-8a85-4ed8f7936c56
+url: "{{base_url}}/api/conversations"
+method: GET
+headers:
+  Cookie: "{{cookie_b}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("列表隔离", () => { pm.expect(pm.response.json().items).to.eql([]); });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 8000

@@ -1,0 +1,8 @@
+$kind: collection
+id: a31d3344-81da-42f7-ab34-f515fbbb495b
+description: test_mail_url 为空时跳过。收件桥须连接隔离测试 SMTP，仅返回本轮 @example.test 邮箱的验证码。
+scripts:
+  - type: http:beforeRequest
+    code: if (!pm.variables.get('test_mail_url')) pm.execution.skipRequest();
+    language: text/javascript
+order: 6000

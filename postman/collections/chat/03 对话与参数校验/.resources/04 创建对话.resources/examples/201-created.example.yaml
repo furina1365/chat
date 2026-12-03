@@ -1,0 +1,40 @@
+$kind: http-example
+name: 201 Created
+request:
+  method: POST
+  url: '{{base_url}}/api/conversations'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  - key: Cookie
+    value: '{{cookie_a}}'
+  body:
+    type: json
+    content: |-
+      {
+        "title": "新对话"
+      }
+response:
+  statusCode: 201
+  statusText: Created
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "conversation": {
+          "id": "101",
+          "title": "新对话",
+          "current_message_id": null,
+          "active_message_id": null,
+          "created_at": 1733200000000,
+          "updated_at": 1733200000000
+        }
+      }
+order: 1000

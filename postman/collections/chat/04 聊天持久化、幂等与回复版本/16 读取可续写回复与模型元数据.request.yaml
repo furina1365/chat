@@ -1,0 +1,28 @@
+$kind: http-request
+url: '{{base_url}}/api/conversation?id={{conversation_id}}'
+method: GET
+headers:
+  Cookie: '{{cookie_a}}'
+queryParams:
+- key: id
+  value: '{{conversation_id}}'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("历史返回 continue_from 与模型/思考强度元数据", () => {
+      const body = pm.response.json();
+      const last = body.messages[body.messages.length - 1];
+      pm.expect(last.id).to.eql(pm.variables.get("cutoff_assistant_id"));
+      pm.expect(last.content).to.eql("截断前半段");
+      pm.expect(last.finish_reason).to.eql("length");
+      pm.expect(last.provider).to.eql(pm.variables.get("test_provider"));
+      pm.expect(last.model).to.eql(pm.variables.get("test_model"));
+      pm.expect(last.reasoning_effort).to.eql("max");
+      pm.expect(last.continue_from).to.be.a("string").and.not.empty;
+      pm.variables.set("continue_from", last.continue_from);
+    });
+settings:
+  disableCookies: true
+order: 16000

@@ -1,0 +1,32 @@
+$kind: http-request
+id: 977aae27-c302-4c42-b1b6-b1249af02c0e
+url: "{{base_url}}/api/models"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("只公开模型标识和可用的思考强度", () => {
+        const body = pm.response.json();
+        pm.expect(body).to.have.all.keys("models");
+        const { models } = body;
+        pm.expect(models).to.be.an("array").and.not.empty;
+        models.forEach(model => {
+          pm.expect(model.provider).to.be.a("string").and.not.empty;
+          pm.expect(model.model).to.be.a("string").and.not.empty;
+          if (Object.prototype.hasOwnProperty.call(model, "reasoning_efforts")) {
+            pm.expect(model).to.have.all.keys("provider", "model", "reasoning_efforts");
+            pm.expect(model.reasoning_efforts).to.deep.equal(["high", "max"]);
+          } else {
+            pm.expect(model).to.have.all.keys("provider", "model");
+          }
+        });
+        pm.variables.set("test_provider", models[0].provider);
+        pm.variables.set("test_model", models[0].model);
+      });
+    language: text/javascript
+settings:
+  disableCookies: true
+order: 1000

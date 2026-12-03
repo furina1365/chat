@@ -1,0 +1,24 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: GET
+  url: '{{base_url}}/api/auth/sessions?cursor=0'
+  headers:
+  - key: Cookie
+    value: '{{cookie_a}}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "items": [{"id": "sess_demo_2", "user_agent": "PostmanRuntime", "created_at": 1733200000000, "last_active_at": 1733200005000, "expires_at": 1733286405000, "current": true}],
+        "next_cursor": "0"
+      }
+order: 1000

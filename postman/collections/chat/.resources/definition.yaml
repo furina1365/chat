@@ -6,7 +6,6 @@ description: 本地 Git 原生（v3）常规全量接口回归集合。按文件
 variables:
   base_url: http://localhost:53411
   test_mail_url: ''
-  admin_password: ''
 auth:
 - id: ''
   type: noauth

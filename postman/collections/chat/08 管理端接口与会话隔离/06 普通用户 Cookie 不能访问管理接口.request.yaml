@@ -1,0 +1,14 @@
+$kind: http-request
+url: '{{base_url}}/api/admin/users'
+method: GET
+headers:
+  Cookie: '{{cookie_b_admin_test}}'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 401", () => pm.response.to.have.status(401));
+    pm.test("普通 Cookie 被管理接口拒绝", () => pm.expect(pm.response.json().code).to.eql("unauthenticated"));
+settings:
+  disableCookies: true
+order: 6000

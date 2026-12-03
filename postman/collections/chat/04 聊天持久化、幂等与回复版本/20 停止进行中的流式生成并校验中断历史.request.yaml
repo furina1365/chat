@@ -1,0 +1,66 @@
+$kind: http-request
+url: '{{base_url}}/api/conversation?id={{conversation_id}}'
+method: GET
+headers:
+  Cookie: '{{cookie_a}}'
+queryParams:
+- key: id
+  value: '{{conversation_id}}'
+scripts:
+- type: beforeRequest
+  language: text/javascript
+  code: |-
+    const baseUrl = pm.variables.get("base_url");
+    const cookie = pm.variables.get("cookie_a");
+    const convId = pm.variables.get("conversation_id");
+    const stopReqId = "stop_active_" + pm.variables.get("run_id");
+    pm.variables.set("stop_active_req_id", stopReqId);
+    pm.variables.set("active_stop_status", "0");
+    pm.variables.set("active_stop_ok", "false");
+    pm.sendRequest({
+      url: baseUrl + "/api/chat",
+      method: "POST",
+      header: { Cookie: cookie, "Content-Type": "application/json", "X-Chat-Request": "1" },
+      body: {
+        mode: "raw",
+        raw: JSON.stringify({
+          conversation_id: convId,
+          request_id: stopReqId,
+          provider: pm.variables.get("test_provider"),
+          model: pm.variables.get("test_model"),
+          stream: true,
+          content: "__pm_slow_stop__"
+        })
+      }
+    }, function () {});
+    setTimeout(function () {
+      pm.sendRequest({
+        url: baseUrl + "/api/chat/stop",
+        method: "POST",
+        header: { Cookie: cookie, "Content-Type": "application/json", "X-Chat-Request": "1" },
+        body: { mode: "raw", raw: JSON.stringify({ conversation_id: convId, request_id: stopReqId }) }
+      }, function (err, res) {
+        if (!err && res) {
+          pm.variables.set("active_stop_status", String(res.code));
+          try { pm.variables.set("active_stop_ok", String(Boolean(res.json().ok))); } catch (e) {}
+        }
+      });
+    }, 350);
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("主动停止返回 200 ok", () => {
+      pm.expect(pm.variables.get("active_stop_status")).to.eql("200");
+      pm.expect(pm.variables.get("active_stop_ok")).to.eql("true");
+    });
+    pm.test("历史记录保存为 interrupted 状态", () => {
+      pm.response.to.have.status(200);
+      const body = pm.response.json();
+      const last = body.messages[body.messages.length - 1];
+      pm.expect(last.role).to.eql("assistant");
+      pm.expect(last.state).to.eql("interrupted");
+      pm.expect(last.content).to.include("开始输出");
+    });
+settings:
+  disableCookies: true
+order: 20000
