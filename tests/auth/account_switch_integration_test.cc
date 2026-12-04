@@ -179,6 +179,23 @@ TEST_F(AccountSwitch, ConcurrentLateLoginCannotReplaceTheWinningSession)
 TEST_F(AccountSwitch, ConcurrentLateRegistrationCannotReplaceTheWinningSession)
 { OverlappingSwitch("register"); }
 
+TEST_F(AccountSwitch, DroppedRedisReplyRetriesTheAppliedSwitch)
+{
+  AuthClient original, browser;
+  const auto first = Register(original);
+  const auto target = Register(browser);
+  original.cookie = browser.cookie = SuccessfulCookie(Login(original, first));
+
+  Control("arm_confirmed_retry");
+  browser.cookie = SuccessfulCookie(Login(browser, target));
+  const auto outcome = Control("outcome");
+  EXPECT_EQ(outcome.at("write_applied"), true);
+  EXPECT_EQ(outcome.at("retry_confirmed"), true);
+  EXPECT_TRUE(outcome.at("faults").empty());
+  ExpectAuthStatus(original.Get("/api/auth/me"), 401);
+  ExpectAccount(browser, target);
+}
+
 TEST_F(AccountSwitch, UnknownRedisOutcomeRequiresExplicitRecovery)
 {
   AuthClient client;

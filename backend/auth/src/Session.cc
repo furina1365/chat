@@ -1,11 +1,12 @@
 #include "AuthImpl.hpp"
 #include "ChatGrant.hpp"
+#include "Session.hpp"
 #include "Support.hpp"
 
 namespace auth
 {
-  Result<SessionTicket> Auth::Impl::CreateSession(UserId user_id, const std::string &user_agent,
-                                                 const SessionReplacement &replacement)
+  Result<SessionTicket> detail::CreateSession(const Config &config, UserId user_id, const std::string &user_agent,
+                                              const SessionReplacement &replacement, const SessionCommand &command)
   {
     return detail::Guard<SessionTicket>([&]
                                         {
@@ -61,11 +62,11 @@ namespace auth
         std::to_string(chat.credential_ttl.count()), std::to_string(chat.credential_max_generations),
         std::to_string(std::chrono::duration_cast<std::chrono::seconds>(replaced_ttl).count()), replacement.recover ? "1" : "0"});
     db::RedisReply reply;
-    try { reply = db::Command(redis, args); }
+    try { reply = command(args); }
     catch (const db::Error &error)
     {
       if (error.code != db::ErrorCode::OutcomeUnknown) throw;
-      try { reply = db::Command(redis, args); }
+      try { reply = command(args); }
       catch (const db::Error &) { throw error; }
       if (reply.type != db::RedisReply::Type::Integer || reply.integer <= 0) throw error;
     }
@@ -75,6 +76,12 @@ namespace auth
     if (reply.integer <= 0)
       throw Error{ErrorCode::Unavailable, "服务暂不可用，请稍后重试。", std::nullopt, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Redis};
     return SessionTicket{{user_id, id}, token, TimePoint(std::chrono::milliseconds(reply.integer))}; });
+  }
+  Result<SessionTicket> Auth::Impl::CreateSession(UserId user_id, const std::string &user_agent,
+                                                 const SessionReplacement &replacement)
+  {
+    return detail::CreateSession(config, user_id, user_agent, replacement,
+        [&](const auto &args) { return db::Command(redis, args); });
   }
   Result<AuthContext> Auth::Authenticate(const std::string &token, const std::string &user_agent)
   {

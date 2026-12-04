@@ -52,8 +52,13 @@ class RedisSessionOutcomeGate(StreamRequestHandler):
                     upstream.sendall(b"".join(wire))
                     reply = redis_reply(replies)
                     if fault == "drop-after-write":
-                        self.server.write_applied = reply.startswith(b":") and int(reply[1:]) > 0
+                        with self.server.lock:
+                            self.server.first_expiry = int(reply[1:]) if reply.startswith(b":") else 0
                         return
+                    if fault == "confirm-retry":
+                        with self.server.lock:
+                            expiry = self.server.first_expiry
+                            self.server.retry_confirmed = expiry > 0 and reply == f":{expiry}\r\n".encode()
                     if not reply:
                         return
                     self.request.sendall(reply)
@@ -76,16 +81,19 @@ def control(request, siteverify, redis):
     if action == "release":
         siteverify.login_release.set()
         return {}
-    if action in ("arm_unknown_outcome", "outcome") and redis is not None:
+    if action in ("arm_unknown_outcome", "arm_confirmed_retry", "outcome") and redis is not None:
         with redis.lock:
-            if action == "arm_unknown_outcome":
-                redis.write_applied = False
-                redis.faults = ["drop-after-write", "reject-retry"]
-            return {"write_applied": redis.write_applied, "faults": list(redis.faults)}
+            if action != "outcome":
+                redis.first_expiry = 0
+                redis.retry_confirmed = False
+                retry = "confirm-retry" if action == "arm_confirmed_retry" else "reject-retry"
+                redis.faults = ["drop-after-write", retry]
+            return {"write_applied": redis.first_expiry > 0, "retry_confirmed": redis.retry_confirmed,
+                    "faults": list(redis.faults)}
     raise ValueError(f"unknown account-switch fixture action {action}")
 
 
-def run_case(server, tests, databases, name, *, idle_seconds=None, unknown_outcome=False):
+def run_case(server, tests, databases, name, *, idle_seconds=None, redis_outcomes=False):
     with ExitStack() as stack:
         model = stack.enter_context(quota.model_server())
         siteverify = stack.enter_context(registration.fixture(
@@ -99,13 +107,14 @@ def run_case(server, tests, databases, name, *, idle_seconds=None, unknown_outco
         if idle_seconds is not None:
             config["auth"]["session_idle_seconds"] = idle_seconds
         redis = None
-        if unknown_outcome:
+        if redis_outcomes:
             redis = stack.enter_context(registration.fixture(
                 ThreadingTCPServer((http.HOST, 0), RedisSessionOutcomeGate)))
             redis.redis_port = databases.redis_port
             redis.lock = threading.Lock()
             redis.faults = []
-            redis.write_applied = False
+            redis.first_expiry = 0
+            redis.retry_confirmed = False
             config["redis"]["port"] = redis.server_address[1]
         siteverify.control = lambda request: control(request, siteverify, redis)
         env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(siteverify.server_port)}
@@ -129,7 +138,8 @@ def main():
         ("RenewalCookieKeepsSessionUntilIdleExpiry", {"idle_seconds": 3}),
         ("ConcurrentLateLoginCannotReplaceTheWinningSession", {}),
         ("ConcurrentLateRegistrationCannotReplaceTheWinningSession", {}),
-        ("UnknownRedisOutcomeRequiresExplicitRecovery", {"unknown_outcome": True}),
+        ("DroppedRedisReplyRetriesTheAppliedSwitch", {"redis_outcomes": True}),
+        ("UnknownRedisOutcomeRequiresExplicitRecovery", {"redis_outcomes": True}),
     )
     with ExitStack() as stack:
         databases = start_databases(stack)
