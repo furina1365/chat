@@ -356,17 +356,21 @@ NODE_PATH=/tmp/chat-browser-deps/node_modules \
 
 ### 单测覆盖率
 
-使用 GCC 单独创建覆盖率构建。先运行单元测试，再生成 `backend/` 自有源码的行与分支报告。用覆盖率构建跑过集成时，重新建立覆盖率构建再采集单元结果。
+使用 GCC 为两个后端各建一个覆盖率目录。先运行单元测试，再生成 `backend/` 自有源码的行与分支报告。改变 `NET_BACKEND` 时使用另一个目录，重新采集前清空对应构建目录内的旧 `.gcda` 数据。
 
 ```bash
-cmake -S . -B build-coverage -DNET_BACKEND=reactor \
-  -DCHAT_BUILD_TESTS=ON -DCHAT_TEST_COVERAGE=ON
-cmake --build build-coverage --parallel 4
-ctest --test-dir build-coverage -L '^unit$' --no-tests=error --output-on-failure
-gcovr --root . --filter 'backend/' --exclude '.*/backend/(llhttp|nlohmann)/.*' \
-  --exclude-throw-branches --exclude-unreachable-branches \
-  --json build-coverage/unit-coverage.json build-coverage
-python3 -m tests.support.coverage build-coverage/unit-coverage.json
+for backend in reactor proactor; do
+  build="build-coverage-$backend"
+  cmake -S . -B "$build" -DNET_BACKEND="$backend" \
+    -DCHAT_BUILD_TESTS=ON -DCHAT_TEST_COVERAGE=ON
+  cmake --build "$build" --target server chat_unit_tests --parallel 4
+  find "$build" -name '*.gcda' -delete
+  ctest --test-dir "$build" -L '^unit$' --no-tests=error --output-on-failure
+  gcovr --root . --filter 'backend/' --exclude 'backend/(llhttp|nlohmann)/.*' \
+    --exclude-throw-branches --exclude-unreachable-branches \
+    --json "$build/unit-coverage.json" "$build"
+  python3 -m tests.support.coverage "$build/unit-coverage.json"
+done
 ```
 
 ### 测试数据库

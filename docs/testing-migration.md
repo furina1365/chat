@@ -64,16 +64,16 @@
 | AI-01–02 | 新增 `unit.SseParserTest.*`，覆盖拆包、换行、UTF-8、BOM、多行与注释 | |
 | AI-03–05 | 新增 `integration.protocol.*`；`integration.chat.first_output`、`integration.chat.stream_limits`、`integration.net.sse_idle` | |
 | HTTP-01–04 | 新增 `unit.HttpParser.*`、`integration.http.transport`；`integration.http.sse_framing` | |
-| SEC-01–03 | 新增 `integration.core.api` 验证请求保护、预检、JSON 字段和 no-store | 异源允许名单下带 Cookie 请求 |
+| SEC-01–03 | 新增 `integration.core.api` 验证请求保护、预检、JSON 字段和 no-store；`browser.proxy_origin` 使用已登录浏览器验证允许来源的带 Cookie 请求 | |
 | SEC-04–05 | 新增 `integration.core.api` 验证配置文件不可读；`integration.notify.*` 验证脱敏 | 存储、静态文件路径与字段边界的其余场景 |
 | SEC-06 | 新增 `integration.core.api` 验证同源提示、显式允许来源与跨源拒绝 | `browser.proxy_origin` 验证真实 Nginx 上的 HTTP、HTTPS、Host 重写及跨源拒绝 |
 | CFG-01、CFG-03 | 新增 `unit.ServerConfigTest.*`、`unit.ModelManagerTest.*`；`integration.auth.registration` | |
 | CFG-02、CFG-04 | 新增 `integration.config.startup`，进程启动、绑定、MySQL、Redis、表结构和 io_uring | |
 | UI-01、UI-03–05 | `browser.account_switch`、`browser.chat_credential`、`browser.model_restore` | 部分手工交互、其他标签页 |
-| UI-02、UI-06–11 | `browser.chat_rendering` 验证 Enter、模拟输入法事件、流式与加载渲染、Markdown、内容净化及窄屏。`browser.account_switch` 覆盖邮箱验证页面和设备撤销，其他入口覆盖错误反馈、草稿和会话失效 | 操作系统输入法实测、窄屏超宽内容及网络中断恢复的独立场景 |
+| UI-02、UI-06–11 | `browser.chat_rendering` 验证 Enter、模拟输入法事件、流式与加载渲染、Markdown、内容净化、窄屏宽内容、断网后用原请求重试。`browser.account_switch` 覆盖邮箱验证页面和设备撤销，其他入口覆盖错误反馈、草稿和会话失效 | 操作系统输入法实测、窄屏全部控件的键盘导航 |
 | FAIL-01–03 | `integration.notify.infra`、`integration.notify.chat_save_failure`、`integration.net.disconnect`、`integration.auth.account_switch` | 数据库故障之后所有操作的恢复验证 |
 | FAIL-04–05 | `integration.net.sse_idle`、`integration.net.disconnect`、`integration.history.generation_lease`、`integration.notify.webhook` | `integration.history.generation_lease` 验证两个在途生成收到 SIGTERM 并在重启后保留已保存内容 |
-| FAIL-06 | `integration.net.disconnect`、`integration.http.transport` | 高频连接压力与资源趋势 |
+| FAIL-06 | `integration.net.disconnect`、`integration.http.transport`。后一组用 4 轮每轮 48 个并发连接覆盖空连接断开、请求中重置和响应中重置，检查服务还能应答、文件描述符回收、线程数及热身后的 RSS | |
 | 部署与性能 | `release.docker` 检查打包、Compose 和工作流合约 | Nginx、真实部署、外部依赖和性能记录 |
 
 ## 需要真实依赖的路径
@@ -87,21 +87,42 @@
 | 额度 | 滚动窗口 Lua、去重、合并用量与写入恢复依赖 Redis。见 `integration.quota.ledger` 和各协议额度用例。 |
 | 通知 | Webhook 格式和下游响应、投递超时、工作线程、进程启动失败及业务触发需要真实服务或模拟 HTTP 接收端。见 `integration.delivery.*` 和 `integration.notify.*`。 |
 
+## 可独立运行的单测入口
+
+| 模块 | 行为与 GoogleTest 套件 |
+| --- | --- |
+| 配置 | `ServerConfigTest` 校验服务器和依赖配置，`ModelManagerTest` 校验模型和协议配置。 |
+| 模型 | `SseParserTest` 校验解析缓冲和事件边界。`ChatCompletionsProtocol`、`MessagesProtocol`、`ResponsesProtocol` 直接验证 JSON 序列化、回复解析、结束状态和用量合并。`ModelClientTest` 验证上游调用前拒绝的输入。 |
+| 鉴权 | `AuthInput`、`AuthPassword`、`AuthResults`、`AuthUser`、`AuthMailer` 验证鉴权配置、密码、标识、游标、验证码、存储字段及错误。 |
+| HTTP | `HttpParser`、`HttpRouter`、`HttpResponse` 验证 HTTP 解析和分发、固定长度回复、SSE 分块、队列限额、心跳和取消。 |
+| 路由与响应 | `ApiInput`、`ApiOutput`、`ApiSessionToken`、`ApiRequestPolicy`、`ApiErrors` 验证请求字段和头部、Cookie、跨源策略、业务状态映射、错误脱敏和通知分类。 |
+| 历史 | `HistoryRequestId`、`HistoryMessage`、`HistoryValidation`、`HistoryStorage`、`HistoryAdmission`、`HistoryResults` 验证请求 ID、续写资格、消息与分页边界、行映射、准入回调和错误转换。 |
+| 数据库 | `ConnectionPool` 使用内存连接验证借出、归还、超时、销毁和创建失败。`DatabaseResult`、`DatabaseError` 验证结果和错误。 |
+| 网络 | `Buffer`、`NetworkCodec`、`InetAddress`、`TimerQueue` 验证缓冲、地址和定时器。 |
+| 通知 | `NotificationTypesTest` 验证路径、URL、时间和级别。`NotificationServiceTest` 验证通道开关及停止。 |
+
 ## 单测覆盖记录
 
-GCC 15.2 的 Proactor 覆盖构建只运行 CTest 的 `unit` 组，共 84 项。以下比例以项目自有后端源码为分母，包含上表中的运行时路径。统计排除了 vendored llhttp、nlohmann 和 GCC 标记的编译器异常分支。这个数字用于定位下一批待核对的源代码，尚未给出每个独立可测分支的验收证明。
+GCC 15.2 的两套覆盖构建各自只运行 CTest 的 `unit` 组，共 116 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
-| 模块 | 行 | 分支 |
-| --- | ---: | ---: |
-| ServerConfig | 270/272 (99.3%) | 520/540 (96.3%) |
-| ai | 314/900 (34.9%) | 437/1720 (25.4%) |
-| auth | 75/779 (9.6%) | 95/1868 (5.1%) |
-| common | 56/60 (93.3%) | 43/64 (67.2%) |
-| core | 99/1411 (7.0%) | 197/3103 (6.3%) |
-| db | 56/348 (16.1%) | 53/394 (13.5%) |
-| history | 9/476 (1.9%) | 26/1138 (2.3%) |
-| http | 133/289 (46.0%) | 102/304 (33.6%) |
-| main | 0/38 (0.0%) | 0/44 (0.0%) |
-| net | 294/787 (37.4%) | 183/594 (30.8%) |
-| notify | 121/519 (23.3%) | 113/720 (15.7%) |
-| quota | 0/108 (0.0%) | 0/157 (0.0%) |
+| 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
+| --- | ---: | ---: | ---: | ---: |
+| ServerConfig | 270/272 (99.3%) | 520/540 (96.3%) | 270/272 (99.3%) | 520/540 (96.3%) |
+| ai | 638/900 (70.9%) | 1143/1720 (66.5%) | 638/900 (70.9%) | 1143/1720 (66.5%) |
+| auth | 109/781 (14.0%) | 175/1850 (9.5%) | 109/789 (13.8%) | 175/1865 (9.4%) |
+| common | 56/60 (93.3%) | 43/61 (70.5%) | 56/60 (93.3%) | 43/64 (67.2%) |
+| core | 226/1411 (16.0%) | 410/3103 (13.2%) | 226/1411 (16.0%) | 410/3103 (13.2%) |
+| db | 56/348 (16.1%) | 53/394 (13.5%) | 56/348 (16.1%) | 53/394 (13.5%) |
+| history | 64/481 (13.3%) | 125/1140 (11.0%) | 64/483 (13.3%) | 125/1140 (11.0%) |
+| http | 183/289 (63.3%) | 169/305 (55.4%) | 183/289 (63.3%) | 169/305 (55.4%) |
+| main | 0/38 (0.0%) | 0/44 (0.0%) | 0/38 (0.0%) | 0/44 (0.0%) |
+| net | 294/819 (35.9%) | 183/542 (33.8%) | 294/787 (37.4%) | 183/594 (30.8%) |
+| notify | 121/519 (23.3%) | 113/720 (15.7%) | 121/519 (23.3%) | 113/720 (15.7%) |
+| quota | 0/108 (0.0%) | 0/157 (0.0%) | 0/108 (0.0%) | 0/157 (0.0%) |
+
+### 剩余核对
+
+- `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
+- `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
+- `core` 的流式历史重放和通知转换仍需逐分支核对。`db` 的连接选项、SQL 占位扫描及 `notify` 的通知格式和聚合仍有可独立验证而未覆盖的分支。
+- #101 的逐行和可达业务分支验收尚未完成。
