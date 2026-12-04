@@ -1,5 +1,6 @@
 #include "core/src/HttpSupport.hpp"
 #include "support/http_response_test_peer.hpp"
+#include "support/notification_test_peer.hpp"
 
 #include <gtest/gtest.h>
 
@@ -306,6 +307,63 @@ TEST(ApiErrors, ClassifiesInfrastructureFailuresAndKeepsOnlyThePath)
   EXPECT_FALSE(PopulateServiceErrorEvent(ordinary, nullptr, {}, 400, "", "",
                                          notify::ErrorOrigin::None, false, "history"));
   EXPECT_TRUE(ordinary.http_path.empty());
+}
+
+TEST(ApiErrors, ReportsOnlyInfrastructureFailuresAndPreservesTheirSource)
+{
+  notify::Config config;
+  config.critical_cooldown = std::chrono::seconds(0);
+  config.warning_cooldown = std::chrono::seconds(0);
+  notify::Service notifications(config, "localhost", 8080);
+  auto critical = std::make_unique<notify::RecordingChannel>();
+  auto warning = std::make_unique<notify::RecordingChannel>();
+  auto *critical_out = critical.get();
+  auto *warning_out = warning.get();
+  notify::ServiceTestPeer::UseChannels(notifications, std::move(critical), std::move(warning), nullptr);
+  const HttpRequest request{"POST", "/api/auth/login?private=yes", {}, {}};
+  const auto location = CHAT_NOTIFY_LOC;
+
+  using AuthCode = auth::ErrorCode;
+  for (auto code : {AuthCode::InvalidRequest, AuthCode::Unauthenticated, AuthCode::Forbidden,
+                    AuthCode::InvalidCredentials, AuthCode::ReauthenticationRequired, AuthCode::InvalidCode,
+                    AuthCode::NotFound, AuthCode::Conflict, AuthCode::SessionChanged, AuthCode::RegistrationClosed,
+                    AuthCode::TurnstileFailed, AuthCode::ChatCredentialDisabled, AuthCode::ChatCredentialRequired,
+                    AuthCode::RateLimited, AuthCode::Unavailable})
+    ReportAuthError(&notifications, &request, {code, "fixture"}, 400);
+  ReportAuthError(&notifications, &request, {AuthCode::Unavailable, "fixture", {}, location,
+                   notify::ErrorOrigin::Smtp}, 503);
+  ReportAuthError(&notifications, &request, {AuthCode::Unavailable, "fixture", {}, location,
+                   notify::ErrorOrigin::Turnstile}, 503);
+  ReportAuthError(&notifications, &request, {AuthCode::TurnstileUnavailable, "fixture"}, 503);
+  ReportAuthError(&notifications, nullptr, {AuthCode::ChatCredentialUnavailable, "fixture"}, 503);
+
+  using HistoryCode = history::ErrorCode;
+  for (auto code : {HistoryCode::InvalidRequest, HistoryCode::NotFound, HistoryCode::Conflict,
+                    HistoryCode::AdmissionRejected, HistoryCode::Unavailable})
+    ReportHistoryError(&notifications, &request, {code, "fixture"}, 400);
+  ReportHistoryError(&notifications, &request, {HistoryCode::Unavailable, "fixture", location,
+                     notify::ErrorOrigin::MySql, "unavailable(2013)", "HY000"}, 503);
+  ReportUnhandledInternalError(&notifications, nullptr, location);
+  ReportUnhandledInternalError(&notifications, &request, location);
+  notify::ServiceTestPeer::ProcessPending(notifications);
+
+  ASSERT_EQ(warning_out->alerts.size(), 4U);
+  EXPECT_EQ(warning_out->alerts[0].event.event_code, "email_delivery_failed");
+  EXPECT_EQ(warning_out->alerts[0].event.location.line, location.line);
+  for (std::size_t index = 1; index < warning_out->alerts.size(); ++index)
+    EXPECT_EQ(warning_out->alerts[index].event.event_code, "turnstile_unavailable");
+  EXPECT_TRUE(warning_out->alerts.back().event.http_path.empty());
+
+  ASSERT_EQ(critical_out->alerts.size(), 3U);
+  const auto &database = critical_out->alerts[0].event;
+  EXPECT_EQ(database.event_code, "mysql_unavailable");
+  EXPECT_EQ(database.db_code, "unavailable(2013)");
+  EXPECT_EQ(database.sql_state, "HY000");
+  EXPECT_EQ(database.http_status, 503);
+  EXPECT_EQ(database.http_path, "/api/auth/login");
+  EXPECT_EQ(critical_out->alerts[1].event.event_code, "unhandled_internal_error");
+  EXPECT_TRUE(critical_out->alerts[1].event.http_path.empty());
+  EXPECT_EQ(critical_out->alerts[2].event.http_path, "/api/auth/login");
 }
 
 TEST(ApiOutput, UsesStringIdentifiersAndPreservesOnlyPublicMetadata)

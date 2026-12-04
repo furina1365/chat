@@ -32,6 +32,8 @@ public:
   void Stop() noexcept;
 
 private:
+  friend class ServiceTestPeer;
+
   struct Fingerprint
   {
     Severity severity = Severity::Warning;
