@@ -12,6 +12,12 @@ from tests.support.databases import HOST, start_databases
 from tests.support.http import chat_server
 from tests.support.registration import fixture
 
+NARROW_CONTENT = "\n\n".join((
+    "```text\n" + "code" * 120 + "\n```",
+    "| " + "Wide column | " * 12 + "\n| " + "--- | " * 12 + "\n| " + "Value | " * 12,
+    "$$\n" + "x^2+" * 30 + "1\n$$",
+    "LongWord" * 90,
+))
 
 MARKDOWN = r"""## Rendering marker
 
@@ -43,8 +49,7 @@ $$
 [Blocked scheme](javascript:alert%281%29)
 [Allowed link](https://example.test/)
 
-Rendering end marker
-"""
+""" + NARROW_CONTENT + "\n\nRendering end marker\n"
 
 
 class RenderingModel(BaseHTTPRequestHandler):

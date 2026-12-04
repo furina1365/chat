@@ -68,6 +68,33 @@ async function main() {
     await page.locator('#stop').waitFor({ state: 'hidden' });
     await page.reload();
     assert.equal(await checkRendering(page), rendered);
+    const message = page.locator('#messages .message-content').last();
+    for (const selector of ['pre', '.table-scroll', '.katex-display']) {
+      assert.ok(await message.locator(selector).last().evaluate((element) =>
+        element.scrollWidth > element.clientWidth), selector + ' should scroll within the message');
+    }
+
+    function nextChatRequest() {
+      return page.waitForRequest((request) => request.method() === 'POST' && request.url() === url + 'api/chat');
+    }
+    await prompt.fill('Retain this prompt during a disconnect');
+    await context.setOffline(true);
+    const firstAttempt = nextChatRequest();
+    try {
+      await prompt.press('Enter');
+      await page.getByText('连接已断开，保存结果尚未确认，可用原请求重试。', { exact: true }).waitFor();
+      assert.equal(await prompt.inputValue(), 'Retain this prompt during a disconnect');
+    } finally {
+      await context.setOffline(false);
+    }
+    const retry = nextChatRequest();
+    await page.locator('#retry').click();
+    assert.deepEqual((await retry).postDataJSON(), (await firstAttempt).postDataJSON());
+    await page.getByRole('heading', { name: 'Rendering marker' }).nth(1).waitFor();
+    await page.locator('#stop').waitFor({ state: 'hidden' });
+    assert.equal(await page.getByRole('heading', { name: 'Rendering marker' }).count(), 2);
+    assert.equal(await prompt.inputValue(), '');
+
     await page.locator('#open-sidebar').click();
     await page.locator('#sidebar').waitFor({ state: 'visible' });
     await page.locator('#model-select').waitFor({ state: 'visible' });

@@ -90,16 +90,17 @@ def main():
     args = parser.parse_args()
     with ExitStack() as stack:
         databases = start_databases(stack)
+        http_port, https_port = port_pair()
+        allowed_origin = f"https://allowed.example.test:{https_port}"
         ports = []
         for secure in (False, True):
             config = server_config(databases, pool_size=2)
             config["server"].update(io_threads=2, worker_threads=2, business_threads=2)
-            config["auth"].update(secure_cookie=secure, allowed_origins=[])
+            config["auth"].update(secure_cookie=secure, allowed_origins=[allowed_origin] if secure else [])
             config["models"] = [model_config("origin-fixture", 1, 5)]
             port, child, _ = stack.enter_context(server_process(args.server.resolve(), config, serve_frontend=True))
             wait_for_listener(port, child)
             ports.append(port)
-        http_port, https_port = port_pair()
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="chat-nginx-browser-")))
         stack.enter_context(proxy(args.nginx.resolve(), root, http_port, https_port, *ports))
         subprocess.run(["node", Path(__file__).with_name("proxy-origin-browser.cjs"), args.chromium,
@@ -110,6 +111,10 @@ def main():
         expected = {(f"https://{host}:{https_port}", 403, "") for host in ("other.example.test", "outside.test")}
         if not expected.issubset(preflights):
             raise AssertionError(f"expected both origins to be rejected through Nginx, got {preflights}")
+        if not any(row["method"] == "OPTIONS" and row["uri"] == "/api/conversations"
+                   and row["origin"] == allowed_origin and row["status"] == 204
+                   and row["allow_origin"] == allowed_origin for row in observed):
+            raise AssertionError("the allowlisted origin did not receive its credentialed preflight response")
         return 0
 
 

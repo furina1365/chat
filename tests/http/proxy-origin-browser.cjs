@@ -3,7 +3,7 @@ const { chromium } = require('playwright-core');
 
 const [executablePath, httpPort, httpsPort] = process.argv.slice(2);
 
-async function signedInThroughProxy(browser, base, secure, username) {
+async function signedInThroughProxy(browser, base, secure, username, allowedOrigin) {
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const page = await context.newPage();
@@ -37,6 +37,25 @@ async function signedInThroughProxy(browser, base, secure, username) {
     assert.equal(cookie.httpOnly, true);
     assert.equal(cookie.sameSite, 'Lax');
     assert.equal(cookie.path, '/');
+    if (allowedOrigin) {
+      await page.goto(allowedOrigin);
+      const crossOrigin = await page.evaluate(async (target) => {
+        const me = await fetch(target + '/api/auth/me', { credentials: 'include' });
+        const conversation = await fetch(target + '/api/conversations', {
+          method: 'POST', credentials: 'include',
+          headers: { 'Content-Type': 'application/json', 'X-Chat-Request': '1' },
+          body: JSON.stringify({ title: 'allowlisted origin' }),
+        });
+        return {
+          statuses: [me.status, conversation.status],
+          username: (await me.json()).user?.username,
+          title: (await conversation.json()).conversation?.title,
+        };
+      }, base);
+      assert.deepEqual(crossOrigin, {
+        statuses: [200, 201], username, title: 'allowlisted origin',
+      });
+    }
   } finally {
     await context.close();
   }
@@ -73,7 +92,7 @@ async function main() {
   try {
     const https = `https://chat.example.test:${httpsPort}`;
     await signedInThroughProxy(browser, `http://localhost:${httpPort}`, false, 'nginx_http_fixture');
-    await signedInThroughProxy(browser, https, true, 'nginx_tls_fixture');
+    await signedInThroughProxy(browser, https, true, 'nginx_tls_fixture', `https://allowed.example.test:${httpsPort}`);
     await rejectedPreflight(browser, `https://other.example.test:${httpsPort}`, https + '/api/auth/login');
     await rejectedPreflight(browser, `https://outside.test:${httpsPort}`, https + '/api/auth/login');
   } finally {
