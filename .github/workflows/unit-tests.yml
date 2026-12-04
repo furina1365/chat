@@ -1,0 +1,35 @@
+name: C++ unit tests
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: GoogleTest (${{ matrix.backend }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        backend: [reactor, proactor]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates cmake g++ make pkg-config python3 \
+            libcurl4-openssl-dev libgtest-dev libmysqlclient-dev libssl-dev liburing-dev
+      - name: Build GoogleTest suite
+        env:
+          CHAT_NET_BACKEND: ${{ matrix.backend }}
+        run: |
+          cmake -S . -B build-unit -DCMAKE_BUILD_TYPE=Release \
+            -DNET_BACKEND="$CHAT_NET_BACKEND" -DCHAT_BUILD_TESTS=ON
+          cmake --build build-unit --target chat_unit_tests --parallel 4
+      - name: Run every unit test
+        run: ctest --test-dir build-unit -L '^unit$' --no-tests=error --output-on-failure
