@@ -162,6 +162,11 @@ protected:
     Privacy();
   }
 
+  static void RestrictMessageUpdate(const std::string &conversation, const char *rule)
+  {
+    Control("/fixture/restrict-message-update", {{"conversation_id", std::stoull(conversation)}, {"rule", rule}});
+  }
+
   ChatClient chat = ChatClient::FromEnvironment();
 
 private:
@@ -326,7 +331,7 @@ TEST_F(ChatNotification, QueuedQuotaRejectionSaveFailed)
   const auto waiting = UniquePrompt("quota-save-rejected");
   Arm(blocker, Json::array({{{"total_tokens", 1}}}));
   Arm(waiting, Json::array({{{"immediate", true}}}));
-  Control("/fixture/reject-failed-state", {{"conversation_id", std::stoull(queued)}});
+  RestrictMessageUpdate(queued, "failed");
 
   auto active = std::async(std::launch::async, [&] {
     return chat.Submit("/api/chat", Body(running, blocker, false));
@@ -352,7 +357,7 @@ TEST_F(ChatNotification, InitialProgressSaveFailed)
   const auto conversation = chat.Conversation("initial-progress-save");
   const auto prompt = UniquePrompt("initial-progress-save");
   Arm(prompt, Json::array({{{"immediate", true}}}));
-  Control("/fixture/restrict-progress", {{"conversation_id", std::stoull(conversation)}, {"max_sequence", 0}});
+  RestrictMessageUpdate(conversation, "initial-progress");
 
   const auto events = chat.Complete(Body(conversation, prompt, true));
   ASSERT_EQ(EventNames(events), (std::vector<std::string>{"error"}));
@@ -366,7 +371,7 @@ TEST_F(ChatNotification, MidstreamProgressSaveFailed)
   const auto conversation = chat.Conversation("midstream-progress-save");
   const auto prompt = UniquePrompt("midstream-progress-save");
   Arm(prompt, Json::array({{{"partial", true}}}));
-  Control("/fixture/restrict-progress", {{"conversation_id", std::stoull(conversation)}, {"max_sequence", 1}});
+  RestrictMessageUpdate(conversation, "midstream-progress");
 
   const auto events = chat.Complete(Body(conversation, prompt, true));
   ASSERT_EQ(EventNames(events), (std::vector<std::string>{"meta", "error"}));
@@ -379,6 +384,53 @@ TEST_F(ChatNotification, MidstreamProgressSaveFailed)
   EXPECT_EQ(reply.at("state"), "interrupted");
   EXPECT_EQ(reply.at("content"), reply_canary);
   ExpectSaveFailureAlert("Failed to save mid-stream chat reply progress");
+}
+
+TEST_F(ChatNotification, ProgressAndCompletionSaveFailed)
+{
+  const auto conversation = chat.Conversation("progress-and-completion-save");
+  const auto prompt = UniquePrompt("progress-and-completion-save");
+  Arm(prompt, Json::array({{{"partial", true}}}));
+  RestrictMessageUpdate(conversation, "progress-and-completion");
+
+  const auto events = chat.Complete(Body(conversation, prompt, true));
+  ASSERT_EQ(EventNames(events), (std::vector<std::string>{"meta", "error"}));
+  EXPECT_EQ(Last(events).second.at("code"), "history_unavailable");
+  AwaitGate(prompt, "finished");
+  const auto history = chat.History(conversation);
+  const auto &reply = history.at("messages").back();
+  EXPECT_EQ(history.at("conversation").at("active_message_id"), reply.at("id"));
+  EXPECT_EQ(reply.at("state"), "generating");
+  EXPECT_EQ(reply.at("content"), "");
+  ExpectSaveFailureAlert("Failed to save chat reply progress and completion");
+}
+
+TEST_F(ChatNotification, QueuedCancellationSaveFailed)
+{
+  const auto running = chat.Conversation("cancel-save-blocker");
+  const auto queued = chat.Conversation("cancel-save-queued");
+  const auto blocker = UniquePrompt("cancel-save-blocker");
+  const auto waiting = UniquePrompt("cancel-save-queued");
+  Arm(blocker, Json::array({Json::object()}));
+  Arm(waiting, Json::array({{{"immediate", true}}}));
+  RestrictMessageUpdate(queued, "interrupted");
+
+  auto active = std::async(std::launch::async, [&] {
+    return chat.Submit("/api/chat", Body(running, blocker, false));
+  });
+  AwaitGate(blocker, "started");
+  auto stream = chat.Stream(Body(queued, waiting, true), 15);
+  EXPECT_EQ(stream.NextFrame(), (SseFrame{{"comment", "connected"}}));
+  const auto message_id = chat.History(queued).at("conversation").at("active_message_id");
+  EXPECT_TRUE(message_id.is_string());
+  stream.Reset();
+
+  ExpectSaveFailureAlert("Failed to save interrupted chat turn");
+  EXPECT_EQ(GateState(blocker).at("finished"), false);
+  EXPECT_EQ(GateState(waiting).at("started"), false);
+  EXPECT_EQ(chat.History(queued).at("conversation").at("active_message_id"), message_id);
+  Release(blocker);
+  EXPECT_EQ(active.get().status, 200);
 }
 
 TEST_F(ChatNotification, QueuedContinuationRestoreFailed)
@@ -404,7 +456,7 @@ TEST_F(ChatNotification, QueuedContinuationRestoreFailed)
                              {"stream", true}}, 15);
   EXPECT_EQ(stream.NextFrame(), (SseFrame{{"comment", "connected"}}));
   EXPECT_EQ(chat.History(conversation).at("conversation").at("active_message_id"), partial.at("id"));
-  Control("/fixture/reject-failed-state", {{"conversation_id", std::stoull(conversation)}});
+  RestrictMessageUpdate(conversation, "failed");
 
   Release(blocker);
   EXPECT_EQ(active.get().status, 200);

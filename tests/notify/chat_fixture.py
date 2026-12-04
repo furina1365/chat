@@ -25,6 +25,14 @@ PROMPT_CANARY = "CANARY_PRIVATE_USER_PROMPT_82"
 REPLY_CANARY = "CANARY_PRIVATE_ASSISTANT_REPLY_82"
 REASONING_CANARY = "CANARY_PRIVATE_REASONING_THOUGHT_82"
 
+MESSAGE_UPDATE_RULES = {
+    "initial-progress": "state <> 'generating' OR sequence = 0",
+    "midstream-progress": "state <> 'generating' OR sequence <= 1",
+    "progress-and-completion": "sequence <= 1",
+    "failed": "state <> 'failed'",
+    "interrupted": "state <> 'interrupted'",
+}
+
 
 def server_env():
     env = os.environ.copy()
@@ -364,8 +372,7 @@ class FixtureControl(BaseHTTPRequestHandler):
                     self.send_json({"started": gate.started.is_set(), "finished": gate.released.is_set()})
                     return
                 gate.release.set()
-            elif self.path in ("/fixture/expire-lease", "/fixture/reject-failed-state",
-                               "/fixture/restrict-progress"):
+            elif self.path in ("/fixture/expire-lease", "/fixture/restrict-message-update"):
                 conversation = payload["conversation_id"]
                 if type(conversation) is not int or not 0 < conversation < 2**64:
                     raise ValueError("invalid conversation ID")
@@ -374,18 +381,11 @@ class FixtureControl(BaseHTTPRequestHandler):
                         "UPDATE conversations SET generation_deadline = 1 "
                         f"WHERE id = {conversation};"
                     )
-                elif self.path == "/fixture/reject-failed-state":
-                    self.server.databases.mysql(
-                        "ALTER TABLE messages ADD CONSTRAINT fixture_reject_failed_state "
-                        f"CHECK (conversation_id <> {conversation} OR state <> 'failed');"
-                    )
                 else:
-                    maximum = payload["max_sequence"]
-                    if type(maximum) is not int or maximum not in (0, 1):
-                        raise ValueError("invalid maximum sequence")
+                    rule = MESSAGE_UPDATE_RULES[payload["rule"]]
                     self.server.databases.mysql(
-                        "ALTER TABLE messages ADD CONSTRAINT fixture_restrict_progress "
-                        f"CHECK (conversation_id <> {conversation} OR state <> 'generating' OR sequence <= {maximum});"
+                        "ALTER TABLE messages ADD CONSTRAINT fixture_restrict_message_update "
+                        f"CHECK (conversation_id <> {conversation} OR {rule});"
                     )
             elif self.path == "/fixture/stop-mysql" and self.server.fault_mysql:
                 docker("stop", "-t", "2", self.server.fault_mysql)
@@ -430,6 +430,9 @@ SCENARIOS = {
     "GenerationLeaseLost": {"worker_threads": 2, "generation_lease_ms": 1500},
     "InitialProgressSaveFailed": {"generation_lease_ms": 10000},
     "MidstreamProgressSaveFailed": {"generation_lease_ms": 10000},
+    "ProgressAndCompletionSaveFailed": {"generation_lease_ms": 10000},
+    "QueuedCancellationSaveFailed": {"worker_threads": 1, "model_queue_size": 1,
+                                     "generation_lease_ms": 10000},
     "QueuedQuotaRejectionSaveFailed": {"worker_threads": 1, "model_queue_size": 1,
                                        "site_token_quota": 1, "generation_lease_ms": 10000},
     "QueuedContinuationRestoreFailed": {"worker_threads": 1, "model_queue_size": 1,
