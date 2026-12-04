@@ -3,12 +3,16 @@
 #include "net/Runtime.hpp"
 #include "net/TimerQueue.hpp"
 #include "net/src/common/Codec.hpp"
+#include "net/src/common/LoopBase.hpp"
+#include "net/src/common/LoopThreadPool.hpp"
 
 #include <gtest/gtest.h>
 
 #include <arpa/inet.h>
 #include <climits>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -259,5 +263,119 @@ TEST(NetworkCodec, RejectsIncompleteFieldLengths)
   position = 0;
   EXPECT_FALSE(codec::ReadField(std::string("\x01\0\0\0", 4), position, type, value));
   EXPECT_FALSE(codec::ReadField(std::string("\x01\0\0\0\x02" "x", 6), position, type, value));
+}
+
+class ManualLoop : public LoopBase<ManualLoop>
+{
+public:
+  using LoopBase::EnterLoop;
+  using LoopBase::FinishIteration;
+  using LoopBase::FinishLoop;
+  using LoopBase::Quitting;
+
+  void Wakeup() { ++wakeups; }
+  int wakeups = 0;
+};
+
+TEST(LoopTasks, RunsQueuedCallbacksBeforeTimersAndDefersRequeuedWork)
+{
+  ManualLoop loop, another;
+  std::vector<int> calls;
+  EXPECT_FALSE(loop.IsInLoopThread());
+  EXPECT_TRUE(loop.RunInLoop([&] {
+    calls.push_back(1);
+    EXPECT_TRUE(loop.QueueInLoop([&] { calls.push_back(5); }));
+  }));
+  EXPECT_TRUE(calls.empty());
+  loop.timerQueue().AddTimer(0, [&] { calls.push_back(2); });
+  loop.SetEveryLoopCallback([&] { calls.push_back(3); });
+  loop.SetShutdownCallback([&] { calls.push_back(6); });
+  loop.EnterLoop();
+  EXPECT_TRUE(loop.IsInLoopThread());
+  EXPECT_FALSE(another.IsInLoopThread());
+  loop.FinishIteration();
+  EXPECT_EQ(calls, (std::vector<int>{1, 2, 3}));
+  EXPECT_TRUE(loop.RunInLoop([&] { calls.push_back(4); }));
+  EXPECT_EQ(calls, (std::vector<int>{1, 2, 3, 4}));
+  loop.Quit();
+  EXPECT_TRUE(loop.Quitting());
+  EXPECT_FALSE(loop.QueueInLoop([] {}));
+  loop.FinishLoop();
+  EXPECT_FALSE(loop.IsInLoopThread());
+  EXPECT_EQ(calls, (std::vector<int>{1, 2, 3, 4, 5, 6}));
+  EXPECT_EQ(loop.wakeups, 3);
+}
+
+TEST(LoopTasks, RejectsQueueOverflowAndAcceptsNewWorkAfterDraining)
+{
+  ManualLoop loop;
+  constexpr int capacity = 65535;
+  int executed = 0;
+  for (int index = 0; index < capacity; ++index)
+    ASSERT_TRUE(loop.QueueInLoop([&] { ++executed; }));
+  EXPECT_FALSE(loop.QueueInLoop([&] { ADD_FAILURE() << "queue accepted overflow"; }));
+  EXPECT_EQ(loop.wakeups, capacity);
+  loop.FinishIteration();
+  EXPECT_EQ(executed, capacity);
+  EXPECT_TRUE(loop.QueueInLoop([&] { ++executed; }));
+  loop.FinishLoop();
+  EXPECT_EQ(executed, capacity + 1);
+}
+
+class PoolLoop
+{
+public:
+  bool Init() { return ++init_attempts != fail_on_attempt; }
+  void Loop()
+  {
+    std::unique_lock<std::mutex> lock(mutex_);
+    ran = true;
+    changed_.wait(lock, [&] { return quitting_; });
+  }
+  void Quit()
+  {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      quitting_ = true;
+    }
+    changed_.notify_one();
+  }
+
+  bool ran = false;
+  static inline int init_attempts = 0;
+  static inline int fail_on_attempt = 0;
+
+private:
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  bool quitting_ = false;
+};
+
+TEST(LoopThreads, CyclesThroughPreparedLoopsAndJoinsEveryStartedWorker)
+{
+  PoolLoop::init_attempts = 0;
+  PoolLoop::fail_on_attempt = 0;
+  LoopThreadPool<PoolLoop> pool;
+  EXPECT_EQ(pool.GetNextIndex(), SIZE_MAX);
+  EXPECT_FALSE(pool.Prepare(0));
+  ASSERT_TRUE(pool.Prepare(3));
+  for (const auto expected : {0U, 1U, 2U, 0U})
+    EXPECT_EQ(pool.GetNextIndex(), expected);
+  pool.StartThreads();
+  pool.Stop();
+  ASSERT_EQ(pool.loops().size(), 3U);
+  for (const auto *loop : pool.loops())
+    EXPECT_TRUE(loop->ran);
+}
+
+TEST(LoopThreads, StopsPreparingWhenALoopCannotInitialize)
+{
+  PoolLoop::init_attempts = 0;
+  PoolLoop::fail_on_attempt = 2;
+  LoopThreadPool<PoolLoop> pool;
+  EXPECT_FALSE(pool.Prepare(3));
+  EXPECT_EQ(PoolLoop::init_attempts, 2);
+  ASSERT_EQ(pool.loops().size(), 1U);
+  EXPECT_FALSE(pool.loops().front()->ran);
 }
 } // namespace
