@@ -1,0 +1,200 @@
+#include "support/http_client.hpp"
+
+#include <gtest/gtest.h>
+
+#include <set>
+#include <string>
+
+namespace
+{
+using chat::test::Request;
+using chat::test::Response;
+using chat::test::Session;
+using nlohmann::json;
+constexpr auto password = "isolated test password";
+
+void ExpectError(const Response &response, long status, const char *code)
+{
+  ASSERT_EQ(response.status, status) << response.body;
+  EXPECT_EQ(response.Json().at("code"), code);
+}
+
+Response Register(Session &session, const std::string &name, const std::string &secret = password)
+{
+  const auto response = session.Post("/api/auth/register", {{"username", name}, {"password", secret}});
+  if (response.status == 201)
+    session.SaveCookie(response);
+  return response;
+}
+
+Response Login(Session &session, const std::string &name, const std::string &secret = password)
+{
+  const auto response = session.Post("/api/auth/login", {{"identifier", name}, {"password", secret}});
+  if (response.status == 200)
+    session.SaveCookie(response);
+  return response;
+}
+
+TEST(AccountHttp, NormalizesUsernameAndEnforcesRegistrationBoundaries)
+{
+  Session first;
+  const auto response = Register(first, "User_Normalized");
+  ASSERT_EQ(response.status, 201) << response.body;
+  EXPECT_EQ(response.Json().at("user").at("username"), "user_normalized");
+  EXPECT_EQ(first.Get("/api/auth/me").Json(), json({
+      {"session_id", response.Json().at("session_id")}, {"user", response.Json().at("user")}}));
+  const auto cookie = response.Header("Set-Cookie");
+  EXPECT_NE(cookie.find("HttpOnly"), cookie.npos);
+  EXPECT_NE(cookie.find("SameSite=Lax"), cookie.npos);
+  EXPECT_NE(cookie.find("Path=/"), cookie.npos);
+
+  Session second;
+  ExpectError(Register(second, "USER_NORMALIZED"), 409, "conflict");
+  for (const auto &name : {"ab", "9user", "log in", "用户名"})
+    ExpectError(Register(second, name), 400, "invalid_request");
+  ExpectError(Register(second, std::string(33, 'z')), 400, "invalid_request");
+  EXPECT_EQ(Register(second, "abc", "12345678").status, 201);
+  EXPECT_EQ(Register(second, std::string(32, 'n'), std::string(128, 'p')).status, 201);
+  ExpectError(Register(second, "short_password", "1234567"), 400, "invalid_request");
+  ExpectError(Register(second, "long_password", std::string(129, 'p')), 400, "invalid_request");
+
+  ASSERT_EQ(Register(second, "unicode_password", "  密码😀测试  x").status, 201);
+  Session login;
+  ExpectError(Login(login, "unicode_password", "密码😀测试  x"), 401, "invalid_credentials");
+  ExpectError(Login(login, "absent_user"), 401, "invalid_credentials");
+  const auto signed_in = Login(login, "UNICODE_PASSWORD", "  密码😀测试  x");
+  ASSERT_EQ(signed_in.status, 200) << signed_in.body;
+  EXPECT_EQ(signed_in.Json().size(), 2U);
+  EXPECT_EQ(signed_in.Json().at("user").size(), 3U);
+}
+
+TEST(AccountHttp, RevokesOnlyTheRequestedAccountAndDevices)
+{
+  Session owner, other_device, outside;
+  const auto registered = Register(owner, "device_owner");
+  ASSERT_EQ(registered.status, 201);
+  const auto other_login = Login(other_device, "device_owner");
+  ASSERT_EQ(other_login.status, 200);
+  const auto unrelated = Register(outside, "separate_account");
+  ASSERT_EQ(unrelated.status, 201);
+  const auto current_id = registered.Json().at("session_id");
+  const auto second_id = other_login.Json().at("session_id");
+  const auto unrelated_id = unrelated.Json().at("session_id");
+
+  std::set<json> listed;
+  std::string cursor = "0";
+  for (int page = 0; page < 20; ++page)
+  {
+    const auto response = owner.Get("/api/auth/sessions?cursor=" + cursor);
+    ASSERT_EQ(response.status, 200) << response.body;
+    const auto result = response.Json();
+    for (const auto &item : result.at("items"))
+    {
+      listed.insert(item.at("id"));
+      EXPECT_EQ(item.at("current"), item.at("id") == current_id);
+      EXPECT_TRUE(item.at("last_active_at").is_number_integer());
+      EXPECT_FALSE(item.contains("token"));
+    }
+    cursor = result.at("next_cursor").get<std::string>();
+    if (cursor == "0")
+      break;
+  }
+  EXPECT_EQ(cursor, "0");
+  EXPECT_EQ(listed, (std::set<json>{current_id, second_id}));
+  ExpectError(owner.Post("/api/auth/sessions/revoke", {{"session_id", unrelated_id}}), 404, "not_found");
+  ASSERT_EQ(owner.Post("/api/auth/sessions/revoke", {{"session_id", second_id}}).status, 200);
+  ExpectError(other_device.Get("/api/auth/me"), 401, "unauthenticated");
+  EXPECT_EQ(owner.Get("/api/auth/me").status, 200);
+  EXPECT_EQ(outside.Get("/api/auth/me").status, 200);
+  ASSERT_EQ(Login(other_device, "device_owner").status, 200);
+
+  const auto logout = owner.Post("/api/auth/logout", json::object());
+  ASSERT_EQ(logout.status, 200);
+  EXPECT_TRUE(logout.Header("Set-Cookie").empty());
+  ExpectError(owner.Get("/api/auth/me"), 401, "unauthenticated");
+  EXPECT_EQ(other_device.Get("/api/auth/me").status, 200);
+  ASSERT_EQ(Login(owner, "device_owner").status, 200);
+  ASSERT_EQ(owner.Post("/api/auth/logout/all", json::object()).status, 200);
+  ExpectError(owner.Get("/api/auth/me"), 401, "unauthenticated");
+  ExpectError(other_device.Get("/api/auth/me"), 401, "unauthenticated");
+  EXPECT_EQ(outside.Get("/api/auth/me").status, 200);
+  EXPECT_EQ(Login(owner, "device_owner").status, 200);
+}
+
+TEST(AccountHttp, PasswordChangeInvalidatesAllSessionsAndVerificationIsDeviceScoped)
+{
+  Session owner, other;
+  ASSERT_EQ(Register(owner, "changing_password").status, 201);
+  ASSERT_EQ(Login(other, "changing_password").status, 200);
+  ExpectError(owner.Post("/api/auth/email/unbind", json::object()), 403, "reauthentication_required");
+  const auto verified = owner.Post("/api/auth/password/verify", {{"password", password}});
+  ASSERT_EQ(verified.status, 200) << verified.body;
+  EXPECT_GT(verified.Json().at("expires_in").get<int>(), 0);
+  ExpectError(other.Post("/api/auth/email/unbind", json::object()), 403, "reauthentication_required");
+
+  const std::string new_password = "a newly configured password";
+  ExpectError(owner.Post("/api/auth/password", {{"old_password", "wrong password"}, {"new_password", new_password}}),
+              401, "invalid_credentials");
+  const auto changed = owner.Post("/api/auth/password", {{"old_password", password}, {"new_password", new_password}});
+  ASSERT_EQ(changed.status, 200) << changed.body;
+  ExpectError(owner.Get("/api/auth/me"), 401, "unauthenticated");
+  ExpectError(other.Get("/api/auth/me"), 401, "unauthenticated");
+  ExpectError(Login(owner, "changing_password"), 401, "invalid_credentials");
+  EXPECT_EQ(Login(owner, "changing_password", new_password).status, 200);
+  ExpectError(owner.Post("/api/auth/email/unbind", json::object()), 403, "reauthentication_required");
+}
+
+TEST(ChatHttp, ConversationRequestsRespectOwnershipAndInputBoundaries)
+{
+  Session owner, outside, anonymous;
+  ASSERT_EQ(Register(owner, "conversation_owner").status, 201);
+  ASSERT_EQ(Register(outside, "conversation_outside").status, 201);
+  ExpectError(anonymous.Get("/api/models"), 401, "unauthenticated");
+  ExpectError(anonymous.Get("/api/conversations"), 401, "unauthenticated");
+  const auto models = owner.Get("/api/models");
+  ASSERT_EQ(models.status, 200);
+  EXPECT_EQ(models.Json(), json({{"models", {{{"provider", "local-test"}, {"model", "fixture"}}}}}));
+
+  ExpectError(owner.Post("/api/conversations", {{"title", ""}}), 400, "invalid_request");
+  ExpectError(owner.Post("/api/conversations", {{"title", std::string(257, 'a')}}), 400, "invalid_request");
+  auto created = owner.Post("/api/conversations", {{"title", std::string(256, 'a')}});
+  ASSERT_EQ(created.status, 201) << created.body;
+  const auto id = created.Json().at("conversation").at("id").get<std::string>();
+  ExpectError(outside.Get("/api/conversation?id=" + id), 404, "not_found");
+  ExpectError(outside.Post("/api/conversation/delete", {{"conversation_id", id}}), 404, "not_found");
+  ExpectError(outside.Post("/api/conversation/rename", {{"conversation_id", id}, {"title", "hidden"}}),
+              404, "not_found");
+  ExpectError(outside.Get("/api/conversation/messages?conversation_id=" + id), 404, "not_found");
+  ExpectError(owner.Get("/api/conversations?limit=101"), 400, "invalid_request");
+  ExpectError(owner.Get("/api/conversation/messages?limit=501&conversation_id=" + id), 400, "invalid_request");
+  ExpectError(owner.Get("/api/conversation?id=0"), 400, "invalid_request");
+  ASSERT_EQ(owner.Post("/api/conversation/rename", {{"conversation_id", id}, {"title", "renamed title"}}).status, 200);
+  EXPECT_EQ(owner.Get("/api/conversation?id=" + id).Json().at("conversation").at("title"), "renamed title");
+  ASSERT_EQ(owner.Post("/api/conversation/delete", {{"conversation_id", id}}).status, 200);
+  ExpectError(owner.Get("/api/conversation?id=" + id), 404, "not_found");
+}
+
+TEST(ApiHttp, ValidatesBrowserRequestGuardsAndRejectsUnknownFields)
+{
+  const auto missing_guard = Request("POST", "/api/auth/login", "{}",
+                                     {"Content-Type: application/json"});
+  ExpectError(missing_guard, 403, "csrf_rejected");
+  ExpectError(Request("POST", "/api/auth/login", "{}", {"X-Chat-Request: 1", "Content-Type: text/plain"}),
+              403, "csrf_rejected");
+  ExpectError(Request("OPTIONS", "/api/auth/login", std::nullopt, {"Origin: https://outside.example"}),
+              403, "origin_rejected");
+  const auto ready = Request("OPTIONS", "/api/auth/login", std::nullopt,
+                             {"Origin: https://chat.example", "Sec-Fetch-Site: same-origin"});
+  ASSERT_EQ(ready.status, 204);
+  EXPECT_EQ(ready.Header("Access-Control-Allow-Origin"), "https://chat.example");
+  EXPECT_EQ(ready.Header("Access-Control-Allow-Credentials"), "true");
+
+  Session client;
+  for (const auto &body : {json::array(), json{{"identifier", 2}, {"password", "whatever"}},
+                           json{{"ignored", "field"}}, json::object()})
+    ExpectError(client.Post("/api/auth/login", body), 400, "invalid_request");
+  const auto public_config = client.Get("/api/auth/config");
+  EXPECT_EQ(public_config.Header("Cache-Control"), "no-store");
+  EXPECT_EQ(client.Get("/config.json").status, 404);
+}
+} // namespace

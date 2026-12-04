@@ -1,0 +1,102 @@
+#include "ai/src/protocols/ChatCompletionsClient.hpp"
+#include "ai/src/protocols/MessagesClient.hpp"
+#include "ai/src/protocols/ResponsesClient.hpp"
+#include "common/AssistantText.hpp"
+
+#include <gtest/gtest.h>
+
+namespace
+{
+using namespace ai;
+
+ModelConfig LocalConfig(Api api, const std::string &provider = "local", const std::string &model = "test")
+{
+  ModelConfig config;
+  config.provider = provider;
+  config.api = api;
+  config.base_url = "http://127.0.0.1:1/v1";
+  config.model = model;
+  return config;
+}
+
+ChatRequest Prompt()
+{
+  return {{{Role::User, "hello"}}, {}, {}};
+}
+
+void ExpectRejected(const Result<ChatResponse> &result, ErrorCode code)
+{
+  const auto *error = std::get_if<Error>(&result);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, code);
+  EXPECT_FALSE(error->upstream_called);
+  EXPECT_FALSE(error->http_status);
+  EXPECT_FALSE(error->message.empty());
+}
+
+TEST(ModelClientTest, RestrictsReasoningEffortAndContinuationToSupportedModels)
+{
+  for (const auto *model : {"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp", "deepseek-v4-pro"})
+  {
+    SCOPED_TRACE(model);
+    ChatCompletionsClient known(LocalConfig(Api::OpenAICompletions, "deepseek", model), "test-key");
+    EXPECT_TRUE(known.SupportsReasoningEffort());
+    EXPECT_TRUE(known.SupportsPrefixCompletion(false));
+    EXPECT_EQ(known.SupportsPrefixCompletion(true), std::string_view(model) != "deepseek-v4-pro");
+  }
+  ChatCompletionsClient unknown(LocalConfig(Api::OpenAICompletions, "deepseek", "unlisted"), "test-key");
+  EXPECT_FALSE(unknown.SupportsReasoningEffort());
+  EXPECT_FALSE(unknown.SupportsPrefixCompletion(false));
+  EXPECT_FALSE(unknown.SupportsPrefixCompletion(true));
+
+  ChatCompletionsClient other_provider(LocalConfig(Api::OpenAICompletions, "other", "deepseek-v4-flash"), "test-key");
+  EXPECT_FALSE(other_provider.SupportsReasoningEffort());
+  ResponsesClient other_api(LocalConfig(Api::OpenAIResponses, "deepseek", "deepseek-v4-flash"), "test-key");
+  EXPECT_FALSE(other_api.SupportsReasoningEffort());
+
+  auto request = Prompt();
+  request.reasoning_effort = ReasoningEffort::High;
+  ExpectRejected(other_api.Generate(request, nullptr), ErrorCode::UnsupportedFeature);
+  request.reasoning_effort.reset();
+  request.prefix = AssistantPrefix{"body", "saved reasoning"};
+  ExpectRejected(unknown.Generate(request, nullptr), ErrorCode::UnsupportedFeature);
+  request.prefix = AssistantPrefix{"  ", "saved reasoning"};
+  ChatCompletionsClient pro(LocalConfig(Api::OpenAICompletions, "deepseek", "deepseek-v4-pro"), "test-key");
+  ExpectRejected(pro.Generate(request, nullptr), ErrorCode::UnsupportedFeature);
+}
+
+TEST(ModelClientTest, RejectsPreCancelledRequestsAndInvalidInputsBeforeContactingUpstream)
+{
+  ChatCompletionsClient client(LocalConfig(Api::OpenAICompletions, "deepseek", "deepseek-v4-flash"), "test-key");
+  const auto okay = Prompt();
+  const auto cancelled = std::make_shared<std::atomic<bool>>(true);
+  ExpectRejected(client.Generate(okay, cancelled), ErrorCode::Cancelled);
+  ExpectRejected(client.Stream(okay, {}, nullptr), ErrorCode::InvalidRequest);
+  ExpectRejected(client.Generate({}, nullptr), ErrorCode::InvalidRequest);
+
+  auto request = okay;
+  request.messages.assign(201, {Role::User, "message"});
+  ExpectRejected(client.Generate(request, nullptr), ErrorCode::InvalidRequest);
+  request = okay;
+  request.messages.front().content.clear();
+  ExpectRejected(client.Generate(request, nullptr), ErrorCode::InvalidRequest);
+  request = okay;
+  request.messages.front().role = static_cast<Role>(999);
+  ExpectRejected(client.Generate(request, nullptr), ErrorCode::InvalidRequest);
+
+  request = okay;
+  request.prefix = AssistantPrefix{"x", std::string(chat::kMaxAssistantTextBytes - 1, 'r')};
+  ExpectRejected(client.Generate(request, nullptr), ErrorCode::ResourceLimit);
+}
+
+TEST(ModelClientTest, MessagesRejectsDeveloperAndNonLeadingSystemRoles)
+{
+  MessagesClient client(LocalConfig(Api::AnthropicMessages), "test-key");
+  auto request = Prompt();
+  request.messages.insert(request.messages.begin(), {Role::Developer, "developer message"});
+  ExpectRejected(client.Generate(request, nullptr), ErrorCode::UnsupportedFeature);
+  request = Prompt();
+  request.messages.push_back({Role::System, "late system"});
+  ExpectRejected(client.Generate(request, nullptr), ErrorCode::UnsupportedFeature);
+}
+} // namespace

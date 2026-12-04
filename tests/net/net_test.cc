@@ -1,0 +1,263 @@
+#include "net/Buffer.hpp"
+#include "net/InetAddress.hpp"
+#include "net/Runtime.hpp"
+#include "net/TimerQueue.hpp"
+#include "net/src/common/Codec.hpp"
+
+#include <gtest/gtest.h>
+
+#include <arpa/inet.h>
+#include <climits>
+#include <cstring>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace
+{
+std::string_view Readable(const Buffer &buffer)
+{
+  return buffer.peek() ? std::string_view(buffer.peek(), buffer.readableBytes()) : std::string_view{};
+}
+
+TEST(Buffer, FillsAnExactCapacityAndRejectsFurtherWritesWithoutConsumingData)
+{
+  Buffer buffer(4);
+  EXPECT_EQ(buffer.maxBytes(), 4U);
+  EXPECT_EQ(buffer.readableBytes(), 0U);
+  EXPECT_EQ(buffer.writableBytes(), 0U);
+  EXPECT_FALSE(buffer.overLimit());
+  EXPECT_EQ(buffer.peek(), nullptr);
+  EXPECT_EQ(buffer.prepareWrite(0), nullptr);
+  EXPECT_TRUE(buffer.append(nullptr, 0));
+  EXPECT_TRUE(buffer.append(std::string("a\0bc", 4)));
+  EXPECT_TRUE(buffer.overLimit());
+  EXPECT_FALSE(buffer.append("!", 1));
+  EXPECT_EQ(buffer.prepareWrite(1), nullptr);
+  EXPECT_EQ(Readable(buffer), std::string_view("a\0bc", 4));
+  buffer.retrieve(2);
+  EXPECT_FALSE(buffer.overLimit());
+  EXPECT_EQ(Readable(buffer), "bc");
+  buffer.retrieve(2);
+  EXPECT_EQ(buffer.readableBytes(), 0U);
+  EXPECT_EQ(buffer.peek(), nullptr);
+  EXPECT_TRUE(buffer.append(std::string("rest")));
+  buffer.retrieveAll();
+  EXPECT_EQ(buffer.peek(), nullptr);
+}
+
+TEST(Buffer, ReusesConsumedSpaceWithoutChangingUnreadBytes)
+{
+  Buffer buffer(1024);
+  ASSERT_TRUE(buffer.append(std::string(1022, 'a') + "bc"));
+  buffer.retrieve(1022);
+  ASSERT_TRUE(buffer.append("def", 3));
+  EXPECT_EQ(Readable(buffer), "bcdef");
+  EXPECT_EQ(buffer.writableBytes(), 1019U);
+}
+
+TEST(Buffer, ExpandsToFitAndCommitsOnlyTheActualWriteLength)
+{
+  Buffer buffer;
+  ASSERT_TRUE(buffer.append(std::string(900, 'a')));
+  char *write = buffer.prepareWrite(2000);
+  ASSERT_NE(write, nullptr);
+  std::memcpy(write, "end", 3);
+  buffer.commitWrite(3);
+  EXPECT_EQ(buffer.readableBytes(), 903U);
+  buffer.retrieve(900);
+  EXPECT_EQ(Readable(buffer), "end");
+
+  Buffer first_large_write;
+  EXPECT_TRUE(first_large_write.append(std::string(2048, 'z')));
+  EXPECT_EQ(first_large_write.readableBytes(), 2048U);
+  EXPECT_EQ(first_large_write.writableBytes(), 0U);
+}
+
+TEST(InetAddress, ParsesAndFormatsIpv4AndBracketedIpv6)
+{
+  InetAddress ipv4("127.0.0.1:65535");
+  ASSERT_TRUE(ipv4.IsValid());
+  EXPECT_TRUE(ipv4.IsIpv4());
+  EXPECT_FALSE(ipv4.IsIpv6());
+  EXPECT_EQ(ipv4.GetFamily(), AF_INET);
+  EXPECT_EQ(ipv4.GetSockLen(), sizeof(sockaddr_in));
+  EXPECT_EQ(ipv4.GetSockAddrPtr()->sa_family, AF_INET);
+  EXPECT_EQ(ipv4.GetIpAndPort(), "127.0.0.1:65535");
+  EXPECT_EQ(ipv4.GetIp(), "127.0.0.1");
+  EXPECT_EQ(ipv4.GetPort(), 65535);
+  ipv4.SetPort(9000);
+  EXPECT_EQ(ipv4, InetAddress(9000, "127.0.0.1"));
+  EXPECT_NE(ipv4, InetAddress(9000, "127.0.0.2"));
+  EXPECT_NE(ipv4, InetAddress(9001, "127.0.0.1"));
+
+  InetAddress ipv6("[::1]:80");
+  ASSERT_TRUE(ipv6.IsValid());
+  EXPECT_FALSE(ipv6.IsIpv4());
+  EXPECT_TRUE(ipv6.IsIpv6());
+  EXPECT_EQ(ipv6.GetFamily(), AF_INET6);
+  EXPECT_EQ(ipv6.GetSockLen(), sizeof(sockaddr_in6));
+  EXPECT_EQ(ipv6.GetIpAndPort(), "[::1]:80");
+  EXPECT_EQ(ipv6.GetIp(), "::1");
+  ipv6.SetPort(9000);
+  EXPECT_EQ(ipv6, InetAddress(9000, "0:0:0:0:0:0:0:1"));
+  EXPECT_NE(ipv6, InetAddress(9000, "::2"));
+  EXPECT_NE(ipv6, ipv4);
+  std::ostringstream out;
+  out << ipv6;
+  EXPECT_EQ(out.str(), "[::1]:9000");
+}
+
+TEST(InetAddress, AcceptsNativeSocketAddressesAndASeparateEphemeralPort)
+{
+  sockaddr_in v4{};
+  v4.sin_family = AF_INET;
+  v4.sin_port = htons(123);
+  v4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  const InetAddress ipv4(v4);
+  EXPECT_EQ(ipv4.GetSockAddrPtr()->sa_family, AF_INET);
+  EXPECT_EQ(ipv4.GetIpAndPort(), "127.0.0.1:123");
+
+  sockaddr_in6 v6{};
+  v6.sin6_family = AF_INET6;
+  v6.sin6_port = htons(456);
+  v6.sin6_addr = in6addr_loopback;
+  const InetAddress ipv6(v6);
+  EXPECT_EQ(ipv6.GetIpAndPort(), "[::1]:456");
+
+  InetAddress ephemeral(0, "127.0.0.1");
+  EXPECT_TRUE(ephemeral.IsValid());
+  EXPECT_EQ(ephemeral.GetPort(), 0);
+  EXPECT_EQ(*ephemeral.GetSockLenPtr(), sizeof(sockaddr_storage));
+}
+
+TEST(InetAddress, RejectsMalformedEndpointsAndReportsAnUnresolvableAddress)
+{
+  for (const auto *endpoint : {"", "127.0.0.1", ":80", "127.0.0.1:", "127.0.0.1:0",
+                               "127.0.0.1:65536", "127.0.0.1:http", "127.0.0.1:+80", "::1:80", "[::1",
+                               "[::1]", "[::1]x:80", "[::1]:", "[?]:80"})
+  {
+    SCOPED_TRACE(endpoint);
+    InetAddress invalid(endpoint);
+    EXPECT_FALSE(invalid.IsValid());
+    EXPECT_FALSE(invalid.IsIpv4());
+    EXPECT_FALSE(invalid.IsIpv6());
+    EXPECT_TRUE(invalid.GetIp().empty());
+    EXPECT_EQ(invalid.GetPort(), 0);
+    invalid.SetPort(99);
+    EXPECT_EQ(invalid.GetPort(), 0);
+    EXPECT_NE(invalid, InetAddress(std::string{}));
+  }
+}
+
+TEST(TimerQueue, KeepsDeadlineOrderAndInsertionOrderAtTheSameDeadline)
+{
+  TimerQueue queue;
+  std::vector<int> calls;
+  EXPECT_EQ(queue.NextDeadline(), std::nullopt);
+  EXPECT_EQ(queue.NextTimeoutMs(), -1);
+  queue.RunExpired();
+  queue.AddTimer(2, [&] { calls.push_back(3); });
+  queue.AddTimer(1, [&] { calls.push_back(1); });
+  queue.AddTimer(1, [&] { calls.push_back(2); });
+  const auto future = NowMs() + 100000;
+  queue.AddTimer(future, [&] { ADD_FAILURE() << "future timer ran"; });
+  EXPECT_EQ(queue.NextDeadline(), 1U);
+  EXPECT_EQ(queue.NextTimeoutMs(), 0);
+  queue.RunExpired();
+  EXPECT_EQ(calls, (std::vector<int>{1, 2, 3}));
+  EXPECT_EQ(queue.NextDeadline(), future);
+  EXPECT_GT(queue.NextTimeoutMs(), 0);
+}
+
+TEST(TimerQueue, NotifiesOnlyWhenTheEarliestDeadlineChanges)
+{
+  TimerQueue queue;
+  int changes = 0;
+  queue.SetChangedCallback([&] { ++changes; });
+  const auto first = queue.AddTimer(1, [] {});
+  const auto at_same_deadline = queue.AddTimer(1, [] {});
+  const auto later = queue.AddTimer(2, [] {});
+  const auto removed = queue.AddTimer(3, [] {});
+  EXPECT_EQ(changes, 1);
+  queue.Cancel(removed);
+  queue.Cancel(removed);
+  queue.Cancel(first);
+  EXPECT_EQ(changes, 1);
+  queue.Cancel(at_same_deadline);
+  EXPECT_EQ(changes, 2);
+  queue.Cancel(later);
+  EXPECT_EQ(changes, 3);
+}
+
+TEST(TimerQueue, CancelsCallbacksAlreadyDueAndDefersNewCallbacksToTheNextRun)
+{
+  TimerQueue queue;
+  TimerId cancelled = 0;
+  int calls = 0;
+  queue.AddTimer(0, [&]
+  {
+    queue.Cancel(cancelled);
+    queue.AddTimer(0, [&] { ++calls; });
+  });
+  cancelled = queue.AddTimer(0, [] { ADD_FAILURE() << "cancelled timer ran"; });
+  queue.RunExpired();
+  EXPECT_EQ(calls, 0);
+  queue.RunExpired();
+  EXPECT_EQ(calls, 1);
+
+  queue.AddTimer(NowMs() + static_cast<std::uint64_t>(INT_MAX) + 100000, [] {});
+  EXPECT_EQ(queue.NextTimeoutMs(), INT_MAX);
+}
+
+TEST(TimerQueue, RetainsDeadlineOrderAfterCancellingATimerInsideTheQueue)
+{
+  TimerQueue queue;
+  std::vector<int> calls;
+  TimerId cancelled = 0;
+  for (const int deadline : {1, 5, 2, 6, 7, 3, 4})
+  {
+    const auto id = queue.AddTimer(deadline, [&, deadline] { calls.push_back(deadline); });
+    if (deadline == 7)
+      cancelled = id;
+  }
+  queue.Cancel(cancelled);
+  queue.RunExpired();
+  EXPECT_EQ(calls, (std::vector<int>{1, 2, 3, 4, 5, 6}));
+}
+
+TEST(NetworkCodec, EncodesBigEndianAndRoundTripsAdjacentFields)
+{
+  std::string encoded;
+  codec::AppendUint32(encoded, 0xfedcba98);
+  EXPECT_EQ(encoded, std::string("\xfe\xdc\xba\x98", 4));
+  EXPECT_EQ(codec::ReadUint32(encoded.data()), 0xfedcba98);
+
+  std::string fields;
+  codec::AppendField(fields, 0xa8, std::string("a\0b", 3));
+  codec::AppendField(fields, 0x00, "");
+  EXPECT_EQ(fields, std::string("\xa8\0\0\0\x03" "a\0b\0\0\0\0\0", 13));
+  std::size_t position = 0;
+  std::uint8_t type = 0;
+  std::string value;
+  ASSERT_TRUE(codec::ReadField(fields, position, type, value));
+  EXPECT_EQ(type, 0xa8);
+  EXPECT_EQ(value, std::string("a\0b", 3));
+  ASSERT_TRUE(codec::ReadField(fields, position, type, value));
+  EXPECT_EQ(type, 0);
+  EXPECT_TRUE(value.empty());
+  EXPECT_EQ(position, fields.size());
+}
+
+TEST(NetworkCodec, RejectsIncompleteFieldLengths)
+{
+  std::uint8_t type = 0;
+  std::string value;
+  std::size_t position = 5;
+  EXPECT_FALSE(codec::ReadField("", position, type, value));
+  position = 0;
+  EXPECT_FALSE(codec::ReadField(std::string("\x01\0\0\0", 4), position, type, value));
+  EXPECT_FALSE(codec::ReadField(std::string("\x01\0\0\0\x02" "x", 6), position, type, value));
+}
+} // namespace

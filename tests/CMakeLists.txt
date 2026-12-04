@@ -1,0 +1,140 @@
+find_package(GTest REQUIRED)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+include(GoogleTest)
+
+function(chat_test_executable target)
+  add_executable("${target}" ${ARGN})
+  target_link_libraries("${target}" PRIVATE chat_backend GTest::gtest_main)
+  target_include_directories("${target}" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+endfunction()
+
+file(GLOB_RECURSE CHAT_UNIT_SOURCES CONFIGURE_DEPENDS "*_test.cc")
+list(FILTER CHAT_UNIT_SOURCES EXCLUDE REGEX "_integration_test\\.cc$")
+chat_test_executable(chat_unit_tests ${CHAT_UNIT_SOURCES})
+gtest_discover_tests(chat_unit_tests
+  DISCOVERY_MODE POST_BUILD
+  TEST_PREFIX unit.
+  PROPERTIES LABELS unit TIMEOUT 30
+)
+
+function(chat_python_test name labels timeout module)
+  add_test(NAME "${name}"
+    COMMAND "${Python3_EXECUTABLE}" -m "${module}" ${ARGN}
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+  )
+  set_tests_properties("${name}" PROPERTIES LABELS "${labels}" TIMEOUT "${timeout}")
+endfunction()
+
+function(chat_backend_regression name labels timeout module)
+  chat_python_test("integration.${name}" "integration;${labels}" "${timeout}" "${module}"
+    "--${NET_BACKEND}" "$<TARGET_FILE:server>" ${ARGN}
+  )
+endfunction()
+
+chat_python_test(database.isolation "database" 210 tests.database.regression_databases)
+chat_python_test(release.docker "release" 60 tests.release.docker_release -v)
+chat_python_test(integration.http.sse_framing "integration;http" 30 tests.http.sse_http_framing -v)
+chat_backend_regression(http.safe_defaults http 150 tests.http.server_safe_defaults)
+chat_backend_regression(net.sse_idle net 200 tests.net.sse_idle_timeout)
+chat_backend_regression(net.disconnect net 210 tests.net.client_disconnect_cancel)
+chat_backend_regression(history.generation_lease history 200 tests.history.generation_lease)
+chat_backend_regression(quota.personal quota 160 tests.quota.personal_token_quota)
+chat_backend_regression(quota.site quota 160 tests.quota.site_token_quota)
+chat_backend_regression(chat.first_output chat 180 tests.chat.first_stream_output)
+chat_backend_regression(chat.continue_reply chat 180 tests.chat.continue_reply)
+chat_backend_regression(chat.model_restore chat 120 tests.chat.conversation_model_restore)
+chat_backend_regression(chat.stream_limits chat 120 tests.chat.stream_size_limits)
+chat_backend_regression(auth.registration auth 200 tests.auth.register_turnstile)
+chat_backend_regression(auth.admin_login auth 120 tests.auth.admin_turnstile --case http)
+chat_backend_regression(auth.login auth 200 tests.auth.user_login_turnstile --case http)
+chat_backend_regression(auth.credential auth 210 tests.auth.chat_credential)
+chat_backend_regression(auth.account_switch auth 150 tests.auth.account_switch)
+chat_backend_regression(notify.webhook notify 180 tests.notify.webhook_notifications)
+chat_backend_regression(notify.infra notify 210 tests.notify.webhook_notifications_infra)
+chat_backend_regression(notify.chat notify 210 tests.notify.webhook_notifications_chat)
+chat_backend_regression(notify.chat_save_failure notify 180 tests.notify.webhook_notifications_chat
+  --case reply-save-failed)
+chat_backend_regression(notify.summary notify 210 tests.notify.webhook_notifications_summary)
+
+chat_test_executable(chat_history_tests
+  history/history_integration_test.cc
+  database/storage_integration_test.cc
+  quota/ledger_integration_test.cc
+)
+chat_python_test(integration.history.progress "integration;history;db" 150 tests.support.run_with_server
+  --database-only "$<TARGET_FILE:chat_history_tests>" --gtest_filter=HistoryIntegration.*:StorageIntegration.*)
+chat_python_test(integration.quota.ledger "integration;quota" 150 tests.support.run_with_server
+  --database-only "$<TARGET_FILE:chat_history_tests>" --gtest_filter=QuotaLedgerIntegration.*)
+
+chat_test_executable(chat_quota_protocol_tests quota/protocols/quota_protocol_integration_test.cc)
+foreach(protocol messages responses)
+  chat_python_test("integration.quota.${protocol}" "integration;quota" 120 tests.quota.protocols.fixture
+    --server "$<TARGET_FILE:server>" --protocol "${protocol}" "$<TARGET_FILE:chat_quota_protocol_tests>")
+endforeach()
+
+chat_test_executable(chat_protocol_tests ai/upstream_protocol_integration_test.cc)
+gtest_discover_tests(chat_protocol_tests
+  TEST_PREFIX integration.protocol.
+  PROPERTIES LABELS "integration\;ai" TIMEOUT 30
+    ENVIRONMENT "no_proxy=127.0.0.1\;NO_PROXY=127.0.0.1"
+)
+chat_test_executable(chat_notification_tests notify/notify_delivery_integration_test.cc)
+gtest_discover_tests(chat_notification_tests
+  TEST_PREFIX integration.delivery.
+  PROPERTIES LABELS "integration\;notify" TIMEOUT 30
+    ENVIRONMENT "no_proxy=127.0.0.1\;NO_PROXY=127.0.0.1"
+)
+
+chat_test_executable(chat_model_api_tests ai/service/model_api_integration_test.cc)
+chat_python_test(integration.ai.context_limit "integration;ai" 150 tests.ai.service.fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_model_api_tests>"
+  --gtest_filter=ModelApiTest.ContextErrorsPersistFailedTurnsAndReleaseGeneration:ModelApiTest.ShorterFollowupOmitsPreviouslyRejectedQuestion)
+chat_python_test(integration.ai.thinking_effort "integration;ai" 150 tests.ai.service.fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_model_api_tests>"
+  --gtest_filter=ModelApiTest.AdvertisesThinkingEffortOnlyForSupportedModelAndProtocolPairs:ModelApiTest.SendsDefaultAndExplicitThinkingEffortAndPreservesOtherModels:ModelApiTest.RejectsInvalidOrUnsupportedThinkingBeforePersistingOrCallingUpstream)
+
+chat_test_executable(chat_http_tests http/http_integration_test.cc)
+chat_python_test(integration.http.transport "integration;http" 150 tests.support.run_with_server
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_http_tests>")
+
+chat_test_executable(chat_startup_tests http/startup_integration_test.cc)
+chat_python_test(integration.config.startup "integration;config" 150 tests.support.run_with_server
+  --database-only "${CMAKE_COMMAND}" -E env "CHAT_TEST_SERVER=$<TARGET_FILE:server>"
+  "$<TARGET_FILE:chat_startup_tests>")
+
+chat_test_executable(chat_api_tests core/api_integration_test.cc)
+chat_python_test(integration.core.api "integration;core;auth;chat" 150 tests.support.run_with_server
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_api_tests>")
+
+set(CHAT_TEST_CHROMIUM "" CACHE FILEPATH "Chromium or Chrome executable for the browser tests")
+if(CHAT_TEST_CHROMIUM)
+  function(chat_browser_test name area module)
+    chat_python_test("browser.${name}" "browser;${area}" 240 "${module}"
+      "--${NET_BACKEND}" "$<TARGET_FILE:server>" ${ARGN}
+    )
+  endfunction()
+
+  chat_browser_test(account_switch auth tests.auth.account_switch
+    --browser-only --chromium "${CHAT_TEST_CHROMIUM}")
+  chat_browser_test(admin_turnstile auth tests.auth.admin_turnstile
+    --case browser --browser "${CHAT_TEST_CHROMIUM}")
+  chat_browser_test(chat_credential auth tests.auth.chat_credential_browser
+    --chromium "${CHAT_TEST_CHROMIUM}")
+  chat_browser_test(user_turnstile auth tests.auth.user_login_turnstile
+    --case browser --browser "${CHAT_TEST_CHROMIUM}")
+  chat_browser_test(model_restore chat tests.chat.conversation_model_restore
+    --browser-only --chromium "${CHAT_TEST_CHROMIUM}")
+  chat_browser_test(stream_limits chat tests.chat.stream_size_limits
+    --case refusal-at-text-limit --chromium "${CHAT_TEST_CHROMIUM}")
+  chat_python_test(browser.chat_rendering "browser;chat" 120 tests.chat.browser_rendering
+    --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}")
+endif()
+
+
+chat_test_executable(chat_email_tests auth/email_integration_test.cc)
+chat_python_test(integration.auth.email "integration;auth" 90 tests.support.run_with_server
+  --smtp trusted --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_email_tests>"
+  --gtest_filter=EmailHttp.*)
+chat_python_test(integration.auth.email_tls "integration;auth" 60 tests.support.run_with_server
+  --smtp untrusted --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_email_tests>"
+  --gtest_filter=EmailTlsHttp.*)

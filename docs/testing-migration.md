@@ -1,0 +1,88 @@
+# 自动化回归迁移与覆盖
+
+本表对应议题 #101。运行新入口时用 `ctest --test-dir <构建目录> -R '^<用例名>$' --output-on-failure`。两个后端分别使用各自的构建目录。
+
+## 旧入口
+
+旧 Python 和浏览器入口位于 `scripts/`。同一行列出的入口原先共用启动脚本。
+
+| 旧入口 | CTest |
+| --- | --- |
+| `test-sse-http-framing.py` | `integration.http.sse_framing` |
+| `test-server-safe-defaults.py` | `integration.http.safe_defaults` |
+| `test-sse-idle-timeout.py` | `integration.net.sse_idle` |
+| `test-client-disconnect-cancel.py` | `integration.net.disconnect` |
+| `test-generation-lease.py` | `integration.history.generation_lease` |
+| `test-first-stream-output.py` | `integration.chat.first_output` |
+| `test-continue-reply.py` | `integration.chat.continue_reply` |
+| `test-stream-size-limits.py`、`stream-size-limits-browser.cjs` | `integration.chat.stream_limits`、`browser.stream_limits` |
+| `test-conversation-model-restore.py`、`conversation-model-restore-browser.cjs` | `integration.chat.model_restore`、`browser.model_restore` |
+| `test-context-length-exceeded.py` | `integration.ai.context_limit` |
+| `test-thinking-effort.py` | `integration.ai.thinking_effort` |
+| `test-personal-token-quota.py` | `integration.quota.personal` |
+| `test-site-token-quota.py` | `integration.quota.site` |
+| `test-responses-token-quota.py` | `integration.quota.responses` |
+| `test-messages-token-usage.py` | `integration.quota.messages` |
+| `test-register-turnstile.py` | `integration.auth.registration` |
+| `test-admin-turnstile.py`、`admin-turnstile-browser.cjs` | `integration.auth.admin_login`、`browser.admin_turnstile` |
+| `test-user-login-turnstile.py`、`user-login-turnstile-browser.cjs` | `integration.auth.login`、`browser.user_turnstile` |
+| `test-chat-credential.py` | `integration.auth.credential` |
+| `test-chat-credential-browser.py`、`chat-credential-browser.cjs` | `browser.chat_credential` |
+| `test-account-switch.py`、`account-switch-browser.cjs` | `integration.auth.account_switch`、`browser.account_switch` |
+| `test-webhook-notifications.py` | `integration.notify.webhook` |
+| `test-webhook-notifications-infra.py` | `integration.notify.infra` |
+| `test-webhook-notifications-chat.py` | `integration.notify.chat`、`integration.notify.chat_save_failure` |
+| `test-webhook-notifications-summary.py` | `integration.notify.summary` |
+| `test-regression-databases.py`、`regression_databases.py` | `database.isolation`；容器清理用 `python3 -m tests.support.databases cleanup` |
+| `test-docker-release.py` | `release.docker` |
+
+## 测试计划编号
+
+覆盖一行中的部分场景时，剩余验证在最后一列说明。
+
+| 编号 | 自动化入口 | 补充验证或待覆盖 |
+| --- | --- | --- |
+| AUTH-01–04 | 新增 `integration.core.api`；注册时绑定邮箱见 `integration.auth.registration` | 邮箱登录仍缺独立断言 |
+| AUTH-05 | 新增 `integration.core.api` 验证 HTTP Cookie；`browser.account_switch` 验证刷新 | 真实 HTTPS 的 Secure Cookie |
+| AUTH-06–07 | `integration.auth.registration`、`integration.auth.login`、`browser.user_turnstile` | 登录窗口完整到期后可重试 |
+| AUTH-08–10 | 新增 `integration.core.api` 验证单台退出、列出设备、跨账号拒绝、撤销其他设备 | 撤销不存在会话和当前会话的独立断言 |
+| AUTH-11–12 | 新增 `integration.core.api` 验证全部退出、改密和旧会话失效 | 两个服务实例之间共享的退出结果 |
+| AUTH-13 | `browser.account_switch` 验证旧 Cookie 到期与续期 | 空闲会话移出设备页的独立断言 |
+| MAIL-01–02 | 新增 `integration.core.api` 验证会话级重新验证；`integration.auth.registration` 验证实际绑定邮件投递 | 验证绑定后邮箱登录 |
+| MAIL-03–04 | 新增 `integration.core.api` 验证改密后必须再验证 | 重新验证超时、重发、错码、过期、消费和尝试上限 |
+| MAIL-05–07 | 新增 `integration.core.api` 覆盖未验证解绑 | 邮箱替换、已占用、成功解绑和找回全流程 |
+| MAIL-08 | `integration.auth.registration`、`integration.notify.infra` | 用不受信任的证书验证失败 |
+| CHAT-01–03 | 新增 `integration.core.api` 验证匿名、模型公开字段、CRUD 和所有权；新增 `integration.history.progress` 验证历史和分页 | 跨账号的各个剩余动作与级联删除的专门断言 |
+| CHAT-04–05 | `integration.chat.model_restore`、`integration.chat.first_output`、`integration.chat.continue_reply`、新增 `integration.protocol.*` | 各协议真实供应商联调 |
+| CHAT-06–08 | `integration.auth.credential`、`integration.chat.continue_reply`、`integration.net.disconnect`；新增 `integration.history.progress` | 跨流式与非流式模式的通用请求回放 |
+| CHAT-09–10 | `integration.chat.first_output`、`integration.chat.continue_reply`、`browser.model_restore`；新增 `integration.history.progress` | 无效消息角色和跨会话消息独立断言 |
+| CHAT-11–13 | `integration.net.disconnect`、`integration.chat.continue_reply`、`integration.history.generation_lease` | 完成回复后跨实例读取的独立断言 |
+| CHAT-14 | 新增 `integration.history.progress` 验证分页和排序 | 浏览器遍历时去重 |
+| CHAT-15–17 | 新增 `integration.core.api` 验证标题、会话 ID、分页；`integration.chat.continue_reply` 验证续写版本及字段 | 聊天输入的其余字节和字段边界 |
+| CHAT-18 | `integration.chat.continue_reply` 大历史用例、`integration.ai.context_limit` 上游错误用例 | 三种本地上下文限制各自的边界 |
+| CHAT-19 | 新增 `integration.history.progress` 直接调 History 验证 2、1、3、终态、租约过期及新任务接管 | |
+| AI-01–02 | 新增 `unit.SseParserTest.*`，覆盖拆包、换行、UTF-8、BOM、多行与注释 | |
+| AI-03–05 | 新增 `integration.protocol.*`；`integration.chat.first_output`、`integration.chat.stream_limits`、`integration.net.sse_idle` | |
+| HTTP-01–04 | 新增 `unit.HttpParser.*`、`integration.http.transport`；`integration.http.sse_framing` | |
+| SEC-01–03 | 新增 `integration.core.api` 验证请求保护、预检、JSON 字段和 no-store | 允许来源的带 Cookie 请求、重复查询参数 |
+| SEC-04–05 | 新增 `integration.core.api` 验证配置文件不可读；`integration.notify.*` 验证脱敏 | 存储、静态文件路径与字段边界的其余场景 |
+| SEC-06 | 新增 `integration.core.api` 验证同源提示与跨源拒绝 | 通过真实 Nginx 和浏览器跑 HTTP、HTTPS 与 Host 重写 |
+| CFG-01、CFG-03 | 新增 `unit.ServerConfigTest.*`、`unit.ModelManagerTest.*`；`integration.auth.registration` | |
+| CFG-02、CFG-04 | 新增 `integration.config.startup`，进程启动、绑定、MySQL、Redis、表结构和 io_uring | |
+| UI-01、UI-03–05 | `browser.account_switch`、`browser.chat_credential`、`browser.model_restore` | 部分手工交互、其他标签页 |
+| UI-02、UI-06–11 | `browser.user_turnstile` 和 `browser.stream_limits` 覆盖部分错误反馈；`browser.account_switch` 覆盖草稿和会话失效 | 输入法、Markdown/渲染、设备设置、窄屏和离线资源的独立场景 |
+| FAIL-01–03 | `integration.notify.infra`、`integration.notify.chat_save_failure`、`integration.net.disconnect`、`integration.auth.account_switch` | 数据库故障之后所有操作的恢复验证 |
+| FAIL-04–05 | `integration.net.sse_idle`、`integration.net.disconnect`、`integration.history.generation_lease`、`integration.notify.webhook` | 多个在途请求同时终止后的完整历史核对 |
+| FAIL-06 | `integration.net.disconnect`、`integration.http.transport` | 高频连接压力与资源趋势 |
+| 部署与性能 | `release.docker` 检查打包、Compose 和工作流合约 | Nginx、真实部署、外部依赖和性能记录 |
+
+## 需要真实依赖的路径
+
+| 模块 | 行为与自动化入口 |
+| --- | --- |
+| HTTP、网络与进程入口 | 连接分块、半关闭、背压、断开和定时器唤醒依赖真实套接字及内核。见 `integration.http.transport`、`integration.net.sse_idle`、`integration.net.disconnect`。启动监听、依赖探测与 io_uring 初始化见 `integration.config.startup`。 |
+| 模型 | HTTP 状态、传输回调、取消与协议收尾需要模拟上游。见 `integration.protocol.*`、`integration.ai.*`、`integration.chat.*`。 |
+| 鉴权与路由 | 密码与用户数据、会话建立与续期、跨会话操作依赖 MySQL 与 Redis。见 `integration.core.api`、`integration.auth.*` 与 `browser.*`。SMTP 投递和 Siteverify 动作用模拟端点，见 `integration.auth.registration` 和 `integration.notify.infra`。 |
+| 数据库与历史 | SQL 绑定和事务、Redis 数据类型、历史序列和租约依赖真实数据库。见 `integration.history.progress`、`integration.history.generation_lease` 和 `integration.notify.chat_save_failure`。 |
+| 额度 | 滚动窗口 Lua、去重、合并用量与写入恢复依赖 Redis。见 `integration.quota.ledger` 和各协议额度用例。 |
+| 通知 | Webhook 格式和下游响应、投递超时、工作线程、进程启动失败及业务触发需要真实服务或模拟 HTTP 接收端。见 `integration.delivery.*` 和 `integration.notify.*`。 |
