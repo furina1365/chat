@@ -6,6 +6,7 @@
 
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <thread>
 
@@ -29,6 +30,11 @@ namespace quota
                 const ai::TokenUsage &usage) const;
 
   private:
+    friend struct LedgerTestPeer;
+    using RedisCommand = std::function<db::RedisReply(const std::vector<std::string> &)>;
+    Ledger(RedisCommand command, std::string key_namespace, std::uint64_t personal_limit,
+           std::uint64_t site_limit, notify::Service *notifications);
+
     struct Settlement
     {
       std::uint64_t user;
@@ -42,7 +48,7 @@ namespace quota
     void Write(const Settlement &settlement) const;
     void RetryPending();
 
-    db::Redis &redis_;
+    const RedisCommand command_;
     const std::string key_namespace_;
     const std::uint64_t personal_limit_;
     const std::uint64_t site_limit_;

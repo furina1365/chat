@@ -22,26 +22,10 @@
 
 namespace chat
 {
+namespace detail
+{
 namespace
 {
-using detail::LeaseRenewer;
-
-using detail::Json;
-
-struct QuotaRejection
-{
-  const char *status;
-  const char *code;
-  const char *message;
-  std::optional<std::int64_t> recover_at = std::nullopt;
-  notify::Service *notifications = nullptr;
-  notify::SourceLocation location{};
-  std::string db_code{};
-  std::string sql_state{};
-  const char *http_method = "POST";
-  const char *http_path = "/api/chat";
-};
-
 QuotaRejection MakeQuotaUnavailable(notify::Service *notifications, const db::Error &error,
                                     const char *http_method, const char *http_path)
 {
@@ -55,34 +39,36 @@ QuotaRejection MakeQuotaUnavailable(notify::Service *notifications, const db::Er
   rejection.http_path = http_path;
   return rejection;
 }
+}
 
-std::optional<QuotaRejection> CheckQuota(const quota::Ledger &quota, std::uint64_t user)
+std::optional<QuotaRejection> CheckQuota(const std::function<quota::UsageSnapshot(bool)> &read,
+                                         notify::Service *notifications)
 {
   try
   {
-    const auto exhausted = detail::ExhaustedQuota(quota.Read(user, false));
+    const auto exhausted = ExhaustedQuota(read(false));
     if (!exhausted)
       return std::nullopt;
-    const bool site_exhausted = *exhausted == detail::QuotaScope::Site;
+    const bool site_exhausted = *exhausted == QuotaScope::Site;
     QuotaRejection rejection = site_exhausted
         ? QuotaRejection{"429 Too Many Requests", "site_token_quota_exceeded", "全站 Token 额度已用完。"}
         : QuotaRejection{"429 Too Many Requests", "personal_token_quota_exceeded", "个人 Token 额度已用完。"};
     if (site_exhausted)
     {
-      rejection.notifications = quota.Notifications();
+      rejection.notifications = notifications;
       rejection.location = CHAT_NOTIFY_LOC;
     }
     try
     {
-      const auto usage = quota.Read(user);
-      rejection.recover_at = detail::QuotaForScope(usage, *exhausted).recover_at;
+      const auto usage = read(true);
+      rejection.recover_at = QuotaForScope(usage, *exhausted).recover_at;
     }
     catch (const db::Error &) {} // The admission decision already succeeded.
     return rejection;
   }
   catch (const db::Error &error)
   {
-    return MakeQuotaUnavailable(quota.Notifications(), error, "POST", "/api/chat");
+    return MakeQuotaUnavailable(notifications, error, "POST", "/api/chat");
   }
 }
 
@@ -119,9 +105,25 @@ void ReplyQuotaError(const std::shared_ptr<HttpResponse> &response, bool stream,
       rejection.notifications->Report(std::move(event));
     }
   }
-  const auto body = detail::QuotaErrorBody(rejection.code, rejection.message, rejection.recover_at);
+  const auto body = QuotaErrorBody(rejection.code, rejection.message, rejection.recover_at);
   if (stream) response->SendEvent("error", body.dump(), true);
   else response->Reply(rejection.status, body.dump());
+}
+}
+
+namespace
+{
+using detail::LeaseRenewer;
+using detail::Json;
+using detail::MakeQuotaUnavailable;
+using detail::QuotaRejection;
+using detail::ReplyQuotaError;
+
+std::optional<QuotaRejection> CheckQuota(const quota::Ledger &quota, std::uint64_t user)
+{
+  return detail::CheckQuota([&](bool estimate_recovery) {
+    return quota.Read(user, estimate_recovery);
+  }, quota.Notifications());
 }
 
 void SettleUsage(const quota::Ledger &quota, const history::GenerationRef &generation,

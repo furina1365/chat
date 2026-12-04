@@ -101,8 +101,13 @@ Usage detail::ParseUsage(const db::RedisReply &result, std::uint64_t limit)
 
 Ledger::Ledger(db::Redis &redis, std::string key_namespace, std::uint64_t personal_limit,
                std::uint64_t site_limit, notify::Service *notifications)
-    : redis_(redis), key_namespace_(std::move(key_namespace)), personal_limit_(personal_limit), site_limit_(site_limit),
-      notifications_(notifications), retry_([this] { RetryPending(); }) {}
+    : Ledger([&redis](const auto &arguments) { return db::Command(redis, arguments); },
+             std::move(key_namespace), personal_limit, site_limit, notifications) {}
+
+Ledger::Ledger(RedisCommand command, std::string key_namespace, std::uint64_t personal_limit,
+               std::uint64_t site_limit, notify::Service *notifications)
+    : command_(std::move(command)), key_namespace_(std::move(key_namespace)), personal_limit_(personal_limit),
+      site_limit_(site_limit), notifications_(notifications), retry_([this] { RetryPending(); }) {}
 
 Ledger::~Ledger()
 {
@@ -138,7 +143,7 @@ UsageSnapshot Ledger::Read(std::uint64_t user, bool estimate_recovery) const
         throw db::Error{unavailable, "Token quota settlement pending", 0, {}, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Redis};
       revision = pending_revision_;
     }
-    auto result = db::Command(redis_, args);
+    auto result = command_(args);
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (!pending_.empty())
@@ -204,7 +209,7 @@ void Ledger::Write(const Settlement &settlement) const
   args.push_back(std::to_string(settlement.tokens));
   args.push_back(settlement.missing ? "1" : "0");
   args.push_back(std::to_string(settlement.time));
-  auto result = db::Command(redis_, args);
+  auto result = command_(args);
   if (result.type != db::RedisReply::Type::Integer || result.integer != 1)
     throw db::Error{db::ErrorCode::Internal, "Invalid token quota settlement response", 0, {}, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Redis};
 }
