@@ -120,14 +120,14 @@ target_compile_definitions(chat_backend PUBLIC
   CHAT_BUILD_COMMIT="${CHAT_BUILD_COMMIT_VALUE}"
   CHAT_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
 )
-option(CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT "Allow loopback Siteverify in local regression binaries" OFF)
+option(CHAT_BUILD_TESTS "Build and register the chat tests" OFF)
+option(CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT "Allow loopback Siteverify in local regression binaries" ${CHAT_BUILD_TESTS})
 if(CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT)
   target_compile_definitions(chat_backend PRIVATE CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT)
 endif()
 add_executable(server backend/main.cc)
 target_link_libraries(server PRIVATE chat_backend)
 
-option(CHAT_BUILD_TESTS "Build and register the chat tests" OFF)
 option(CHAT_TEST_COVERAGE "Instrument project C++ code for test coverage (GCC)" OFF)
 if(CHAT_BUILD_TESTS)
   enable_testing()

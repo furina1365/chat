@@ -1,6 +1,5 @@
 #include "../support/loopback_http.hpp"
-#include "../support/raw_http_client.hpp"
-#include "../support/sse_http_client.hpp"
+#include "../support/streaming_http_client.hpp"
 
 #include <gtest/gtest.h>
 
@@ -27,10 +26,14 @@ std::vector<SseFrame> Events(const std::string &chunks)
   chat::test::LoopbackHttp upstream(chat::test::LoopbackHttp::RawResponse{},
                                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
                                     "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n" + chunks);
-  const auto response = chat::test::RequestRaw(upstream.Port(),
-      "POST /api/chat HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
+  chat::test::StreamingHttpConnection client(upstream.Port());
+  client.Send("POST /api/chat HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
+  chat::test::SseReader reader(client);
   EXPECT_TRUE(upstream.Request().headers.compare(0, 15, "POST /api/chat ") == 0);
-  return chat::test::ReadChunkedSse(response);
+  std::vector<SseFrame> events;
+  while (auto frame = reader.Next())
+    events.push_back(std::move(*frame));
+  return events;
 }
 
 TEST(SseHttpFraming, ReadsTheDoneEventWithACompleteFinalChunk)

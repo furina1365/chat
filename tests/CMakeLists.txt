@@ -33,14 +33,9 @@ endfunction()
 
 chat_python_test(database.isolation "database" 210 tests.database.regression_databases)
 chat_python_test(release.docker "release" 60 tests.release.docker_release -v)
-chat_backend_regression(net.sse_idle net 200 tests.net.sse_idle_timeout)
-chat_backend_regression(net.disconnect net 210 tests.net.client_disconnect_cancel)
-chat_backend_regression(chat.first_output chat 180 tests.chat.first_stream_output)
-chat_backend_regression(chat.continue_reply chat 180 tests.chat.continue_reply)
 chat_backend_regression(chat.model_restore chat 120 tests.chat.conversation_model_restore)
 chat_backend_regression(chat.stream_limits chat 120 tests.chat.stream_size_limits)
 chat_backend_regression(auth.registration auth 200 tests.auth.register_turnstile)
-chat_backend_regression(auth.admin_login auth 120 tests.auth.admin_turnstile --case http)
 chat_backend_regression(auth.login auth 200 tests.auth.user_login_turnstile --case http)
 chat_backend_regression(auth.credential auth 210 tests.auth.chat_credential)
 chat_backend_regression(auth.account_switch auth 150 tests.auth.account_switch)
@@ -50,6 +45,24 @@ chat_backend_regression(notify.chat notify 210 tests.notify.webhook_notification
 chat_backend_regression(notify.chat_save_failure notify 180 tests.notify.webhook_notifications_chat
   --case reply-save-failed)
 chat_backend_regression(notify.summary notify 210 tests.notify.webhook_notifications_summary)
+
+chat_test_executable(chat_sse_idle_tests net/sse_idle_integration_test.cc)
+chat_python_test(integration.net.sse_idle "integration;net" 160 tests.net.sse_idle_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_sse_idle_tests>")
+chat_test_executable(chat_disconnect_tests net/disconnect_integration_test.cc)
+chat_python_test(integration.net.disconnect "integration;net" 150 tests.net.disconnect_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_disconnect_tests>")
+
+chat_test_executable(chat_first_output_tests chat/first_stream_output_integration_test.cc)
+chat_python_test(integration.chat.first_output "integration;chat" 150 tests.chat.first_stream_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_first_output_tests>")
+chat_test_executable(chat_continue_reply_tests chat/continue_reply_integration_test.cc)
+chat_python_test(integration.chat.continue_reply "integration;chat" 180 tests.chat.continue_reply_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_continue_reply_tests>")
+
+chat_test_executable(chat_admin_turnstile_tests auth/admin_turnstile_integration_test.cc)
+chat_python_test(integration.auth.admin_login "integration;auth" 120 tests.auth.admin_turnstile_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_admin_turnstile_tests>")
 
 chat_test_executable(chat_history_tests
   history/history_integration_test.cc
@@ -133,7 +146,7 @@ if(CHAT_TEST_CHROMIUM)
   chat_browser_test(account_switch auth tests.auth.account_switch
     --browser-only --chromium "${CHAT_TEST_CHROMIUM}")
   chat_browser_test(admin_turnstile auth tests.auth.admin_turnstile
-    --case browser --browser "${CHAT_TEST_CHROMIUM}")
+    --browser "${CHAT_TEST_CHROMIUM}")
   chat_browser_test(chat_credential auth tests.auth.chat_credential_browser
     --chromium "${CHAT_TEST_CHROMIUM}")
   chat_browser_test(user_turnstile auth tests.auth.user_login_turnstile

@@ -322,7 +322,9 @@ async function reconcileOverlappingAuth(browser, scenario) {
 
 async function accountSettings(browser) {
   const current = await browser.newContext();
-  const other = await browser.newContext();
+  const other = await browser.newContext({
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0',
+  });
   try {
     const page = await loginForm(current);
     await login(page, first);
@@ -356,7 +358,7 @@ async function accountSettings(browser) {
     await page.locator('#close-account').click();
 
     await openSettings('devices');
-    const otherDevice = page.locator('#device-list .device-row:not(.is-current)');
+    const otherDevice = page.locator('#device-list .device-row:not(.is-current)').filter({ hasText: 'Firefox' });
     await otherDevice.waitFor();
     async function openRevocation() {
       await otherDevice.locator('.device-menu-trigger').click();
