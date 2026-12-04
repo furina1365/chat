@@ -1,4 +1,5 @@
 #include "auth/src/Session.hpp"
+#include "auth/src/Support.hpp"
 #include "common/Crypto.hpp"
 
 #include <gtest/gtest.h>
@@ -190,5 +191,59 @@ TEST(AuthSession, PreservesOriginalUnknownOutcomeWhenRetryFails)
   });
   EXPECT_EQ(calls, 2);
   ExpectUnknown(result);
+}
+
+TEST(AuthSession, DecodesTheRenewedSessionIdAndMapsMissingSessions)
+{
+  const RedisReply valid{RedisReply::Type::String, "42", 0, {}};
+  const auto live = auth::detail::ReadAuthenticatedSession(valid, "device-id");
+  EXPECT_EQ(live.user_id, 42U);
+  EXPECT_EQ(live.session_id, "device-id");
+  const auto expired = auth::detail::Guard<auth::AuthContext>([] {
+    return auth::detail::ReadAuthenticatedSession({}, "device-id");
+  });
+  EXPECT_EQ(std::get<Error>(expired).code, ErrorCode::Unauthenticated);
+}
+
+TEST(AuthSession, DecodesDevicePagesAndMarksTheCurrentDevice)
+{
+  const auto string = [](const char *value) { return RedisReply{RedisReply::Type::String, value, 0, {}}; };
+  const auto array = [](std::initializer_list<RedisReply> items) {
+    return RedisReply{RedisReply::Type::Array, {}, 0, items};
+  };
+  const auto page = auth::detail::ReadSessionPage(
+      array({string("12"), array({
+          array({string("current"), string("Browser"), string("100"), string("200"), string("300")}),
+          array({string("other"), string(""), string("400"), string("500"), string("600")}),
+      })}), "current");
+  EXPECT_EQ(page.next_cursor, "12");
+  ASSERT_EQ(page.items.size(), 2U);
+  EXPECT_EQ(page.items[0].id, "current");
+  EXPECT_EQ(page.items[0].user_agent, "Browser");
+  EXPECT_EQ(page.items[0].created_at.time_since_epoch(), 100ms);
+  EXPECT_EQ(page.items[0].last_active_at.time_since_epoch(), 200ms);
+  EXPECT_EQ(page.items[0].expires_at.time_since_epoch(), 300ms);
+  EXPECT_TRUE(page.items[0].current);
+  EXPECT_EQ(page.items[1].id, "other");
+  EXPECT_FALSE(page.items[1].current);
+  const auto empty = auth::detail::ReadSessionPage(array({string("0"), array({})}), "current");
+  EXPECT_TRUE(empty.items.empty());
+  const auto expired = auth::detail::Guard<auth::SessionPage>([] {
+    return auth::detail::ReadSessionPage({}, "current");
+  });
+  EXPECT_EQ(std::get<Error>(expired).code, ErrorCode::Unauthenticated);
+}
+
+TEST(AuthSession, DistinguishesRevokedDevicesFromExpiredCallingSessions)
+{
+  const auto result = [](std::int64_t reply) {
+    return auth::detail::Guard<std::monostate>([&] {
+      auth::detail::CheckDeviceLogout(IntegerReply(reply));
+      return std::monostate{};
+    });
+  };
+  EXPECT_EQ(std::get<Error>(result(-1)).code, ErrorCode::Unauthenticated);
+  EXPECT_EQ(std::get<Error>(result(0)).code, ErrorCode::NotFound);
+  EXPECT_TRUE(std::holds_alternative<std::monostate>(result(1)));
 }
 } // namespace

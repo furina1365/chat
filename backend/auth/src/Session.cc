@@ -83,6 +83,35 @@ namespace auth
     return detail::CreateSession(config, user_id, user_agent, replacement,
         [&](const auto &args) { return db::Command(redis, args); });
   }
+
+  AuthContext detail::ReadAuthenticatedSession(const db::RedisReply &reply, const SessionId &id)
+  {
+    if (reply.type != db::RedisReply::Type::String)
+      throw Error{ErrorCode::Unauthenticated, "登录已过期，请重新登录。"};
+    return {std::stoull(reply.text), id};
+  }
+
+  SessionPage detail::ReadSessionPage(const db::RedisReply &reply, const SessionId &current)
+  {
+    if (reply.type != db::RedisReply::Type::Array)
+      throw Error{ErrorCode::Unauthenticated, "登录已过期，请重新登录。"};
+    SessionPage page;
+    page.next_cursor = reply.elements.at(0).text;
+    for (const auto &item : reply.elements.at(1).elements)
+    {
+      const auto &values = item.elements;
+      auto time = [&](std::size_t i) { return TimePoint(std::chrono::milliseconds(std::stoll(values.at(i).text))); };
+      page.items.push_back({values.at(0).text, values.at(1).text, time(2), time(3), time(4), values.at(0).text == current});
+    }
+    return page;
+  }
+
+  void detail::CheckDeviceLogout(const db::RedisReply &reply)
+  {
+    if (reply.integer == -1) throw Error{ErrorCode::Unauthenticated, "登录已过期，请重新登录。"};
+    if (!reply.integer) throw Error{ErrorCode::NotFound, "该设备已退出或不存在。"};
+  }
+
   Result<AuthContext> Auth::Authenticate(const std::string &token, const std::string &user_agent)
   {
     return detail::Guard<AuthContext>([&]
@@ -110,8 +139,7 @@ namespace auth
     auto reply = db::Command(impl_->redis, {"EVAL", script, "1", impl_->config.session_namespace + ":" + id,
         impl_->config.session_namespace + ":user:", std::to_string(impl_->config.session_idle_timeout.count() * 1000),
         impl_->config.session_namespace + ":devices:", id, detail::SessionUserAgent(user_agent)});
-    if (reply.type != db::RedisReply::Type::String) throw Error{ErrorCode::Unauthenticated, "登录已过期，请重新登录。"};
-    return AuthContext{std::stoull(reply.text), id}; });
+    return detail::ReadAuthenticatedSession(reply, id); });
   }
   Result<SessionPage> Auth::ListSessions(const AuthContext &context, const std::string &cursor)
   {
@@ -141,16 +169,7 @@ namespace auth
     auto reply = db::Command(impl_->redis, {"EVAL", script, "3", prefix + ":" + context.session_id,
         prefix + ":user:" + user, prefix + ":devices:" + user, user, cursor, prefix + ":",
         std::to_string(impl_->config.session_idle_timeout.count() * 1000)});
-    if (reply.type != db::RedisReply::Type::Array) throw Error{ErrorCode::Unauthenticated, "登录已过期，请重新登录。"};
-    SessionPage page;
-    page.next_cursor = reply.elements.at(0).text;
-    for (const auto &item : reply.elements.at(1).elements)
-    {
-      const auto &values = item.elements;
-      auto time = [&](std::size_t i) { return TimePoint(std::chrono::milliseconds(std::stoll(values.at(i).text))); };
-      page.items.push_back({values.at(0).text, values.at(1).text, time(2), time(3), time(4), values.at(0).text == context.session_id});
-    }
-    return page; });
+    return detail::ReadSessionPage(reply, context.session_id); });
   }
   Status Auth::LogoutDevice(const AuthContext &context, const SessionId &id)
   {
@@ -168,8 +187,7 @@ namespace auth
     auto user = std::to_string(context.user_id);
     auto reply = db::Command(impl_->redis, {"EVAL", script, "4", prefix + ":" + context.session_id,
         prefix + ":" + id, prefix + ":user:" + user, prefix + ":devices:" + user, user, id});
-    if (reply.integer == -1) throw Error{ErrorCode::Unauthenticated, "登录已过期，请重新登录。"};
-    if (!reply.integer) throw Error{ErrorCode::NotFound, "该设备已退出或不存在。"};
+    detail::CheckDeviceLogout(reply);
     return std::monostate{}; });
   }
   Status Auth::Logout(const AuthContext &context)

@@ -12,4 +12,7 @@ namespace auth::detail
 
   Result<SessionTicket> CreateSession(const Config &config, UserId user_id, const std::string &user_agent,
                                       const SessionReplacement &replacement, const SessionCommand &command);
+  AuthContext ReadAuthenticatedSession(const db::RedisReply &reply, const SessionId &id);
+  SessionPage ReadSessionPage(const db::RedisReply &reply, const SessionId &current);
+  void CheckDeviceLogout(const db::RedisReply &reply);
 } // namespace auth::detail
