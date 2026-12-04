@@ -189,6 +189,28 @@ namespace auth::detail
     if (consumed.type != db::RedisReply::Type::String || consumed.text != "OK") throw UnavailableRedis(CHAT_NOTIFY_LOC);
   }
 
+  ChatCredential DecodeIssuedCredential(const db::RedisReply &issued)
+  {
+    if (issued.type == db::RedisReply::Type::Integer)
+    {
+      if (issued.integer == -1) throw LoggedOut();
+      if (issued.integer == 0) throw Failed();
+    }
+    using Type = db::RedisReply::Type;
+    if (issued.type != Type::Array || issued.elements.size() != 2 ||
+        issued.elements[0].type != Type::Integer || issued.elements[1].type != Type::Integer) throw UnavailableRedis(CHAT_NOTIFY_LOC);
+    return {std::chrono::seconds(issued.elements[0].integer), static_cast<int>(issued.elements[1].integer)};
+  }
+
+  void CheckChatAuthorization(const db::RedisReply &authorized)
+  {
+    if (authorized.type != db::RedisReply::Type::Integer) throw CredentialUnavailable(CHAT_NOTIFY_LOC);
+    if (authorized.integer == -1) throw LoggedOut();
+    if (authorized.integer == -2) throw Error{ErrorCode::Conflict, "同一请求标识不能用于不同的生成操作。"};
+    if (authorized.integer == 0) throw CredentialRequired();
+    if (authorized.integer != 1) throw CredentialUnavailable(CHAT_NOTIFY_LOC);
+  }
+
   ChatCredential Turnstile::Issue(const AuthContext &context, const std::string &turnstile_token) const
   {
     const auto challenge = VerifyToken(turnstile_token, "chat_credential");
@@ -211,15 +233,7 @@ namespace auth::detail
           crypto::Random(), std::to_string(chat.credential_ttl.count()), std::to_string(chat.credential_max_generations)});
     }
     catch (const db::Error &error) { throw UnavailableFromDb(error, CHAT_NOTIFY_LOC); }
-    if (issued.type == db::RedisReply::Type::Integer)
-    {
-      if (issued.integer == -1) throw LoggedOut();
-      if (issued.integer == 0) throw Failed();
-    }
-    using Type = db::RedisReply::Type;
-    if (issued.type != Type::Array || issued.elements.size() != 2 ||
-        issued.elements[0].type != Type::Integer || issued.elements[1].type != Type::Integer) throw UnavailableRedis(CHAT_NOTIFY_LOC);
-    return {std::chrono::seconds(issued.elements[0].integer), static_cast<int>(issued.elements[1].integer)};
+    return DecodeIssuedCredential(issued);
   }
 
   void Turnstile::Authorize(const AuthContext &context, const ChatAdmission &admission, bool debit) const
@@ -260,11 +274,7 @@ namespace auth::detail
       }
     }
     catch (const db::Error &error) { throw CredentialUnavailableFromDb(error, CHAT_NOTIFY_LOC); }
-    if (authorized.type != db::RedisReply::Type::Integer) throw CredentialUnavailable(CHAT_NOTIFY_LOC);
-    if (authorized.integer == -1) throw LoggedOut();
-    if (authorized.integer == -2) throw Error{ErrorCode::Conflict, "同一请求标识不能用于不同的生成操作。"};
-    if (authorized.integer == 0) throw CredentialRequired();
-    if (authorized.integer != 1) throw CredentialUnavailable(CHAT_NOTIFY_LOC);
+    CheckChatAuthorization(authorized);
   }
 
   std::string Turnstile::AdmissionKey(UserId user, const ChatAdmission &admission) const

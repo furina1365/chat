@@ -1,9 +1,11 @@
 #include "db/Types.hpp"
 #include "db/src/MySqlSupport.hpp"
 #include "db/src/Pool.hpp"
+#include "db/src/RedisSupport.hpp"
 #include "db/src/Support.hpp"
 
 #include <gtest/gtest.h>
+#include <hiredis/hiredis.h>
 
 #include <chrono>
 #include <stdexcept>
@@ -70,6 +72,63 @@ TEST(MySqlErrors, DistinguishesTransportFailuresFromFailedStatements)
   EXPECT_EQ(ClassifyMySqlError(1205, true), ErrorCode::Timeout);
   EXPECT_EQ(ClassifyMySqlError(3024, false), ErrorCode::Timeout);
   EXPECT_EQ(ClassifyMySqlError(1064, false), ErrorCode::Query);
+}
+
+TEST(RedisResults, DecodesNestedRepliesAndPreservesBinaryValues)
+{
+  const auto convert = db::detail::ConvertRedisReply;
+  using Type = db::RedisReply::Type;
+  char bytes[] = "a\0b";
+  redisReply text{};
+  text.type = REDIS_REPLY_STRING;
+  text.str = bytes;
+  text.len = 3;
+  char okay[] = "OK";
+  redisReply status{};
+  status.type = REDIS_REPLY_STATUS;
+  status.len = 2;
+  status.str = okay;
+  redisReply integer{};
+  integer.type = REDIS_REPLY_INTEGER;
+  integer.integer = -10;
+  redisReply nil{};
+  nil.type = REDIS_REPLY_NIL;
+  redisReply *members[] = {&integer, &nil};
+  redisReply nested{};
+  nested.type = REDIS_REPLY_ARRAY;
+  nested.elements = 2;
+  nested.element = members;
+  redisReply *root_fields[] = {&text, &status, &nested};
+  redisReply root{};
+  root.type = REDIS_REPLY_ARRAY;
+  root.elements = 3;
+  root.element = root_fields;
+
+  auto decoded = convert(root);
+  ASSERT_EQ(decoded.type, Type::Array);
+  ASSERT_EQ(decoded.elements.size(), 3U);
+  EXPECT_EQ(decoded.elements[0].type, Type::String);
+  EXPECT_EQ(decoded.elements[0].text, std::string("a\0b", 3));
+  EXPECT_EQ(decoded.elements[1].text, "OK");
+  const auto &subtree = decoded.elements[2];
+  ASSERT_EQ(subtree.type, Type::Array);
+  ASSERT_EQ(subtree.elements.size(), 2U);
+  EXPECT_EQ(subtree.elements[0].integer, -10);
+  EXPECT_EQ(subtree.elements[1].type, Type::Nil);
+  root.elements = 0;
+  EXPECT_TRUE(convert(root).elements.empty());
+  root.type = REDIS_REPLY_ERROR;
+  EXPECT_THROW(convert(root), std::runtime_error);
+}
+
+TEST(RedisPool, RejectsInvalidCapacityAndTimeoutBeforeConnecting)
+{
+  db::RedisConfig config;
+  config.pool_size = 0;
+  EXPECT_THROW(db::Redis{config}, std::invalid_argument);
+  config.pool_size = 1;
+  config.acquire_timeout = 0ms;
+  EXPECT_THROW(db::Redis{config}, std::invalid_argument);
 }
 
 TEST(ConnectionPool, RejectsEmptyCapacityAndNonpositiveWait)

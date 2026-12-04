@@ -1,7 +1,11 @@
 #include "auth/src/Siteverify.hpp"
+#include "auth/src/ChatGrant.hpp"
 #include "auth/Types.hpp"
+#include "db/Types.hpp"
 
 #include <gtest/gtest.h>
+
+#include <functional>
 
 namespace
 {
@@ -24,6 +28,27 @@ void ExpectSiteverifyError(const std::string &body, ErrorCode code)
       EXPECT_FALSE(error.location.Empty());
       EXPECT_EQ(error.origin, notify::ErrorOrigin::Turnstile);
     }
+  }
+}
+
+db::RedisReply IntegerReply(std::int64_t value)
+{
+  db::RedisReply reply;
+  reply.type = db::RedisReply::Type::Integer;
+  reply.integer = value;
+  return reply;
+}
+
+void ExpectGrantError(const std::function<void()> &operation, ErrorCode code)
+{
+  try
+  {
+    operation();
+    FAIL() << "chat grant operation unexpectedly accepted";
+  }
+  catch (const auth::Error &error)
+  {
+    EXPECT_EQ(error.code, code);
   }
 }
 
@@ -68,5 +93,39 @@ TEST(Siteverify, DistinguishesChallengeRejectionsFromInvalidServiceReplies)
     SCOPED_TRACE(reply);
     ExpectSiteverifyError(reply, ErrorCode::TurnstileUnavailable);
   }
+}
+
+TEST(ChatGrant, DecodesIssuedCredentialsAndRejectsMalformedResults)
+{
+  using auth::detail::DecodeIssuedCredential;
+  using Type = db::RedisReply::Type;
+  db::RedisReply issued;
+  issued.type = Type::Array;
+  issued.elements = {IntegerReply(120), IntegerReply(10)};
+  const auto grant = DecodeIssuedCredential(issued);
+  EXPECT_EQ(grant.expires_in, std::chrono::seconds(120));
+  EXPECT_EQ(grant.max_generations, 10);
+  ExpectGrantError([] { DecodeIssuedCredential(IntegerReply(-1)); }, ErrorCode::Unauthenticated);
+  ExpectGrantError([] { DecodeIssuedCredential(IntegerReply(0)); }, ErrorCode::TurnstileFailed);
+  ExpectGrantError([] { DecodeIssuedCredential(IntegerReply(1)); }, ErrorCode::TurnstileUnavailable);
+  for (std::size_t index = 0; index < 2; ++index)
+  {
+    auto malformed = issued;
+    malformed.elements[index].type = Type::Nil;
+    ExpectGrantError([&] { DecodeIssuedCredential(malformed); }, ErrorCode::TurnstileUnavailable);
+  }
+  issued.elements.pop_back();
+  ExpectGrantError([&] { DecodeIssuedCredential(issued); }, ErrorCode::TurnstileUnavailable);
+}
+
+TEST(ChatGrant, DistinguishesExpiredSessionsConflictsAndMissingGrants)
+{
+  using auth::detail::CheckChatAuthorization;
+  EXPECT_NO_THROW(CheckChatAuthorization(IntegerReply(1)));
+  ExpectGrantError([] { CheckChatAuthorization(IntegerReply(-1)); }, ErrorCode::Unauthenticated);
+  ExpectGrantError([] { CheckChatAuthorization(IntegerReply(-2)); }, ErrorCode::Conflict);
+  ExpectGrantError([] { CheckChatAuthorization(IntegerReply(0)); }, ErrorCode::ChatCredentialRequired);
+  ExpectGrantError([] { CheckChatAuthorization(IntegerReply(-3)); }, ErrorCode::ChatCredentialUnavailable);
+  ExpectGrantError([] { CheckChatAuthorization({}); }, ErrorCode::ChatCredentialUnavailable);
 }
 } // namespace
