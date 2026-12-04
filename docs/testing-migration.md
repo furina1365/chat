@@ -86,11 +86,11 @@
 | `ai` | `integration.protocol.*` 使用模拟上游验证 libcurl HTTP 状态、超时、传输回调和协议收尾。`integration.ai.context_limit` 和 `integration.ai.thinking_effort` 检查真实 HTTP 请求流转到上游及失败历史。 |
 | `core` | `integration.chat.*` 用真实 HTTP、模拟上游与数据库验证首段、截断、停止、重放与续写结果。 |
 | `auth`、`core` | `integration.core.api` 验证账户写入、密码变更、会话失效和设备撤销。`integration.core.multi_instance` 验证两进程使用同一 MySQL 和 Redis。 |
-| `auth` | `integration.auth.login_window`、`integration.auth.session_expiry`、`integration.auth.account_switch` 验证 Redis 限流、续期、过期和原子会话切换。 |
+| `auth` | `integration.auth.login_window`、`integration.auth.session_expiry`、`integration.auth.account_switch` 验证 Redis 限流、续期、过期和原子会话切换。会话切换用例还验证首次写入生效但响应丢失时，Redis 脚本重放返回同一到期时间，以及重试无法确认首次结果时的显式恢复。 |
 | `auth` | `integration.auth.registration`、`integration.auth.admin_login`、`integration.auth.login`、`integration.auth.credential` 连接模拟 Siteverify 和真实 Redis，验证单次核销、短期许可、扣次和账号绑定。 |
 | `auth`、`notify` | `integration.auth.email`、`integration.auth.email_tls` 运行 SMTP 测试服务器，验证投递、TLS 信任、绑定与验证码到期。 |
 | `db` | `integration.history.progress` 下的 `StorageIntegration` 验证实际 SQL 绑定、事务回滚、结果大小、Redis 二进制参数和连接池复用。 |
-| `history` | `integration.history.progress` 下的 `HistoryIntegration` 直接写入真实 MySQL，验证序列、版本、回放、过期拒绝及撤销准入后的重试。 |
+| `history` | `integration.history.progress` 下的 `HistoryIntegration` 直接写入真实 MySQL，验证序列、版本、回放、过期拒绝及撤销准入后的重试。包含重新生成撤销后保留原问题与原回复，以及未准入的续写撤销后复用请求标识。 |
 | `history`、`core` | `integration.history.generation_lease` 验证长时间无输出、断开取消、跨进程接管与进程关停后保留已提交进度。 |
 | `quota` | `integration.quota.ledger` 在 Redis 执行滚动窗口 Lua，验证两级额度去重、清理、恢复时间和写入失败重试。各协议额度用例验证从模拟模型用量到额度再到 API 拒绝。 |
 | `notify` | `integration.delivery.*` 验证实际 HTTP 投递及失败响应。`integration.notify.*` 检查生产进程内触发、依赖故障、投递超时、周期汇总及最终历史失败。 |
@@ -101,11 +101,11 @@
 | 模块 | 行为与 GoogleTest 套件 |
 | --- | --- |
 | 配置 | `ServerConfigTest` 校验服务器和依赖配置，`ModelManagerTest` 校验模型和协议配置。 |
-| 模型 | `SseParserTest` 校验解析缓冲和事件边界。`ChatCompletionsProtocol`、`MessagesProtocol`、`ResponsesProtocol` 直接验证 JSON 序列化、回复解析、结束状态和用量合并。`ModelClientTest` 验证上游调用前拒绝的输入。 |
-| 鉴权 | `AuthInput`、`AuthPassword`、`AuthResults`、`AuthUser`、`AuthMailer` 验证鉴权配置、密码、标识、游标、验证码、存储字段及错误。`Siteverify` 验证挑战长度、来源、动作和上游响应分类。`ChatGrant` 验证 Redis 短期凭证和准入状态。 |
+| 模型 | `SseParserTest` 校验解析缓冲和事件边界。`ChatCompletionsProtocol`、`MessagesProtocol`、`ResponsesProtocol` 直接验证 JSON 序列化、回复解析、结束状态和用量合并。`ModelClientTest` 验证上游调用前拒绝的输入。`ModelHttpError` 验证上游状态码、上下文上限和不支持思考续写的分类。 |
+| 鉴权 | `AuthInput`、`AuthPassword`、`AuthResults`、`AuthUser`、`AuthMailer` 验证鉴权配置、密码、标识、游标、验证码、存储字段及错误。`Siteverify` 验证挑战长度、来源、动作和上游响应分类。`ChatGrant` 验证 Redis 短期凭证和准入状态。`AuthSession` 验证普通会话参数、替换结果和原样重试。 |
 | HTTP | `HttpParser`、`HttpRouter`、`HttpResponse` 验证 HTTP 解析和分发、固定长度回复、SSE 分块、队列限额、心跳和取消。 |
-| 路由与响应 | `ApiInput`、`ApiOutput`、`ApiSessionToken`、`ApiRequestPolicy`、`ApiErrors` 验证请求字段和头部、Cookie、跨源策略、业务状态映射、错误脱敏和通知分类。`ChatReplay` 验证历史回复的 JSON 与 SSE 输出、UTF-8 分块、续写快照与发送队列已满。`ChatWorkers` 验证任务预留、授权失败归还名额、流式初始化、队列取消和关停。 |
-| 历史 | `HistoryRequestId`、`HistoryMessage`、`HistoryValidation`、`HistoryStorage`、`HistoryAdmission`、`HistoryResults` 验证请求 ID、续写资格、消息与分页边界、行映射、准入回调和错误转换。 |
+| 路由与响应 | `ApiInput`、`ApiOutput`、`ApiSessionToken`、`ApiRequestPolicy`、`ApiErrors` 验证请求字段和头部、Cookie、跨源策略、业务状态映射、错误脱敏和通知分类。`ChatGenerationResult` 验证生成完成和失败、保存错误优先级、取消及终止事件。`ChatRequest` 和 `ChatRequestModels` 验证动作、模型参数、上下文长度和续写资格。`ChatQuota` 验证额度优先级和恢复时间。`ChatReplay` 验证历史回复的 JSON 与 SSE 输出、UTF-8 分块、续写快照与发送队列已满。`ChatWorkers` 验证任务预留、授权失败归还名额、流式初始化、队列取消和关停。 |
+| 历史 | `HistoryRequestId`、`HistoryMessage`、`HistoryValidation`、`HistoryStorage`、`HistoryAdmission`、`HistoryResults` 验证请求 ID、消息与分页边界、行映射、准入回调和错误转换。`GenerationStateTest` 和 `GenerationReplay` 验证租约边界、旧快照拒绝覆盖、终态幂等、续写资格、回滚条件和原快照恢复。 |
 | 数据库 | `ConnectionPool` 使用内存连接验证借出、归还、超时、销毁和创建失败。`DatabaseResult`、`DatabaseError`、`MySqlArguments`、`MySqlErrors`、`RedisResults`、`RedisPool` 验证 SQL 占位、客户端选项、嵌套回包及驱动错误。 |
 | 网络 | `Buffer`、`NetworkCodec`、`InetAddress`、`TimerQueue`、`LoopTasks`、`LoopThreads` 验证缓冲、地址、定时器、异步任务顺序、容量及线程退出。 |
 | 通知 | `NotificationTypesTest` 验证路径、URL、时间和级别。`NotificationServiceTest` 验证通道、冷却、汇总和队列限额。`FeishuPayload` 验证卡片内容、签名和响应码。 |
@@ -136,5 +136,6 @@ GCC 15.2 的两套覆盖构建各自只运行 CTest 的 `unit` 组，共 148 项
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
 - URL 校验先由 libcurl 解析整个地址，再读取协议和主机。现有配置单测验证缺失协议、缺失主机和禁用协议的输入结果。读取已解析地址时 libcurl 返回失败的防御路径仍保留在原始统计中。
 - `ChatWorkers` 的构造异常清理需要线程创建失败。当前单测覆盖正常创建后的取消和关停，尚无进程级线程创建故障用例。
-- `core` 的生成错误转换、任务恢复和完整准入流程仍需逐分支核对。`auth` 中普通会话替换及重试的状态转换仍需核对。使用真实依赖的验收用例见上表。
+- `ChatRoutes.cc` 中间进度保存的 250 ms／32 KiB 分支、续租遇到临时数据库错误时的重试和已排队任务的通知路径仍需独立核对。实际 SQL 提交、Redis 准入与网络连接由上表的集成用例验证。
+- 普通会话创建与替换的重试规则已单测覆盖。`Session.cc` 的会话鉴权回复解析、设备列表回复解析和退出设备的 Redis 状态转换仍需独立核对。
 - #101 的逐行和可达业务分支验收尚未完成。
