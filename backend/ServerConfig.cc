@@ -188,7 +188,7 @@ void LoadMySql(const Json &object, db::MySqlConfig &config)
 {
   CheckFields(object, "mysql", {"host", "port", "database", "username", "password",
                                "pool_size", "acquire_timeout_ms", "connect_timeout_seconds",
-                               "io_timeout_seconds"});
+                               "io_timeout_seconds", "idle_timeout_seconds"});
   config.host = ReadString(object, "host", config.host, "mysql.");
   config.port = static_cast<std::uint16_t>(ReadNumber(object, "port", config.port, 1, "mysql.", 65535));
   config.database = ReadString(object, "database", config.database, "mysql.");
@@ -201,6 +201,8 @@ void LoadMySql(const Json &object, db::MySqlConfig &config)
       object, "connect_timeout_seconds", static_cast<int>(config.connect_timeout.count()), 1, "mysql."));
   config.io_timeout = std::chrono::seconds(ReadNumber(
       object, "io_timeout_seconds", static_cast<int>(config.io_timeout.count()), 1, "mysql."));
+  config.idle_timeout = std::chrono::seconds(ReadNumber(
+      object, "idle_timeout_seconds", static_cast<int>(config.idle_timeout.count()), 0, "mysql."));
 }
 
 void LoadRedis(const Json &object, db::RedisConfig &config)

@@ -234,6 +234,7 @@ def _check_config_sanitization(label: str, cfg: dict, errors: list[str], *, stan
             "acquire_timeout_ms": INTEGER_SETTING,
             "connect_timeout_seconds": INTEGER_SETTING,
             "io_timeout_seconds": INTEGER_SETTING,
+            "idle_timeout_seconds": INTEGER_SETTING,
         },
         "redis": {
             "host": host_fields["redis.host"],
