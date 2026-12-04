@@ -1,6 +1,7 @@
 #include "ai/ModelClient.hpp"
 #include "SseParser.hpp"
 #include "ModelResponseState.hpp"
+#include "ModelHttpError.hpp"
 #include "common/AssistantText.hpp"
 #include "common/Curl.hpp"
 
@@ -39,44 +40,6 @@ namespace ai
       for (const auto &[model, capabilities] : known_models)
         if (config.model == model) return capabilities;
       return {};
-    }
-
-    bool IsPrefixValidationError(long status) { return status == 400 || status == 422; }
-
-    bool ReasoningPrefixRejected(const std::string &body)
-    {
-      const auto payload = Json::parse(body, nullptr, false);
-      if (!payload.is_object()) return false;
-      const auto error = payload.find("error");
-      if (error == payload.end() || !error->is_object()) return false;
-      const auto code = error->find("code");
-      if (code != error->end() && (*code == "unsupported_reasoning_prefix" || *code == "reasoning_prefix_unsupported"))
-        return true;
-      const auto message = error->find("message");
-      if (message == error->end() || !message->is_string()) return false;
-      auto text = message->get<std::string>();
-      std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
-      return (text.find("reasoning_content") != std::string::npos || text.find("reasoning prefix") != std::string::npos) &&
-             (text.find("not support") != std::string::npos || text.find("unsupported") != std::string::npos);
-    }
-
-    // 上游拒绝超出上下文窗口的请求时多为 400，错误码或说明各家不同。
-    bool ContextLengthExceeded(long status, const std::string &body)
-    {
-      if (status != 400 && status != 422) return false;
-      const auto payload = Json::parse(body, nullptr, false);
-      if (!payload.is_object()) return false;
-      const auto error = payload.find("error");
-      if (error == payload.end() || !error->is_object()) return false;
-      const auto code = error->find("code");
-      if (code != error->end() && *code == "context_length_exceeded") return true;
-      const auto message = error->find("message");
-      if (message == error->end() || !message->is_string()) return false;
-      auto text = message->get<std::string>();
-      std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
-      for (const auto *phrase : {"context length", "context_length", "context window", "prompt is too long"})
-        if (text.find(phrase) != std::string::npos) return true;
-      return false;
     }
 
     std::string PrefixUrl(const std::string &base, const char *endpoint)
@@ -393,19 +356,24 @@ namespace ai
       }
       if (status >= 300)
       {
-        auto error = Failure(ErrorCode::Upstream, "模型服务暂时不可用，请稍后重试。", CHAT_NOTIFY_LOC);
-        if (status == 401 || status == 403)
-          error = Failure(ErrorCode::Authentication, "模型认证失败，请检查后端密钥配置。", CHAT_NOTIFY_LOC);
-        else if (status == 429)
-          error = Failure(ErrorCode::RateLimited, "模型请求过于频繁，请稍后重试。", CHAT_NOTIFY_LOC);
-        else if (reasoning_prefix && IsPrefixValidationError(status) && code == CURLE_OK &&
-                 ReasoningPrefixRejected(transfer.body))
-          error = Failure(ErrorCode::UnsupportedReasoningPrefix, "当前模型不支持从思考继续生成，请重新生成。", CHAT_NOTIFY_LOC);
-        else if (ContextLengthExceeded(status, transfer.body))
-          error = Failure(ErrorCode::ContextLengthExceeded, "对话内容超过模型上下文长度，请缩短本次输入，或新建对话继续。", CHAT_NOTIFY_LOC);
-        else if (status == 413)
-          // 413 只说明请求体超过上游或代理的字节上限，与模型上下文窗口无关。
-          error = Failure(ErrorCode::ResourceLimit, "模型服务拒绝了过大的请求，请缩短输入后重试。", CHAT_NOTIFY_LOC);
+        const auto classified = detail::ClassifyModelHttpError(status, body, reasoning_prefix, code == CURLE_OK);
+        auto error = [&] {
+          switch (classified)
+          {
+          case ErrorCode::Authentication:
+            return Failure(classified, "模型认证失败，请检查后端密钥配置。", CHAT_NOTIFY_LOC);
+          case ErrorCode::RateLimited:
+            return Failure(classified, "模型请求过于频繁，请稍后重试。", CHAT_NOTIFY_LOC);
+          case ErrorCode::UnsupportedReasoningPrefix:
+            return Failure(classified, "当前模型不支持从思考继续生成，请重新生成。", CHAT_NOTIFY_LOC);
+          case ErrorCode::ContextLengthExceeded:
+            return Failure(classified, "对话内容超过模型上下文长度，请缩短本次输入，或新建对话继续。", CHAT_NOTIFY_LOC);
+          case ErrorCode::ResourceLimit:
+            return Failure(classified, "模型服务拒绝了过大的请求，请缩短输入后重试。", CHAT_NOTIFY_LOC);
+          default:
+            return Failure(classified, "模型服务暂时不可用，请稍后重试。", CHAT_NOTIFY_LOC);
+          }
+        }();
         error.http_status = static_cast<int>(status);
         return with_accounting(std::move(error));
       }
