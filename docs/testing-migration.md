@@ -80,12 +80,21 @@
 
 | 模块 | 行为与自动化入口 |
 | --- | --- |
-| HTTP、网络与进程入口 | 连接分块、半关闭、背压、断开和定时器唤醒依赖真实套接字及内核。见 `integration.http.transport`、`integration.net.sse_idle`、`integration.net.disconnect`。启动监听、依赖探测与 io_uring 初始化见 `integration.config.startup`。 |
-| 模型 | HTTP 状态、传输回调、取消与协议收尾需要模拟上游。见 `integration.protocol.*`、`integration.ai.*`、`integration.chat.*`。 |
-| 鉴权与路由 | 密码与用户数据、会话建立与续期、跨会话操作依赖 MySQL 与 Redis。见 `integration.core.api`、`integration.auth.*` 与 `browser.*`。SMTP 投递和 Siteverify 动作用模拟端点，见 `integration.auth.registration` 和 `integration.notify.infra`。 |
-| 数据库与历史 | SQL 绑定和事务、Redis 数据类型、历史序列和租约依赖真实数据库。见 `integration.history.progress`、`integration.history.generation_lease` 和 `integration.notify.chat_save_failure`。 |
-| 额度 | 滚动窗口 Lua、去重、合并用量与写入恢复依赖 Redis。见 `integration.quota.ledger` 和各协议额度用例。 |
-| 通知 | Webhook 格式和下游响应、投递超时、工作线程、进程启动失败及业务触发需要真实服务或模拟 HTTP 接收端。见 `integration.delivery.*` 和 `integration.notify.*`。 |
+| `http`、`net` | `integration.http.transport` 使用套接字验证请求分块、EOF、半关闭和连接回收。 |
+| `http`、`net`、`core` | `integration.net.sse_idle` 验证内核发送队列、背压和停滞超时。 `integration.net.disconnect` 通过 FIN、RST 和浏览器式流取消触发上游释放及工作队列恢复。 |
+| `main`、`net` | `integration.config.startup` 检查地址绑定、端口占用、启动依赖及 io_uring 初始化。`integration.http.safe_defaults` 检查测试路由开关和进程报告的网络后端。 |
+| `ai` | `integration.protocol.*` 使用模拟上游验证 libcurl HTTP 状态、超时、传输回调和协议收尾。`integration.ai.context_limit` 和 `integration.ai.thinking_effort` 检查真实 HTTP 请求流转到上游及失败历史。 |
+| `core` | `integration.chat.*` 用真实 HTTP、模拟上游与数据库验证首段、截断、停止、重放与续写结果。 |
+| `auth`、`core` | `integration.core.api` 验证账户写入、密码变更、会话失效和设备撤销。`integration.core.multi_instance` 验证两进程使用同一 MySQL 和 Redis。 |
+| `auth` | `integration.auth.login_window`、`integration.auth.session_expiry`、`integration.auth.account_switch` 验证 Redis 限流、续期、过期和原子会话切换。 |
+| `auth` | `integration.auth.registration`、`integration.auth.admin_login`、`integration.auth.login`、`integration.auth.credential` 连接模拟 Siteverify 和真实 Redis，验证单次核销、短期许可、扣次和账号绑定。 |
+| `auth`、`notify` | `integration.auth.email`、`integration.auth.email_tls` 运行 SMTP 测试服务器，验证投递、TLS 信任、绑定与验证码到期。 |
+| `db` | `integration.history.progress` 下的 `StorageIntegration` 验证实际 SQL 绑定、事务回滚、结果大小、Redis 二进制参数和连接池复用。 |
+| `history` | `integration.history.progress` 下的 `HistoryIntegration` 直接写入真实 MySQL，验证序列、版本、回放、过期拒绝及撤销准入后的重试。 |
+| `history`、`core` | `integration.history.generation_lease` 验证长时间无输出、断开取消、跨进程接管与进程关停后保留已提交进度。 |
+| `quota` | `integration.quota.ledger` 在 Redis 执行滚动窗口 Lua，验证两级额度去重、清理、恢复时间和写入失败重试。各协议额度用例验证从模拟模型用量到额度再到 API 拒绝。 |
+| `notify` | `integration.delivery.*` 验证实际 HTTP 投递及失败响应。`integration.notify.*` 检查生产进程内触发、依赖故障、投递超时、周期汇总及最终历史失败。 |
+| 浏览器 | `browser.*` 验证真实 DOM、Cookie、Nginx 预检、网络中断、存储及响应渲染。 |
 
 ## 可独立运行的单测入口
 
@@ -93,36 +102,37 @@
 | --- | --- |
 | 配置 | `ServerConfigTest` 校验服务器和依赖配置，`ModelManagerTest` 校验模型和协议配置。 |
 | 模型 | `SseParserTest` 校验解析缓冲和事件边界。`ChatCompletionsProtocol`、`MessagesProtocol`、`ResponsesProtocol` 直接验证 JSON 序列化、回复解析、结束状态和用量合并。`ModelClientTest` 验证上游调用前拒绝的输入。 |
-| 鉴权 | `AuthInput`、`AuthPassword`、`AuthResults`、`AuthUser`、`AuthMailer` 验证鉴权配置、密码、标识、游标、验证码、存储字段及错误。 |
+| 鉴权 | `AuthInput`、`AuthPassword`、`AuthResults`、`AuthUser`、`AuthMailer` 验证鉴权配置、密码、标识、游标、验证码、存储字段及错误。`Siteverify` 验证挑战长度、来源、动作和上游响应分类。`ChatGrant` 验证 Redis 短期凭证和准入状态。 |
 | HTTP | `HttpParser`、`HttpRouter`、`HttpResponse` 验证 HTTP 解析和分发、固定长度回复、SSE 分块、队列限额、心跳和取消。 |
-| 路由与响应 | `ApiInput`、`ApiOutput`、`ApiSessionToken`、`ApiRequestPolicy`、`ApiErrors` 验证请求字段和头部、Cookie、跨源策略、业务状态映射、错误脱敏和通知分类。 |
+| 路由与响应 | `ApiInput`、`ApiOutput`、`ApiSessionToken`、`ApiRequestPolicy`、`ApiErrors` 验证请求字段和头部、Cookie、跨源策略、业务状态映射、错误脱敏和通知分类。`ChatReplay` 验证历史回复的 JSON 与 SSE 输出、UTF-8 分块、续写快照与发送队列已满。`ChatWorkers` 验证任务预留、授权失败归还名额、流式初始化、队列取消和关停。 |
 | 历史 | `HistoryRequestId`、`HistoryMessage`、`HistoryValidation`、`HistoryStorage`、`HistoryAdmission`、`HistoryResults` 验证请求 ID、续写资格、消息与分页边界、行映射、准入回调和错误转换。 |
-| 数据库 | `ConnectionPool` 使用内存连接验证借出、归还、超时、销毁和创建失败。`DatabaseResult`、`DatabaseError` 验证结果和错误。 |
-| 网络 | `Buffer`、`NetworkCodec`、`InetAddress`、`TimerQueue` 验证缓冲、地址和定时器。 |
-| 通知 | `NotificationTypesTest` 验证路径、URL、时间和级别。`NotificationServiceTest` 验证通道开关及停止。 |
+| 数据库 | `ConnectionPool` 使用内存连接验证借出、归还、超时、销毁和创建失败。`DatabaseResult`、`DatabaseError`、`MySqlArguments`、`MySqlErrors`、`RedisResults`、`RedisPool` 验证 SQL 占位、客户端选项、嵌套回包及驱动错误。 |
+| 网络 | `Buffer`、`NetworkCodec`、`InetAddress`、`TimerQueue`、`LoopTasks`、`LoopThreads` 验证缓冲、地址、定时器、异步任务顺序、容量及线程退出。 |
+| 通知 | `NotificationTypesTest` 验证路径、URL、时间和级别。`NotificationServiceTest` 验证通道、冷却、汇总和队列限额。`FeishuPayload` 验证卡片内容、签名和响应码。 |
+| 额度 | `QuotaUsage` 验证 Redis 返回计数格式、额度和恢复时间。 |
 
 ## 单测覆盖记录
 
-GCC 15.2 的两套覆盖构建各自只运行 CTest 的 `unit` 组，共 116 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 的两套覆盖构建各自只运行 CTest 的 `unit` 组，共 148 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
 | ServerConfig | 270/272 (99.3%) | 520/540 (96.3%) | 270/272 (99.3%) | 520/540 (96.3%) |
 | ai | 638/900 (70.9%) | 1143/1720 (66.5%) | 638/900 (70.9%) | 1143/1720 (66.5%) |
-| auth | 109/781 (14.0%) | 175/1850 (9.5%) | 109/789 (13.8%) | 175/1865 (9.4%) |
+| auth | 163/790 (20.6%) | 290/1853 (15.7%) | 163/798 (20.4%) | 290/1868 (15.5%) |
 | common | 56/60 (93.3%) | 43/61 (70.5%) | 56/60 (93.3%) | 43/64 (67.2%) |
-| core | 226/1411 (16.0%) | 410/3103 (13.2%) | 226/1411 (16.0%) | 410/3103 (13.2%) |
-| db | 56/348 (16.1%) | 53/394 (13.5%) | 56/348 (16.1%) | 53/394 (13.5%) |
+| core | 399/1419 (28.1%) | 575/3063 (18.8%) | 399/1419 (28.1%) | 575/3063 (18.8%) |
+| db | 119/349 (34.1%) | 139/416 (33.4%) | 119/349 (34.1%) | 139/416 (33.4%) |
 | history | 64/481 (13.3%) | 125/1140 (11.0%) | 64/483 (13.3%) | 125/1140 (11.0%) |
-| http | 183/289 (63.3%) | 169/305 (55.4%) | 183/289 (63.3%) | 169/305 (55.4%) |
+| http | 183/289 (63.3%) | 169/301 (56.1%) | 183/289 (63.3%) | 169/301 (56.1%) |
 | main | 0/38 (0.0%) | 0/44 (0.0%) | 0/38 (0.0%) | 0/44 (0.0%) |
-| net | 294/819 (35.9%) | 183/542 (33.8%) | 294/787 (37.4%) | 183/594 (30.8%) |
-| notify | 121/519 (23.3%) | 113/720 (15.7%) | 121/519 (23.3%) | 113/720 (15.7%) |
-| quota | 0/108 (0.0%) | 0/157 (0.0%) | 0/108 (0.0%) | 0/157 (0.0%) |
+| net | 347/819 (42.4%) | 225/543 (41.4%) | 347/787 (44.1%) | 225/595 (37.8%) |
+| notify | 385/519 (74.2%) | 501/720 (69.6%) | 385/519 (74.2%) | 501/720 (69.6%) |
+| quota | 8/108 (7.4%) | 21/157 (13.4%) | 8/108 (7.4%) | 21/157 (13.4%) |
 
 ### 剩余核对
 
 - `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
-- `core` 的流式历史重放和通知转换仍需逐分支核对。`db` 的连接选项、SQL 占位扫描及 `notify` 的通知格式和聚合仍有可独立验证而未覆盖的分支。
+- `core` 的生成错误转换、任务恢复和完整准入流程仍需逐分支核对。`auth` 中普通会话替换及重试的状态转换仍需核对。使用真实依赖的验收用例见上表。
 - #101 的逐行和可达业务分支验收尚未完成。

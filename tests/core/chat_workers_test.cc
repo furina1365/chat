@@ -99,4 +99,34 @@ TEST(ChatWorkers, MarksStreamSetupFailuresCancelledAndCancelsTrackedTokensOnShut
   workers.Stop();
   EXPECT_TRUE(tracked->load());
 }
+
+TEST(ChatWorkers, WaitsForReservedSubmissionsBeforeStopping)
+{
+  ChatWorkers workers(0, 1);
+  const auto tracked = std::make_shared<std::atomic<bool>>(false);
+  workers.Track(tracked);
+  std::promise<void> entered, release, shutdown;
+  auto authorization_ready = entered.get_future();
+  auto unblock = release.get_future();
+  auto stopping = shutdown.get_future();
+  auto submit = std::async(std::launch::async, [&] {
+    return workers.Submit([] {}, [&] {
+      entered.set_value();
+      if (unblock.wait_for(10s) != std::future_status::ready)
+        throw std::runtime_error("authorization stayed blocked");
+    });
+  });
+  EXPECT_EQ(authorization_ready.wait_for(5s), std::future_status::ready);
+  auto stopped = std::async(std::launch::async, [&] {
+    shutdown.set_value();
+    workers.Stop();
+  });
+  EXPECT_EQ(stopping.wait_for(5s), std::future_status::ready);
+  EXPECT_EQ(stopped.wait_for(20ms), std::future_status::timeout);
+  release.set_value();
+  EXPECT_TRUE(submit.get());
+  stopped.get();
+  EXPECT_TRUE(tracked->load());
+  EXPECT_FALSE(workers.Submit([] {}));
+}
 } // namespace
