@@ -5,6 +5,7 @@
 #include "src/AdminRoutes.hpp"
 #include "src/ChatRoutes.hpp"
 #include "src/ChatWorkers.hpp"
+#include "src/Frontend.hpp"
 #include "src/HttpSupport.hpp"
 #include "auth/Auth.hpp"
 #include "db/src/Support.hpp"
@@ -26,8 +27,12 @@ namespace
   {
     response->Reply(status, Json{{"error", message}}.dump());
   }
+}
 
-  void StaticFile(const HttpRequest &request, const std::shared_ptr<HttpResponse> &response)
+namespace chat::detail
+{
+  void ServeFrontendFile(const HttpRequest &request, const std::shared_ptr<HttpResponse> &response,
+                         const std::filesystem::path &frontend)
   {
     struct Asset
     {
@@ -71,7 +76,7 @@ namespace
       Reject(response, "404 Not Found", "页面不存在。");
       return;
     }
-    std::ifstream file("frontend/" + asset.filename, std::ios::binary);
+    std::ifstream file(frontend / asset.filename, std::ios::binary);
     if (!file)
     {
       Reject(response, "404 Not Found", "前端文件不存在，请从项目根目录启动。");
@@ -141,7 +146,7 @@ int RunChatServer(const ServerConfig &config)
     if (request.method == "OPTIONS")
       chat::detail::Prepare(request, response, http);
     else if (request.method == "GET")
-      StaticFile(request, response);
+      chat::detail::ServeFrontendFile(request, response, "frontend");
     else
       Reject(response, "405 Method Not Allowed", "不支持此请求方法或路径。");
   });

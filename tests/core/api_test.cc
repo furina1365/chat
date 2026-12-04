@@ -1,9 +1,15 @@
+#include "core/src/AdminPayload.hpp"
+#include "core/src/Frontend.hpp"
 #include "core/src/HttpSupport.hpp"
+#include "core/src/StartupFailure.hpp"
 #include "support/http_response_test_peer.hpp"
 #include "support/notification_test_peer.hpp"
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 
 namespace
@@ -15,6 +21,134 @@ std::shared_ptr<HttpResponse> Response()
   auto response = std::make_shared<HttpResponse>();
   HttpResponseTestPeer::SetWake(*response);
   return response;
+}
+
+class FrontendTest : public testing::Test
+{
+protected:
+  void SetUp() override
+  {
+    auto pattern = (std::filesystem::temp_directory_path() / "chat-frontend-XXXXXX").string();
+    ASSERT_NE(mkdtemp(pattern.data()), nullptr);
+    frontend_ = pattern;
+  }
+
+  void TearDown() override
+  {
+    if (!frontend_.empty()) std::filesystem::remove_all(frontend_);
+  }
+
+  void Write(const std::string &file, const std::string &content) const
+  {
+    const auto path = frontend_ / file;
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream output(path, std::ios::binary);
+    output.write(content.data(), content.size());
+    ASSERT_TRUE(output);
+  }
+
+  std::string Get(const std::string &path) const
+  {
+    const auto response = Response();
+    ServeFrontendFile({"GET", path, {}, {}}, response, frontend_);
+    return HttpResponseTestPeer::Output(*response);
+  }
+
+  void ExpectNotFound(const std::string &path, const std::string &message) const
+  {
+    const auto wire = Get(path);
+    EXPECT_EQ(wire.find("HTTP/1.1 404 Not Found\r\n"), 0U);
+    const auto separator = wire.find("\r\n\r\n");
+    ASSERT_NE(separator, wire.npos);
+    EXPECT_EQ(Json::parse(wire.substr(separator + 4)).at("error"), message);
+  }
+
+  std::filesystem::path frontend_;
+};
+
+TEST_F(FrontendTest, ServesOnlyRecognizedAssetsAndNumericConversationPaths)
+{
+  Write("index.html", "chat home");
+  Write("admin.html", "admin page");
+  Write("src/app.js", "app script");
+  const std::string font("wOF2\0font", 9);
+  Write("vendor/fonts/KaTeX_Main.woff2", font);
+
+  const struct Case
+  {
+    std::string path;
+    std::string mime;
+    std::string content;
+  } cases[] = {
+      {"/", "text/html; charset=utf-8", "chat home"},
+      {"/index.html?lang=zh", "text/html; charset=utf-8", "chat home"},
+      {"/c/123456?from=history", "text/html; charset=utf-8", "chat home"},
+      {"/admin/", "text/html; charset=utf-8", "admin page"},
+      {"/src/app.js", "text/javascript; charset=utf-8", "app script"},
+      {"/vendor/fonts/KaTeX_Main.woff2", "font/woff2", font},
+  };
+  for (const auto &item : cases)
+  {
+    SCOPED_TRACE(item.path);
+    const auto wire = Get(item.path);
+    EXPECT_EQ(wire.find("HTTP/1.1 200 OK\r\n"), 0U);
+    EXPECT_NE(wire.find("\r\nContent-Type: " + item.mime + "\r\n"), wire.npos);
+    const auto separator = wire.find("\r\n\r\n");
+    ASSERT_NE(separator, wire.npos);
+    EXPECT_EQ(wire.substr(separator + 4), item.content);
+  }
+}
+
+TEST_F(FrontendTest, DistinguishesUnrecognizedPathsFromMissingAssets)
+{
+  for (const auto *path : {"/c/", "/c/123x", "/unknown", "/vendor/fonts/fontfile.woff2",
+                           "/vendor/fonts/KaTeX_", "/vendor/fonts/KaTeX_Main.ttf",
+                           "/vendor/fonts/KaTeX_Main..woff2", "/vendor/fonts/KaTeX_@Main.woff2"})
+  {
+    SCOPED_TRACE(path);
+    ExpectNotFound(path, "页面不存在。");
+  }
+  ExpectNotFound("/index.html", "前端文件不存在，请从项目根目录启动。");
+}
+
+TEST(AdminPayload, DecodesSearchTextAndValidatesEachEscapeDigit)
+{
+  EXPECT_EQ(DecodeSearch(""), "");
+  EXPECT_EQ(DecodeSearch("new+user%2B%E8%81%8A%20name%25"), "new user+聊 name%");
+  EXPECT_EQ(DecodeSearch("%2b"), "+");
+  for (const auto *invalid : {"%", "name%c", "%Z1", "%1z"})
+    EXPECT_THROW(DecodeSearch(invalid), std::invalid_argument) << invalid;
+}
+
+TEST(AdminPayload, ProjectsAccountStateAndTimestamps)
+{
+  using namespace std::chrono_literals;
+  auth::User user{42, "account", "account@example.test", auth::TimePoint(1234ms), auth::TimePoint(2345ms), true};
+  EXPECT_EQ(AdminUser(user), Json({{"id", "42"}, {"username", "account"}, {"email", "account@example.test"},
+                                  {"disabled", true}, {"created_at", 1234}, {"updated_at", 2345}}));
+  user.email.reset();
+  user.disabled = false;
+  const auto active = AdminUser(user);
+  EXPECT_TRUE(active.at("email").is_null());
+  EXPECT_EQ(active.at("disabled"), false);
+}
+
+TEST(StartupFailure, PreservesOnlyRecognizedConfigurationAndSchemaMessages)
+{
+  for (const auto *message : {
+          "Database schema is not ready; import backend/db/schema.sql first",
+          "Import backend/db/migrations/20261114-admin.sql before starting",
+          "Failed to read model configuration",
+          "Model configuration must be an object",
+          "Invalid model base_url",
+          "base_url must use HTTPS or loopback HTTP",
+          "Unknown model API type",
+          "Messages requires setting only one of temperature and top_p",
+          "Duplicate model provider/model"})
+    EXPECT_EQ(SanitizeStartupFailureSummary(message), message);
+  EXPECT_EQ(SanitizeStartupFailureSummary(""), "Server startup failed.");
+  EXPECT_EQ(SanitizeStartupFailureSummary("driver detail before Database schema is not ready"),
+            "Server startup failed.");
 }
 
 void ExpectError(const HttpResponse &response, const std::string &status, const std::string &code,
