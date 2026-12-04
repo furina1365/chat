@@ -2,6 +2,13 @@ server {
     listen 80;
     server_name chat.example.com;
 
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 2;
+    gzip_min_length 256;
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript image/svg+xml;
+
     location / {
         proxy_pass http://127.0.0.1:53411;
         proxy_http_version 1.1;
