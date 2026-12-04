@@ -104,7 +104,11 @@ struct MySql::Impl
             {
               throw MakeMySqlError(ErrorCode::Unavailable, "MySQL 连接不可用", CHAT_NOTIFY_LOC);
             }
-          }, [](soci::session *session) { InitThread(); delete session; }) {}
+          },
+          [](soci::session *session) { InitThread(); delete session; },
+          std::chrono::duration_cast<std::chrono::milliseconds>(config.idle_timeout),
+          std::chrono::seconds{1},
+          [](soci::session *session) { InitThread(); return session->is_connected(); }) {}
 };
 
 struct MySql::Connection::Impl

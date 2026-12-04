@@ -21,6 +21,7 @@
     "acquire_timeout_ms": 1000,
     "connect_timeout_seconds": 5,
     "io_timeout_seconds": 5,
+    "idle_timeout_seconds": 600,
     "password": "replace-with-your-mysql-password"
   },
   "redis": {

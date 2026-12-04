@@ -21,6 +21,7 @@ namespace db
     std::chrono::milliseconds acquire_timeout{1000};
     std::chrono::seconds connect_timeout{5};
     std::chrono::seconds io_timeout{5};
+    std::chrono::seconds idle_timeout{600};
   };
 
   class MySql

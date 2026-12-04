@@ -5,7 +5,10 @@
 
 namespace db::detail
 {
-bool MySqlConnectionLost(unsigned int code) { return code == 2006 || code == 2013 || code == 2055; }
+bool MySqlConnectionLost(unsigned int code)
+{
+  return code == 1053 || code == 1927 || code == 2006 || code == 2013 || code == 2055 || code == 4031;
+}
 Error MakeMySqlError(ErrorCode code, std::string message, notify::SourceLocation location,
                      unsigned int native_code, std::string sql_state)
 {
@@ -13,6 +16,7 @@ Error MakeMySqlError(ErrorCode code, std::string message, notify::SourceLocation
 }
 ErrorCode ClassifyMySqlError(unsigned int code, bool write)
 {
+  if (code == 4031) return ErrorCode::Unavailable;
   return MySqlConnectionLost(code) ? (write ? ErrorCode::OutcomeUnknown : ErrorCode::Unavailable)
                                   : code == 1062 ? ErrorCode::Conflict
                                   : code == 1205 || code == 3024 ? ErrorCode::Timeout : ErrorCode::Query;
