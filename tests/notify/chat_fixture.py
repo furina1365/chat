@@ -36,10 +36,11 @@ def server_env():
 
 
 class ModelGate:
-    def __init__(self, *, partial=None, reply=REPLY_CANARY, reasoning=None):
+    def __init__(self, *, partial=None, reply=REPLY_CANARY, reasoning=None, total_tokens=None):
         self.partial = partial
         self.reply = reply
         self.reasoning = reasoning
+        self.total_tokens = total_tokens
         self.started = threading.Event()
         self.release = threading.Event()
         self.released = threading.Event()
@@ -66,22 +67,28 @@ class ChatModelHandler(BaseHTTPRequestHandler):
         self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
         self.wfile.flush()
 
-    def _finish_gate(self, stream, text, reasoning=None):
+    def _finish_gate(self, stream, gate):
         if stream:
-            if reasoning:
-                self._send_sse_delta(reasoning, reasoning=True)
-            if text:
-                self._send_sse_delta(text, reasoning=False)
+            if gate.reasoning:
+                self._send_sse_delta(gate.reasoning, reasoning=True)
+            if gate.reply:
+                self._send_sse_delta(gate.reply, reasoning=False)
             self.wfile.write(
                 b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
-                b'data: [DONE]\n\n'
             )
+            if gate.total_tokens is not None:
+                usage = json.dumps({"choices": [], "usage": {"total_tokens": gate.total_tokens}})
+                self.wfile.write(f"data: {usage}\n\n".encode("utf-8"))
+            self.wfile.write(b'data: [DONE]\n\n')
             self.wfile.flush()
         else:
-            msg = {"content": text}
-            if reasoning:
-                msg["reasoning_content"] = reasoning
-            body = json.dumps({"choices": [{"message": msg, "finish_reason": "stop"}]}).encode("utf-8")
+            msg = {"content": gate.reply}
+            if gate.reasoning:
+                msg["reasoning_content"] = gate.reasoning
+            response = {"choices": [{"message": msg, "finish_reason": "stop"}]}
+            if gate.total_tokens is not None:
+                response["usage"] = {"total_tokens": gate.total_tokens}
+            body = json.dumps(response).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -113,7 +120,7 @@ class ChatModelHandler(BaseHTTPRequestHandler):
                 gate.started.set()
                 while not self.server.stopping.is_set():
                     if gate.release.is_set():
-                        self._finish_gate(stream, gate.reply, gate.reasoning)
+                        self._finish_gate(stream, gate)
                         break
                     if select.select([self.connection], [], [], 0.02)[0] and not self.connection.recv(1):
                         break
@@ -343,7 +350,8 @@ class FixtureControl(BaseHTTPRequestHandler):
                 prompt = payload["prompt"]
                 gates = []
                 for options in payload["runs"]:
-                    gate = ModelGate(partial=REPLY_CANARY if options.get("partial") else None)
+                    gate = ModelGate(partial=REPLY_CANARY if options.get("partial") else None,
+                                     total_tokens=options.get("total_tokens"))
                     if options.get("immediate"):
                         gate.release.set()
                     gates.append(gate)
@@ -356,14 +364,29 @@ class FixtureControl(BaseHTTPRequestHandler):
                     self.send_json({"started": gate.started.is_set(), "finished": gate.released.is_set()})
                     return
                 gate.release.set()
-            elif self.path == "/fixture/expire-lease":
+            elif self.path in ("/fixture/expire-lease", "/fixture/reject-failed-state",
+                               "/fixture/restrict-progress"):
                 conversation = payload["conversation_id"]
                 if type(conversation) is not int or not 0 < conversation < 2**64:
                     raise ValueError("invalid conversation ID")
-                self.server.databases.mysql(
-                    "UPDATE conversations SET generation_deadline = 1 "
-                    f"WHERE id = {conversation};"
-                )
+                if self.path == "/fixture/expire-lease":
+                    self.server.databases.mysql(
+                        "UPDATE conversations SET generation_deadline = 1 "
+                        f"WHERE id = {conversation};"
+                    )
+                elif self.path == "/fixture/reject-failed-state":
+                    self.server.databases.mysql(
+                        "ALTER TABLE messages ADD CONSTRAINT fixture_reject_failed_state "
+                        f"CHECK (conversation_id <> {conversation} OR state <> 'failed');"
+                    )
+                else:
+                    maximum = payload["max_sequence"]
+                    if type(maximum) is not int or maximum not in (0, 1):
+                        raise ValueError("invalid maximum sequence")
+                    self.server.databases.mysql(
+                        "ALTER TABLE messages ADD CONSTRAINT fixture_restrict_progress "
+                        f"CHECK (conversation_id <> {conversation} OR state <> 'generating' OR sequence <= {maximum});"
+                    )
             elif self.path == "/fixture/stop-mysql" and self.server.fault_mysql:
                 docker("stop", "-t", "2", self.server.fault_mysql)
             elif self.path == "/fixture/webhooks/clear":
@@ -405,6 +428,12 @@ SCENARIOS = {
     "UpstreamFailures": {},
     "ModelQueueFull": {"worker_threads": 1, "model_queue_size": 1},
     "GenerationLeaseLost": {"worker_threads": 2, "generation_lease_ms": 1500},
+    "InitialProgressSaveFailed": {"generation_lease_ms": 10000},
+    "MidstreamProgressSaveFailed": {"generation_lease_ms": 10000},
+    "QueuedQuotaRejectionSaveFailed": {"worker_threads": 1, "model_queue_size": 1,
+                                       "site_token_quota": 1, "generation_lease_ms": 10000},
+    "QueuedContinuationRestoreFailed": {"worker_threads": 1, "model_queue_size": 1,
+                                        "site_token_quota": 1, "generation_lease_ms": 10000},
     "FilteredCases": {},
     "ReplySaveFailed": {"worker_threads": 2, "generation_lease_ms": 10000},
 }

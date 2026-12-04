@@ -146,6 +146,22 @@ protected:
     return status == 204 ? Json{} : result.Json();
   }
 
+  static void ExpectSaveFailureAlert(const char *summary)
+  {
+    AwaitAlerts(critical_path, 1);
+    const auto alerts = Requests(critical_path);
+    ASSERT_EQ(alerts.size(), 1u);
+    SignatureAndTemplate(alerts.front(), critical_secret, "red");
+    const auto markdown = Markdown(alerts.front());
+    Contains(markdown, "chat / reply_save_failed");
+    Contains(markdown, summary);
+    Contains(markdown, "db_code=query(3819)");
+    Contains(markdown, "route=POST /api/chat");
+    Location(markdown, "backend/db/src/MySql.cc");
+    EXPECT_TRUE(Requests(warning_path).empty());
+    Privacy();
+  }
+
   ChatClient chat = ChatClient::FromEnvironment();
 
 private:
@@ -300,6 +316,104 @@ TEST_F(ChatNotification, GenerationLeaseLost)
   Location(markdown, "backend/core/src/ChatRoutes.cc");
   EXPECT_TRUE(Requests(warning_path).empty());
   Privacy();
+}
+
+TEST_F(ChatNotification, QueuedQuotaRejectionSaveFailed)
+{
+  const auto running = chat.Conversation("quota-blocker");
+  const auto queued = chat.Conversation("quota-save-rejected");
+  const auto blocker = UniquePrompt("quota-blocker");
+  const auto waiting = UniquePrompt("quota-save-rejected");
+  Arm(blocker, Json::array({{{"total_tokens", 1}}}));
+  Arm(waiting, Json::array({{{"immediate", true}}}));
+  Control("/fixture/reject-failed-state", {{"conversation_id", std::stoull(queued)}});
+
+  auto active = std::async(std::launch::async, [&] {
+    return chat.Submit("/api/chat", Body(running, blocker, false));
+  });
+  AwaitGate(blocker, "started");
+  auto stream = chat.Stream(Body(queued, waiting, true), 15);
+  EXPECT_EQ(stream.NextFrame(), (SseFrame{{"comment", "connected"}}));
+  EXPECT_FALSE(chat.History(queued).at("conversation").at("active_message_id").is_null());
+  EXPECT_EQ(GateState(waiting).at("started"), false);
+
+  Release(blocker);
+  EXPECT_EQ(active.get().status, 200);
+  const auto events = stream.Collect();
+  ASSERT_EQ(EventNames(events), (std::vector<std::string>{"meta", "error"}));
+  EXPECT_EQ(Last(events).second.at("code"), "history_unavailable");
+  EXPECT_EQ(chat.Get("/api/token-usage").at("site").at("confirmed_tokens"), 1);
+  EXPECT_EQ(GateState(waiting).at("started"), false);
+  ExpectSaveFailureAlert("Failed to save quota-rejected chat turn");
+}
+
+TEST_F(ChatNotification, InitialProgressSaveFailed)
+{
+  const auto conversation = chat.Conversation("initial-progress-save");
+  const auto prompt = UniquePrompt("initial-progress-save");
+  Arm(prompt, Json::array({{{"immediate", true}}}));
+  Control("/fixture/restrict-progress", {{"conversation_id", std::stoull(conversation)}, {"max_sequence", 0}});
+
+  const auto events = chat.Complete(Body(conversation, prompt, true));
+  ASSERT_EQ(EventNames(events), (std::vector<std::string>{"error"}));
+  EXPECT_EQ(Last(events).second.at("code"), "history_unavailable");
+  EXPECT_EQ(GateState(prompt).at("started"), false);
+  ExpectSaveFailureAlert("Failed to save initial chat progress");
+}
+
+TEST_F(ChatNotification, MidstreamProgressSaveFailed)
+{
+  const auto conversation = chat.Conversation("midstream-progress-save");
+  const auto prompt = UniquePrompt("midstream-progress-save");
+  Arm(prompt, Json::array({{{"partial", true}}}));
+  Control("/fixture/restrict-progress", {{"conversation_id", std::stoull(conversation)}, {"max_sequence", 1}});
+
+  const auto events = chat.Complete(Body(conversation, prompt, true));
+  ASSERT_EQ(EventNames(events), (std::vector<std::string>{"meta", "error"}));
+  EXPECT_EQ(Last(events).second.at("code"), "generation_failed");
+  EXPECT_EQ(Last(events).second.at("error"), "保存回复失败，请刷新历史确认。");
+  AwaitGate(prompt, "finished");
+  const auto history = chat.History(conversation);
+  EXPECT_TRUE(history.at("conversation").at("active_message_id").is_null());
+  const auto &reply = history.at("messages").back();
+  EXPECT_EQ(reply.at("state"), "interrupted");
+  EXPECT_EQ(reply.at("content"), reply_canary);
+  ExpectSaveFailureAlert("Failed to save mid-stream chat reply progress");
+}
+
+TEST_F(ChatNotification, QueuedContinuationRestoreFailed)
+{
+  const auto conversation = chat.Conversation("quota-continuation-restore");
+  const auto prompt = Prompt("reasoning-prefix-rejected");
+  const auto initial = chat.Complete(Body(conversation, prompt, true));
+  ASSERT_EQ(Last(initial).first, "error");
+  const auto partial = chat.Latest(conversation);
+  ASSERT_EQ(partial.at("state"), "failed");
+  ASSERT_FALSE(partial.at("continue_from").get<std::string>().empty());
+  Arm(prompt, Json::array({{{"immediate", true}}}));
+
+  const auto running = chat.Conversation("quota-continuation-blocker");
+  const auto blocker = UniquePrompt("quota-continuation-blocker");
+  Arm(blocker, Json::array({{{"total_tokens", 1}}}));
+  auto active = std::async(std::launch::async, [&] {
+    return chat.Submit("/api/chat", Body(running, blocker, false));
+  });
+  AwaitGate(blocker, "started");
+  auto stream = chat.Stream({{"conversation_id", conversation}, {"request_id", crypto::Random(16)},
+                             {"continue_message_id", partial.at("id")}, {"continue_from", partial.at("continue_from")},
+                             {"stream", true}}, 15);
+  EXPECT_EQ(stream.NextFrame(), (SseFrame{{"comment", "connected"}}));
+  EXPECT_EQ(chat.History(conversation).at("conversation").at("active_message_id"), partial.at("id"));
+  Control("/fixture/reject-failed-state", {{"conversation_id", std::stoull(conversation)}});
+
+  Release(blocker);
+  EXPECT_EQ(active.get().status, 200);
+  const auto events = stream.Collect();
+  ASSERT_EQ(EventNames(events), (std::vector<std::string>{"meta", "error"}));
+  EXPECT_EQ(Last(events).second.at("code"), "history_unavailable");
+  EXPECT_EQ(chat.Get("/api/token-usage").at("site").at("confirmed_tokens"), 1);
+  EXPECT_EQ(GateState(prompt).at("started"), false);
+  ExpectSaveFailureAlert("Failed to restore continuation turn state");
 }
 
 TEST_F(ChatNotification, ReplySaveFailed)
