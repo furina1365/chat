@@ -128,6 +128,48 @@ TEST_F(GenerationStateTest, RestoresOnlyTheExpectedActiveGenerationAndSequence)
   EXPECT_FALSE(can_restore());
 }
 
+TEST_F(GenerationStateTest, ContinuesOnlyTheIdleCurrentReplyWithAnAcceptedPrefix)
+{
+  owner[3] = "3";
+  owner[6].reset();
+  current.state = MessageState::Interrupted;
+  current.parent_id = 4;
+  int calls = 0;
+  bool accepted = true;
+  const auto validate = [&] {
+    return Guard<bool>([&] {
+      ValidateContinuation(owner, current, generation.message_id, generation.generation_id,
+          [&](const Message &reply) {
+            ++calls;
+            EXPECT_EQ(&reply, &current);
+            return accepted;
+          });
+      return true;
+    });
+  };
+  EXPECT_TRUE(std::get<bool>(validate()));
+  EXPECT_EQ(calls, 1);
+  owner[6] = "3";
+  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::Conflict);
+  owner[6].reset();
+  owner[3] = "5";
+  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::Conflict);
+  owner[3] = "3";
+  current.generation_id = "later";
+  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::Conflict);
+  current.generation_id = generation.generation_id;
+  current.state = MessageState::Generating;
+  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::InvalidRequest);
+  current.state = MessageState::Interrupted;
+  current.parent_id.reset();
+  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::InvalidRequest);
+  EXPECT_EQ(calls, 1);
+  current.parent_id = 4;
+  accepted = false;
+  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::InvalidRequest);
+  EXPECT_EQ(calls, 2);
+}
+
 TEST(GenerationReplay, RestoresAnOlderCompletedPrefixByByteOffset)
 {
   Message answer;

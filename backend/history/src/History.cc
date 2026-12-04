@@ -188,10 +188,7 @@ struct History::Impl
       return std::move(*previous);
     }
     auto answer = Read(connection, conversation, message);
-    if (row[6] || OptionalId(row, 3) != message || answer.generation_id != revision)
-      throw Error{ErrorCode::Conflict, "当前回复已变化，请刷新历史后继续生成。"};
-    if (!answer.CanContinue() || !answer.parent_id || !supports_prefix(answer))
-      throw Error{ErrorCode::InvalidRequest, "此回复无法继续生成。"};
+    ValidateContinuation(row, answer, message, revision, supports_prefix);
     auto question = Read(connection, conversation, *answer.parent_id);
     if (question.role != Role::User)
       throw Error{ErrorCode::InvalidRequest, "此回复缺少原问题。"};
