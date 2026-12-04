@@ -106,32 +106,33 @@
 | 模型 | `SseParserTest` 校验解析缓冲和事件边界。`ChatCompletionsProtocol`、`MessagesProtocol`、`ResponsesProtocol` 直接验证 JSON 序列化、回复解析、结束状态和用量合并。`ModelClientTest` 验证上游调用前拒绝的输入。`ModelHttpError` 验证上游状态码、上下文上限和不支持思考续写的分类。 |
 | 鉴权 | `AuthInput`、`AuthPassword`、`AuthResults`、`AuthUser`、`AuthMailer` 验证鉴权配置、密码、标识、游标、验证码、存储字段及错误。`Siteverify` 验证挑战长度、来源、动作和上游响应分类。`ChatGrant` 验证 Redis 短期凭证和准入状态。`AuthSession` 验证普通会话参数、替换结果和原样重试。 |
 | HTTP | `HttpParser`、`HttpRouter`、`HttpResponse` 验证 HTTP 解析和分发、固定长度回复、SSE 分块、队列限额、心跳和取消。 |
-| 路由与响应 | `ApiInput`、`ApiOutput`、`ApiSessionToken`、`ApiRequestPolicy`、`ApiErrors` 验证请求字段和头部、Cookie、跨源策略、业务状态映射、错误脱敏和通知分类。`ChatGenerationResult` 验证生成完成和失败、保存错误优先级、取消及终止事件。`ChatRequest` 和 `ChatRequestModels` 验证动作、模型参数、上下文长度和续写资格。`ChatQuota` 验证额度优先级和恢复时间。`ChatReplay` 验证历史回复的 JSON 与 SSE 输出、UTF-8 分块、续写快照与发送队列已满。`ChatWorkers` 验证任务预留、授权失败归还名额、流式初始化、队列取消和关停。 |
-| 进度与续租 | `ChatProgress`、`ChatLeasePolicy`、`LeaseRenewer` 验证首次保存、时间与字节阈值、临时错误重试、租约失效取消与续租线程退出。 |
+| 路由与响应 | `ApiInput`、`ApiOutput`、`ApiSessionToken`、`ApiRequestPolicy`、`ApiErrors` 验证请求字段和头部、Cookie、跨源策略、业务状态映射、错误脱敏和通知分类。`ChatGenerationResult` 验证生成完成和失败、保存错误优先级、取消及终止事件。`ChatRequest` 和 `ChatRequestModels` 验证动作、模型参数、上下文长度和续写资格。`ChatQuota` 验证额度优先级、恢复时间查询失败、Redis 不可用的安全响应和站点额度通知。`ChatReplay` 验证历史回复的 JSON 与 SSE 输出、UTF-8 分块、续写快照与发送队列已满。`ChatWorkers` 验证任务预留、授权失败归还名额、流式初始化、队列取消和关停。 |
+| 页面与启动诊断 | `FrontendTest` 验证页面与文件路由、内容类型和 404 区分。`AdminPayload` 验证搜索解码、账户状态和时间戳。`StartupFailure` 验证通知采用的启动摘要。 |
+| 进度与续租 | `ChatProgress`、`ChatLeasePolicy`、`LeaseRenewer` 验证首次保存、时间与字节阈值、临时错误重试、租约失效取消、保存进度延后续租、提前剔除已断开的任务与线程退出。 |
 | 历史 | `HistoryRequestId`、`HistoryMessage`、`HistoryValidation`、`HistoryStorage`、`HistoryAdmission`、`HistoryResults` 验证请求 ID、消息与分页边界、行映射、准入回调和错误转换。`GenerationStateTest` 和 `GenerationReplay` 验证租约边界、旧快照拒绝覆盖、终态幂等、续写资格、回滚条件和原快照恢复。 |
 | 数据库 | `ConnectionPool` 使用内存连接验证借出、归还、超时、空闲淘汰、探测失败与创建失败。`DatabaseResult`、`DatabaseError`、`MySqlArguments`、`MySqlErrors`、`RedisResults`、`RedisPool` 验证 SQL 占位、客户端选项、嵌套回包及驱动错误。 |
 | 网络 | `Buffer`、`NetworkCodec`、`InetAddress`、`TimerQueue`、`LoopTasks`、`LoopThreads` 验证缓冲、地址、定时器、异步任务顺序、容量及线程退出。 |
 | 通知 | `NotificationTypesTest` 验证路径、URL、时间和级别。`NotificationServiceTest` 验证通道、冷却、汇总和队列限额。`FeishuPayload` 验证卡片内容、签名和响应码。 |
-| 额度 | `QuotaUsage` 验证 Redis 返回计数格式、额度和恢复时间。 |
+| 额度 | `QuotaUsage` 验证 Redis 返回计数格式、额度和恢复时间。`QuotaLedger` 验证额度命令参数、并发结算失败、按原参数重试、重试期间拒绝读取与丢弃过期读取结果。 |
 
 ## 单测覆盖记录
 
-GCC 15.2 的两套覆盖构建各自只运行 CTest 的 `unit` 组，共 148 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 的两套覆盖构建各自只运行 CTest 的 `unit` 组，各 215 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
-| ServerConfig | 270/272 (99.3%) | 520/540 (96.3%) | 270/272 (99.3%) | 520/540 (96.3%) |
-| ai | 638/900 (70.9%) | 1143/1720 (66.5%) | 638/900 (70.9%) | 1143/1720 (66.5%) |
-| auth | 163/790 (20.6%) | 290/1853 (15.7%) | 163/798 (20.4%) | 290/1868 (15.5%) |
+| ServerConfig | 272/274 (99.3%) | 522/542 (96.3%) | 272/274 (99.3%) | 522/542 (96.3%) |
+| ai | 666/900 (74.0%) | 1222/1688 (72.4%) | 666/900 (74.0%) | 1222/1688 (72.4%) |
+| auth | 217/804 (27.0%) | 412/1841 (22.4%) | 217/812 (26.7%) | 412/1856 (22.2%) |
 | common | 56/60 (93.3%) | 43/61 (70.5%) | 56/60 (93.3%) | 43/64 (67.2%) |
-| core | 399/1419 (28.1%) | 575/3063 (18.8%) | 399/1419 (28.1%) | 575/3063 (18.8%) |
-| db | 119/349 (34.1%) | 139/416 (33.4%) | 119/349 (34.1%) | 139/416 (33.4%) |
-| history | 64/481 (13.3%) | 125/1140 (11.0%) | 64/483 (13.3%) | 125/1140 (11.0%) |
-| http | 183/289 (63.3%) | 169/301 (56.1%) | 183/289 (63.3%) | 169/301 (56.1%) |
-| main | 0/38 (0.0%) | 0/44 (0.0%) | 0/38 (0.0%) | 0/44 (0.0%) |
+| core | 825/1479 (55.8%) | 1104/3088 (35.8%) | 825/1479 (55.8%) | 1105/3088 (35.8%) |
+| db | 161/393 (41.0%) | 192/477 (40.3%) | 161/393 (41.0%) | 192/477 (40.3%) |
+| history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/498 (21.3%) | 237/1121 (21.1%) |
+| http | 183/289 (63.3%) | 172/302 (57.0%) | 183/289 (63.3%) | 172/302 (57.0%) |
+| main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
 | net | 347/819 (42.4%) | 225/543 (41.4%) | 347/787 (44.1%) | 225/595 (37.8%) |
-| notify | 385/519 (74.2%) | 501/720 (69.6%) | 385/519 (74.2%) | 501/720 (69.6%) |
-| quota | 8/108 (7.4%) | 21/157 (13.4%) | 8/108 (7.4%) | 21/157 (13.4%) |
+| notify | 382/519 (73.6%) | 495/720 (68.8%) | 385/519 (74.2%) | 501/720 (69.6%) |
+| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 137/158 (86.7%) |
 
 ### 剩余核对
 
@@ -139,6 +140,6 @@ GCC 15.2 的两套覆盖构建各自只运行 CTest 的 `unit` 组，共 148 项
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
 - URL 校验先由 libcurl 解析整个地址，再读取协议和主机。现有配置单测验证缺失协议、缺失主机和禁用协议的输入结果。读取已解析地址时 libcurl 返回失败的防御路径仍保留在原始统计中。
 - `ChatWorkers` 的构造异常清理需要线程创建失败。当前单测覆盖正常创建后的取消和关停，尚无进程级线程创建故障用例。
-- `ChatRoutes.cc` 已排队任务的失败通知和启动前额度拒绝时的保存路径仍需独立核对。实际 SQL 提交、Redis 准入与网络连接由上表的集成用例验证。
+- `ChatRoutes.cc` 已排队任务的失败通知和启动前额度拒绝时的保存路径仍需独立核对。预估额度恢复失败和 Redis 读失败的独立逻辑由 `ChatQuota` 验证。实际 SQL 提交、Redis 准入与网络连接由上表的集成用例验证。
 - `AuthSession` 已覆盖会话鉴权、设备列表和退出设备的回包解析。`Session.cc` 调用各 Redis 脚本的执行失败、令牌续期与会话撤销需要逐项核对集成断言。
 - #101 的逐行和可达业务分支验收尚未完成。

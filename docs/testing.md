@@ -370,8 +370,11 @@ for backend in reactor proactor; do
     --exclude-throw-branches --exclude-unreachable-branches \
     --json "$build/unit-coverage.json" "$build"
   python3 -m tests.support.coverage "$build/unit-coverage.json"
+  python3 -m tests.support.coverage "$build/unit-coverage.json" --uncovered > "$build/unit-uncovered.tsv"
 done
 ```
+
+未覆盖清单按源文件和行号记录单测是否执行该行、漏掉的分支数及分支总数。结合[迁移和覆盖记录](testing-migration.md)核对依赖真实进程、数据库或内核的路径。
 
 ### 测试数据库
 
