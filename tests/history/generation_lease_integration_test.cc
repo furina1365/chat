@@ -375,7 +375,7 @@ TEST_F(GenerationLease, SigtermCancelsConcurrentCallsAndKeepsCommittedReplies)
   const auto first_id = original.Conversation("first in-flight generation");
   const auto second_id = original.Conversation("second in-flight generation");
   const auto gate = [&](const char *text) {
-    return Model(Json::array({{{"mode", "gate"}, {"partial", Json::array({text})}}}));
+    return Model(Json::array({{{"mode", "gate"}, {"partial", text}}}));
   };
   const auto first_model = gate("first partial");
   const auto second_model = gate("second partial");

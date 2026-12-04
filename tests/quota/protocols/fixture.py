@@ -9,6 +9,7 @@ import tempfile
 import threading
 
 from tests.quota.protocols.models import MessagesModel, ResponsesModel
+from tests.support import gtest
 from tests.support.http import HOST, chat_server, model_config
 from tests.support.databases import start_databases
 
@@ -44,7 +45,7 @@ def main():
     with ExitStack() as stack:
         databases = start_databases(stack)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="chat-quota-protocol-")))
-        for name, settings, gtest in (
+        for name, settings, test_filter in (
             ("standard", {}, f"{suite}QuotaTest.*"),
             ("limit", {"personal_token_quota": limit}, f"{suite}QuotaLimitTest.*"),
         ):
@@ -60,7 +61,7 @@ def main():
                         "CHAT_TEST_QUOTA_RUN": f"{args.protocol}_{name}",
                     }
                     result = gtest.run(
-                        [args.binary.resolve(), f"--gtest_filter={gtest}"], env=env, timeout=80)
+                        [args.binary.resolve(), f"--gtest_filter={test_filter}"], env=env, timeout=80)
                     failures += result.returncode != 0
     return int(bool(failures))
 
