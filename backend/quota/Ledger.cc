@@ -86,8 +86,9 @@ end
 return {view(personal_times, personal_records, tonumber(ARGV[2])),
         view(site_times, site_records, tonumber(ARGV[3]))}
 )lua";
+}
 
-Usage ParseUsage(const db::RedisReply &result, std::uint64_t limit)
+Usage detail::ParseUsage(const db::RedisReply &result, std::uint64_t limit)
 {
   const auto &fields = result.elements;
   if (fields.size() != 3 || fields[0].type != db::RedisReply::Type::Integer ||
@@ -96,7 +97,6 @@ Usage ParseUsage(const db::RedisReply &result, std::uint64_t limit)
     throw db::Error{db::ErrorCode::Internal, "Invalid token quota totals", 0, {}, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Redis};
   return {static_cast<std::uint64_t>(fields[0].integer), limit, fields[1].integer > 0,
           fields[2].integer ? std::optional<std::int64_t>(fields[2].integer) : std::nullopt};
-}
 }
 
 Ledger::Ledger(db::Redis &redis, std::string key_namespace, std::uint64_t personal_limit,
@@ -147,7 +147,7 @@ UsageSnapshot Ledger::Read(std::uint64_t user, bool estimate_recovery) const
       if (revision != pending_revision_) continue;
     }
     if (result.elements.size() == 2)
-      return {ParseUsage(result.elements[0], personal_limit_), ParseUsage(result.elements[1], site_limit_)};
+      return {detail::ParseUsage(result.elements[0], personal_limit_), detail::ParseUsage(result.elements[1], site_limit_)};
     if (result.type != db::RedisReply::Type::Array || !result.elements.empty())
       throw db::Error{db::ErrorCode::Internal, "Invalid token quota totals", 0, {}, CHAT_NOTIFY_LOC, notify::ErrorOrigin::Redis};
   }

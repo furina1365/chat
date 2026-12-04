@@ -1,4 +1,5 @@
 #include "db/MySql.hpp"
+#include "MySqlSupport.hpp"
 #include "Support.hpp"
 #include "Pool.hpp"
 #include <soci/soci.h>
@@ -23,56 +24,14 @@ void InitThread()
   };
   thread_local Thread thread;
 }
-bool Lost(unsigned int code) { return code == 2006 || code == 2013 || code == 2055; }
-Error MakeMySqlError(ErrorCode code, std::string message, notify::SourceLocation location,
-                     unsigned int native_code = 0, std::string sql_state = {})
-{
-  return Error{code, std::move(message), native_code, std::move(sql_state), location, notify::ErrorOrigin::MySql};
-}
+using detail::MakeMySqlError;
+using detail::Placeholders;
+using detail::QuoteOption;
+
 Error SqlError(const soci::mysql_soci_error &error, bool write, notify::SourceLocation location)
 {
-  auto code = static_cast<unsigned int>(error.get_backend_error_code());
-  auto type = Lost(code) ? (write ? ErrorCode::OutcomeUnknown : ErrorCode::Unavailable)
-                        : code == 1062 ? ErrorCode::Conflict
-                        : code == 1205 || code == 3024 ? ErrorCode::Timeout : ErrorCode::Query;
-  return MakeMySqlError(type, "MySQL 操作失败", location, code);
-}
-std::string QuoteOption(const std::string &value)
-{
-  std::string quoted = "'";
-  for (char c : value)
-  {
-    if (c == '\0') throw std::invalid_argument("MySQL connection configuration must not contain NUL");
-    if (c == '\'' || c == '\\') quoted += '\\';
-    quoted += c;
-  }
-  return quoted + '\'';
-}
-// 保留调用方的 ? 参数约定；值交给 SOCI use()，不拼接到 SQL 中。
-std::string Placeholders(const std::string &sql, std::size_t expected)
-{
-  std::string result;
-  std::size_t count = 0;
-  char quote = 0;
-  for (std::size_t i = 0; i < sql.size(); ++i)
-  {
-    char c = sql[i];
-    if (quote)
-    {
-      result += c;
-      if (c == '\\' && i + 1 < sql.size()) result += sql[++i];
-      else if (c == quote)
-      {
-        if (i + 1 < sql.size() && sql[i + 1] == quote) result += sql[++i];
-        else quote = 0;
-      }
-    }
-    else if (c == '\'' || c == '"' || c == '`') { quote = c; result += c; }
-    else if (c == '?') result += ":p" + std::to_string(count++);
-    else result += c;
-  }
-  if (count != expected) throw MakeMySqlError(ErrorCode::InvalidArgument, "SQL 占位参数数量不符", CHAT_NOTIFY_LOC);
-  return result;
+  const auto code = static_cast<unsigned int>(error.get_backend_error_code());
+  return MakeMySqlError(detail::ClassifyMySqlError(code, write), "MySQL 操作失败", location, code);
 }
 
 class Statement
@@ -164,7 +123,7 @@ struct MySql::Connection::Impl
   }
   Error Failure(const soci::mysql_soci_error &error, bool write, notify::SourceLocation location)
   {
-    if (Lost(error.get_backend_error_code())) lease.healthy = false;
+    if (detail::MySqlConnectionLost(error.get_backend_error_code())) lease.healthy = false;
     auto result = SqlError(error, write, location);
     auto *backend = static_cast<soci::mysql_session_backend *>(lease.handle->get_backend());
     result.sql_state = mysql_sqlstate(backend->conn_);

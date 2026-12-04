@@ -1,4 +1,5 @@
 #include "db/Types.hpp"
+#include "db/src/MySqlSupport.hpp"
 #include "db/src/Pool.hpp"
 #include "db/src/Support.hpp"
 
@@ -36,6 +37,39 @@ TEST(DatabaseResult, CanReadNullableRowsAndPropagateTypedErrors)
   EXPECT_THROW(db::Number(row, 2), std::invalid_argument);
   EXPECT_EQ(db::Take(db::Result<int>{8}), 8);
   EXPECT_THROW(db::Take(db::Result<int>{db::Error{ErrorCode::Unavailable, "Test error"}}), db::Error);
+}
+
+TEST(MySqlArguments, EscapesQuotesAndBackslashesInConnectionOptions)
+{
+  using db::detail::QuoteOption;
+  EXPECT_EQ(QuoteOption(""), "''");
+  EXPECT_EQ(QuoteOption("fixture database"), "'fixture database'");
+  EXPECT_EQ(QuoteOption(R"(it's\fixture)"), R"('it\'s\\fixture')");
+  EXPECT_THROW(QuoteOption(std::string("one\0two", 7)), std::invalid_argument);
+}
+
+TEST(MySqlArguments, CountsOnlyQuestionMarksOutsideQuotedSql)
+{
+  using db::detail::Placeholders;
+  EXPECT_EQ(Placeholders("SELECT 1", 0), "SELECT 1");
+  const auto query = R"sql(SELECT ?, '?', "?", `?`, 'a''?b', 'a\'?b', ?)sql";
+  EXPECT_EQ(Placeholders(query, 2), R"sql(SELECT :p0, '?', "?", `?`, 'a''?b', 'a\'?b', :p1)sql");
+  EXPECT_THROW(Placeholders(query, 1), db::Error);
+  EXPECT_THROW(Placeholders(query, 3), db::Error);
+}
+
+TEST(MySqlErrors, DistinguishesTransportFailuresFromFailedStatements)
+{
+  using db::detail::ClassifyMySqlError;
+  for (unsigned int code : {2006, 2013, 2055})
+  {
+    EXPECT_EQ(ClassifyMySqlError(code, false), ErrorCode::Unavailable);
+    EXPECT_EQ(ClassifyMySqlError(code, true), ErrorCode::OutcomeUnknown);
+  }
+  EXPECT_EQ(ClassifyMySqlError(1062, true), ErrorCode::Conflict);
+  EXPECT_EQ(ClassifyMySqlError(1205, true), ErrorCode::Timeout);
+  EXPECT_EQ(ClassifyMySqlError(3024, false), ErrorCode::Timeout);
+  EXPECT_EQ(ClassifyMySqlError(1064, false), ErrorCode::Query);
 }
 
 TEST(ConnectionPool, RejectsEmptyCapacityAndNonpositiveWait)
