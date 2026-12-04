@@ -59,7 +59,7 @@
 | CHAT-11–13 | `integration.net.disconnect`、`integration.chat.continue_reply`、`integration.history.generation_lease` | 完成回复后跨实例读取的独立断言 |
 | CHAT-14 | 新增 `integration.history.progress` 验证分页和排序 | 浏览器遍历时去重 |
 | CHAT-15–17 | 新增 `integration.core.api` 验证标题、会话 ID、分页、聊天输入及动作互斥；`integration.chat.continue_reply` 验证续写版本 | 成功生成时的精确正文上限 |
-| CHAT-18 | `integration.chat.continue_reply` 大历史用例、`integration.ai.context_limit` 上游错误用例 | 三种本地上下文限制各自的边界 |
+| CHAT-18 | 新增 `integration.chat.model_restore` 验证 240 KiB 用户正文、4 MiB 助手正文和 200 条分支边界，`integration.ai.context_limit` 验证上游上下文错误 | |
 | CHAT-19 | 新增 `integration.history.progress` 直接调 History 验证 2、1、3、终态、租约过期及新任务接管 | |
 | AI-01–02 | 新增 `unit.SseParserTest.*`，覆盖拆包、换行、UTF-8、BOM、多行与注释 | |
 | AI-03–05 | 新增 `integration.protocol.*`；`integration.chat.first_output`、`integration.chat.stream_limits`、`integration.net.sse_idle` | |
@@ -70,7 +70,7 @@
 | CFG-01、CFG-03 | 新增 `unit.ServerConfigTest.*`、`unit.ModelManagerTest.*`；`integration.auth.registration` | |
 | CFG-02、CFG-04 | 新增 `integration.config.startup`，进程启动、绑定、MySQL、Redis、表结构和 io_uring | |
 | UI-01、UI-03–05 | `browser.account_switch`、`browser.chat_credential`、`browser.model_restore` | 部分手工交互、其他标签页 |
-| UI-02、UI-06–11 | `browser.chat_rendering` 验证 Enter、模拟输入法事件、流式与加载渲染、Markdown、内容净化及窄屏。其他入口覆盖错误反馈、草稿和会话失效 | 操作系统输入法实测、窄屏超宽内容及网络中断恢复的独立场景 |
+| UI-02、UI-06–11 | `browser.chat_rendering` 验证 Enter、模拟输入法事件、流式与加载渲染、Markdown、内容净化及窄屏。`browser.account_switch` 覆盖邮箱验证页面和设备撤销，其他入口覆盖错误反馈、草稿和会话失效 | 操作系统输入法实测、窄屏超宽内容及网络中断恢复的独立场景 |
 | FAIL-01–03 | `integration.notify.infra`、`integration.notify.chat_save_failure`、`integration.net.disconnect`、`integration.auth.account_switch` | 数据库故障之后所有操作的恢复验证 |
 | FAIL-04–05 | `integration.net.sse_idle`、`integration.net.disconnect`、`integration.history.generation_lease`、`integration.notify.webhook` | 多个在途请求同时终止后的完整历史核对 |
 | FAIL-06 | `integration.net.disconnect`、`integration.http.transport` | 高频连接压力与资源趋势 |

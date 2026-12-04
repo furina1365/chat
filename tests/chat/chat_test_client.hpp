@@ -134,10 +134,10 @@ public:
   Json Latest(const std::string &conversation) const
   { return History(conversation).at("messages").back(); }
 
-  Json Settled(const std::string &conversation) const
+  Json Settled(const std::string &conversation, std::chrono::milliseconds timeout = std::chrono::seconds(3)) const
   {
     using namespace std::chrono_literals;
-    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
     do
     {
       auto saved = History(conversation);
@@ -145,7 +145,7 @@ public:
         return saved;
       std::this_thread::sleep_for(50ms);
     } while (std::chrono::steady_clock::now() < deadline);
-    throw std::runtime_error("history did not record the terminal state within three seconds");
+    throw std::runtime_error("history did not record the terminal state within " + std::to_string(timeout.count()) + " ms");
   }
 
 private:

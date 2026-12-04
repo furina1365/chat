@@ -339,7 +339,7 @@ ctest --test-dir build-reactor -L '^database$' --output-on-failure
 ctest --test-dir build-reactor -L '^release$' --output-on-failure
 ```
 
-用 `ctest --test-dir build-reactor -N` 列出用例，用 `-R '^integration\.net\.sse_idle$'` 运行单组。调试单个旧场景时，可通过对应的 Python 模块传入 `--case`。例如 `python3 -m tests.net.sse_idle_timeout --reactor build-reactor/server --case model-timeout`。在测试构建中，`unit` 标签上的 GoogleTest 组件用例无需启动数据库或服务。
+用 `ctest --test-dir build-reactor -N` 列出用例，用 `-R '^integration\.net\.sse_idle$'` 运行单组。调试单个超时场景时可运行 `python3 -m tests.net.sse_idle_fixture --server build-reactor/server build-reactor/chat_sse_idle_tests --case model-timeout`。在测试构建中，`unit` 标签上的 GoogleTest 组件用例无需启动数据库或服务。
 
 ### 浏览器
 

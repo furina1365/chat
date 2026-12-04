@@ -33,13 +33,7 @@ endfunction()
 
 chat_python_test(database.isolation "database" 210 tests.database.regression_databases)
 chat_python_test(release.docker "release" 60 tests.release.docker_release -v)
-chat_backend_regression(chat.model_restore chat 120 tests.chat.conversation_model_restore)
-chat_backend_regression(chat.stream_limits chat 120 tests.chat.stream_size_limits)
-chat_backend_regression(auth.registration auth 200 tests.auth.register_turnstile)
-chat_backend_regression(auth.login auth 200 tests.auth.user_login_turnstile --case http)
 chat_backend_regression(auth.credential auth 210 tests.auth.chat_credential)
-chat_backend_regression(auth.account_switch auth 150 tests.auth.account_switch)
-chat_backend_regression(notify.webhook notify 180 tests.notify.webhook_notifications)
 chat_backend_regression(notify.infra notify 210 tests.notify.webhook_notifications_infra)
 chat_backend_regression(notify.chat notify 210 tests.notify.webhook_notifications_chat)
 chat_backend_regression(notify.chat_save_failure notify 180 tests.notify.webhook_notifications_chat
@@ -59,10 +53,29 @@ chat_python_test(integration.chat.first_output "integration;chat" 150 tests.chat
 chat_test_executable(chat_continue_reply_tests chat/continue_reply_integration_test.cc)
 chat_python_test(integration.chat.continue_reply "integration;chat" 180 tests.chat.continue_reply_fixture
   --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_continue_reply_tests>")
+chat_test_executable(chat_stream_limit_tests chat/stream_size_limits_integration_test.cc)
+chat_python_test(integration.chat.stream_limits "integration;chat" 120 tests.chat.stream_size_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_stream_limit_tests>")
+chat_test_executable(chat_model_restore_tests chat/model_restore_integration_test.cc)
+chat_python_test(integration.chat.model_restore "integration;chat" 120 tests.chat.model_restore_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_model_restore_tests>")
 
 chat_test_executable(chat_admin_turnstile_tests auth/admin_turnstile_integration_test.cc)
 chat_python_test(integration.auth.admin_login "integration;auth" 120 tests.auth.admin_turnstile_fixture
   --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_admin_turnstile_tests>")
+chat_test_executable(chat_user_login_turnstile_tests auth/user_login_turnstile_integration_test.cc)
+chat_python_test(integration.auth.login "integration;auth" 120 tests.auth.user_login_turnstile_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_user_login_turnstile_tests>")
+chat_test_executable(chat_registration_tests auth/registration_integration_test.cc)
+chat_python_test(integration.auth.registration "integration;auth" 200 tests.auth.registration_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_registration_tests>")
+chat_test_executable(chat_account_switch_tests auth/account_switch_integration_test.cc)
+chat_python_test(integration.auth.account_switch "integration;auth" 150 tests.auth.account_switch_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_account_switch_tests>")
+
+chat_test_executable(chat_webhook_tests notify/webhook_notifications_integration_test.cc)
+chat_python_test(integration.notify.webhook "integration;notify" 180 tests.notify.webhook_fixture
+  --server "$<TARGET_FILE:server>" --backend "${NET_BACKEND}" "$<TARGET_FILE:chat_webhook_tests>")
 
 chat_test_executable(chat_history_tests
   history/history_integration_test.cc
@@ -144,7 +157,7 @@ if(CHAT_TEST_CHROMIUM)
   endfunction()
 
   chat_browser_test(account_switch auth tests.auth.account_switch
-    --browser-only --chromium "${CHAT_TEST_CHROMIUM}")
+    --chromium "${CHAT_TEST_CHROMIUM}")
   chat_browser_test(admin_turnstile auth tests.auth.admin_turnstile
     --browser "${CHAT_TEST_CHROMIUM}")
   chat_browser_test(chat_credential auth tests.auth.chat_credential_browser
@@ -153,8 +166,8 @@ if(CHAT_TEST_CHROMIUM)
     --case browser --browser "${CHAT_TEST_CHROMIUM}")
   chat_browser_test(model_restore chat tests.chat.conversation_model_restore
     --browser-only --chromium "${CHAT_TEST_CHROMIUM}")
-  chat_browser_test(stream_limits chat tests.chat.stream_size_limits
-    --case refusal-at-text-limit --chromium "${CHAT_TEST_CHROMIUM}")
+  chat_python_test(browser.stream_limits "browser;chat" 120 tests.chat.stream_size_fixture
+    --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}")
   chat_python_test(browser.chat_rendering "browser;chat" 120 tests.chat.browser_rendering
     --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}")
 endif()

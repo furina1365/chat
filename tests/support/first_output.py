@@ -1,10 +1,6 @@
 from http.server import BaseHTTPRequestHandler
 import json
 import select
-from tests.support import http as SUITE
-HOST = SUITE.HOST
-require = SUITE.require
-wait_for = SUITE.wait_for
 
 
 MODEL_CASES = {
@@ -80,14 +76,3 @@ class Model(BaseHTTPRequestHandler):
         while not self.server.stopping.is_set():
             if select.select([self.connection], [], [], 0.02)[0] and not self.connection.recv(1):
                 return
-
-
-def history(chat, conversation):
-    return chat.api(f"/api/conversation?id={conversation}", 200)[0]
-
-
-def settled_history(chat, conversation):
-    def finished():
-        data = history(chat, conversation)
-        return data if data["conversation"]["active_message_id"] is None else None
-    return wait_for("history to record the terminal state", 3, finished)

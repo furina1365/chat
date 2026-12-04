@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Verify conversation model & reasoning-effort persistence across API and Chromium."""
+"""Run the conversation model and reasoning-effort browser regressions."""
 
 from tests.support import http as SSE
+from tests.chat.model_restore_fixture import PRIMARY_MODELS, make_models, upstream_server
 
 import argparse
 from contextlib import ExitStack
 from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -20,317 +20,10 @@ require = SSE.require
 PASSWORD = "model-restore-regression-password"
 
 
-class MockUpstream(BaseHTTPRequestHandler):
-    def log_message(self, *_):
-        pass
-
-    def do_POST(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        body = self.rfile.read(length)
-        if self.path == "/control/release-slow":
-            self.server.slow_release.set()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", "11")
-            self.end_headers()
-            self.wfile.write(b'{"ok":true}')
-            return
-
-        if self.path not in ("/v1/chat/completions", "/v1/responses"):
-            self.send_error(404)
-            return
-
-        payload = json.loads(body)
-        if self.path == "/v1/chat/completions":
-            last_user = next(
-                (m["content"] for m in reversed(payload.get("messages", [])) if m.get("role") == "user"),
-                "",
-            )
-        else:
-            inputs = payload.get("input", [])
-            last_user = ""
-            for item in reversed(inputs):
-                if isinstance(item, dict) and item.get("role") == "user":
-                    content = item.get("content", "")
-                    if isinstance(content, str):
-                        last_user = content
-                        break
-                    if isinstance(content, list):
-                        last_user = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-                        break
-
-        record = {
-            "path": self.path,
-            "model": payload.get("model"),
-            "reasoning_effort": payload.get("reasoning_effort"),
-            "last_user": last_user,
-        }
-        with self.server.lock:
-            self.server.calls.append(record)
-
-        if "trigger-fail" in last_user:
-            error_body = b'{"error":{"message":"simulated upstream failure"}}'
-            self.send_response(500)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(error_body)))
-            self.end_headers()
-            self.wfile.write(error_body)
-            return
-
-        if "fail-once" in last_user and payload.get("model") == "deepseek-v4-pro":
-            should_fail = False
-            with self.server.lock:
-                if last_user not in self.server.failed_once:
-                    self.server.failed_once.add(last_user)
-                    should_fail = True
-            if should_fail:
-                error_body = b'{"error":{"message":"simulated transient failure"}}'
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(error_body)))
-                self.end_headers()
-                self.wfile.write(error_body)
-                return
-
-        effort_tag = payload.get("reasoning_effort") or "none"
-        reply_text = f"reply[{payload.get('model')}|{effort_tag}]: {last_user}"
-        stream = bool(payload.get("stream"))
-
-        if not stream:
-            if self.path == "/v1/chat/completions":
-                reply = json.dumps({
-                    "choices": [{"message": {"content": reply_text}, "finish_reason": "stop"}]
-                }).encode()
-            else:
-                reply = json.dumps({
-                    "status": "completed",
-                    "output": [{"type": "message", "content": [{"type": "output_text", "text": reply_text}]}],
-                }).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(reply)))
-            self.end_headers()
-            self.wfile.write(reply)
-            return
-
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
-        try:
-            if self.path == "/v1/chat/completions":
-                if "slow-generate" in last_user:
-                    self.wfile.write(
-                        f'data: {json.dumps({"choices": [{"delta": {"content": "working..."}}]})}\n\n'.encode()
-                    )
-                    self.wfile.flush()
-                    self.server.slow_started.set()
-                    self.server.slow_release.wait(timeout=20)
-                self.wfile.write(
-                    f'data: {json.dumps({"choices": [{"delta": {"content": reply_text}, "finish_reason": "stop"}]})}\n\n'.encode()
-                )
-                self.wfile.write(b"data: [DONE]\n\n")
-                self.wfile.flush()
-            else:
-                self.wfile.write(
-                    f'event: response.output_text.delta\ndata: {json.dumps({"type": "response.output_text.delta", "delta": reply_text})}\n\n'.encode()
-                )
-                self.wfile.write(
-                    f'event: response.completed\ndata: {json.dumps({"type": "response.completed", "response": {"status": "completed"}})}\n\n'.encode()
-                )
-                self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-
-
-def make_models(upstream_port, specs):
-    return [
-        {
-            "provider": provider,
-            "model": model,
-            "api": api,
-            "base_url": f"http://{HOST}:{upstream_port}/v1",
-            "api_key": "model-restore-regression",
-        }
-        for provider, model, api in specs
-    ]
-
-
-def assert_message_model(message, expected_provider, expected_model, expected_effort=None):
-    if expected_provider is None:
-        for field in ("provider", "model", "reasoning_effort"):
-            require(field not in message, f"expected {field} to be omitted, got {message}")
-        return
-    require(message.get("provider") == expected_provider, f"expected provider {expected_provider!r}, got {message}")
-    require(message.get("model") == expected_model, f"expected model {expected_model!r}, got {message}")
-    if expected_effort is None:
-        require("reasoning_effort" not in message, f"expected reasoning_effort omitted, got {message}")
-    else:
-        require(message.get("reasoning_effort") == expected_effort,
-                f"expected reasoning_effort {expected_effort!r}, got {message}")
-
-
-def verify_api_contract(chat, upstream, databases):
-    conv, _ = chat.api("/api/conversations", 201, {"title": "API contract"})
-    conv_id = conv["conversation"]["id"]
-
-    # 1. Plain model without reasoning effort
-    r1, _ = chat.api("/api/chat", 200, {
-        "conversation_id": conv_id,
-        "request_id": uuid.uuid4().hex,
-        "provider": "openai",
-        "model": "gpt-alt",
-        "stream": False,
-        "content": "hello plain",
-    })
-    user_id = r1["user_message_id"]
-    a1_id = r1["assistant_message_id"]
-
-    view, _ = chat.api(f"/api/conversation?id={conv_id}", 200)
-    require(len(view["messages"]) == 2, f"expected 2 messages, got {view}")
-    assert_message_model(view["messages"][0], None, None)
-    assert_message_model(view["messages"][1], "openai", "gpt-alt", None)
-
-    page, _ = chat.api(f"/api/conversation/messages?conversation_id={conv_id}", 200)
-    by_id = {m["id"]: m for m in page["items"]}
-    assert_message_model(by_id[user_id], None, None)
-    assert_message_model(by_id[a1_id], "openai", "gpt-alt", None)
-
-    ctx, _ = chat.api(f"/api/conversation/context?conversation_id={conv_id}&last_message_id={a1_id}", 200)
-    assert_message_model(ctx["items"][0], None, None)
-    assert_message_model(ctx["items"][1], "openai", "gpt-alt", None)
-
-    # 2. Regenerate with reasoning-effort model (Max) & switch branches via /api/conversation/select
-    r2, _ = chat.api("/api/chat", 200, {
-        "conversation_id": conv_id,
-        "request_id": uuid.uuid4().hex,
-        "provider": "deepseek",
-        "model": "deepseek-v4-pro",
-        "reasoning_effort": "max",
-        "stream": False,
-        "regenerate_message_id": user_id,
-    })
-    a2_id = r2["assistant_message_id"]
-
-    view2, _ = chat.api(f"/api/conversation?id={conv_id}", 200)
-    assert_message_model(view2["messages"][0], None, None)
-    assert_message_model(view2["messages"][1], "deepseek", "deepseek-v4-pro", "max")
-
-    sel1, _ = chat.api("/api/conversation/select", 200, {"conversation_id": conv_id, "message_id": a1_id})
-    assert_message_model(sel1["messages"][0], None, None)
-    assert_message_model(sel1["messages"][1], "openai", "gpt-alt", None)
-
-    sel2, _ = chat.api("/api/conversation/select", 200, {"conversation_id": conv_id, "message_id": a2_id})
-    assert_message_model(sel2["messages"][1], "deepseek", "deepseek-v4-pro", "max")
-
-    page2, _ = chat.api(f"/api/conversation/messages?conversation_id={conv_id}", 200)
-    by_id2 = {m["id"]: m for m in page2["items"]}
-    assert_message_model(by_id2[user_id], None, None)
-    assert_message_model(by_id2[a1_id], "openai", "gpt-alt", None)
-    assert_message_model(by_id2[a2_id], "deepseek", "deepseek-v4-pro", "max")
-
-    ctx2, _ = chat.api(f"/api/conversation/context?conversation_id={conv_id}&last_message_id={a2_id}", 200)
-    assert_message_model(ctx2["items"][1], "deepseek", "deepseek-v4-pro", "max")
-
-    # 3. Failed assistant message retains recorded model & effort
-    fail_conv, _ = chat.api("/api/conversations", 201, {"title": "Failed reply"})
-    fail_id = fail_conv["conversation"]["id"]
-    chat.api("/api/chat", 502, {
-        "conversation_id": fail_id,
-        "request_id": uuid.uuid4().hex,
-        "provider": "deepseek",
-        "model": "deepseek-v4-flash",
-        "reasoning_effort": "max",
-        "stream": False,
-        "content": "trigger-fail",
-    })
-    fail_view, _ = chat.api(f"/api/conversation?id={fail_id}", 200)
-    require(fail_view["messages"][-1]["state"] == "failed", f"expected failed state, got {fail_view}")
-    assert_message_model(fail_view["messages"][-1], "deepseek", "deepseek-v4-flash", "max")
-
-    # 4. Generating and interrupted assistant message retain recorded model & effort
-    upstream.slow_started.clear()
-    upstream.slow_release.clear()
-    gen_conv, _ = chat.api("/api/conversations", 201, {"title": "Generating reply"})
-    gen_id = gen_conv["conversation"]["id"]
-    req_id = uuid.uuid4().hex
-
-    def stream_slow():
-        conn = HTTPConnection(HOST, chat.port, timeout=15)
-        try:
-            conn.request("POST", "/api/chat", json.dumps({
-                "conversation_id": gen_id,
-                "request_id": req_id,
-                "provider": "deepseek",
-                "model": "deepseek-v4-pro",
-                "reasoning_effort": "max",
-                "stream": True,
-                "content": "slow-generate api",
-            }), {"Cookie": chat.cookie, "X-Chat-Request": "1", "Content-Type": "application/json"})
-            resp = conn.getresponse()
-            resp.read()
-        except OSError:
-            pass
-        finally:
-            conn.close()
-
-    worker = threading.Thread(target=stream_slow, daemon=True)
-    worker.start()
-    try:
-        require(upstream.slow_started.wait(timeout=5), "slow upstream did not start")
-        gen_view, _ = chat.api(f"/api/conversation?id={gen_id}", 200)
-        require(gen_view["messages"][-1]["state"] == "generating", f"expected generating state, got {gen_view}")
-        assert_message_model(gen_view["messages"][-1], "deepseek", "deepseek-v4-pro", "max")
-
-        chat.api("/api/chat/stop", 200, {"conversation_id": gen_id, "request_id": req_id})
-        upstream.slow_release.set()
-        worker.join(timeout=5)
-        SSE.wait_for("interrupted state", 5, lambda: (
-            chat.api(f"/api/conversation?id={gen_id}", 200)[0]["messages"][-1]["state"] == "interrupted"
-        ))
-        int_view, _ = chat.api(f"/api/conversation?id={gen_id}", 200)
-        assert_message_model(int_view["messages"][-1], "deepseek", "deepseek-v4-pro", "max")
-    finally:
-        upstream.slow_release.set()
-        worker.join(timeout=5)
-
-    # 5. Legacy assistant message without model columns omits provider/model/reasoning_effort across all 4 endpoints
-    legacy_conv, _ = chat.api("/api/conversations", 201, {"title": "Legacy history"})
-    legacy_id = legacy_conv["conversation"]["id"]
-    leg_r, _ = chat.api("/api/chat", 200, {
-        "conversation_id": legacy_id,
-        "request_id": uuid.uuid4().hex,
-        "provider": "openai",
-        "model": "gpt-alt",
-        "stream": False,
-        "content": "legacy question",
-    })
-    leg_a_id = leg_r["assistant_message_id"]
-    databases.mysql(
-        f"UPDATE messages SET model_provider=NULL, model_name=NULL, reasoning_effort=NULL WHERE id={int(leg_a_id)};",
-    )
-    leg_view, _ = chat.api(f"/api/conversation?id={legacy_id}", 200)
-    assert_message_model(leg_view["messages"][0], None, None)
-    assert_message_model(leg_view["messages"][1], None, None)
-    leg_sel, _ = chat.api("/api/conversation/select", 200, {"conversation_id": legacy_id, "message_id": leg_a_id})
-    assert_message_model(leg_sel["messages"][1], None, None)
-    leg_page, _ = chat.api(f"/api/conversation/messages?conversation_id={legacy_id}", 200)
-    for item in leg_page["items"]:
-        assert_message_model(item, None, None)
-    leg_ctx, _ = chat.api(f"/api/conversation/context?conversation_id={legacy_id}&last_message_id={leg_a_id}", 200)
-    for item in leg_ctx["items"]:
-        assert_message_model(item, None, None)
-
-
 def run_browser_flows(binary, backend_name, upstream, databases, chromium):
     with upstream.lock:
         upstream.calls.clear()
         upstream.failed_once.clear()
-    primary_specs = [
-        ("alpha", "default-plain", "openai-completions"),
-        ("openai", "gpt-alt", "openai-completions"),
-        ("deepseek", "deepseek-v4-pro", "openai-completions"),
-        ("deepseek", "deepseek-v4-flash", "openai-completions"),
-    ]
     # Phase 1: full multi-model browser flow (reload, follow-up, regenerate, max effort, multi-conv, branches, race, polling)
     username = f"restore_{uuid.uuid4().hex[:12]}"
     namespace = f"{databases.namespace}:restore:{uuid.uuid4().hex}"
@@ -339,7 +32,7 @@ def run_browser_flows(binary, backend_name, upstream, databases, chromium):
     saved_state = {}
     with SSE.chat_server(
         binary, upstream, databases,
-        models=make_models(upstream.server_port, primary_specs),
+        models=make_models(upstream.server_port, PRIMARY_MODELS),
         namespace=namespace,
         serve_frontend=True,
     ) as chat:
@@ -467,39 +160,13 @@ def run_browser_flows(binary, backend_name, upstream, databases, chromium):
     print(f"PASS {backend_name}/browser-model-restore", flush=True)
 
 
-def run_backend(backend_name, binary, upstream, databases, chromium):
-    reported = subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip()
-    require(reported == backend_name, f"expected {backend_name} binary, got {reported!r}")
-
-    primary_specs = [
-        ("alpha", "default-plain", "openai-completions"),
-        ("openai", "gpt-alt", "openai-completions"),
-        ("deepseek", "deepseek-v4-pro", "openai-completions"),
-        ("deepseek", "deepseek-v4-flash", "openai-completions"),
-    ]
-    with SSE.chat_server(
-        binary, upstream, databases,
-        models=make_models(upstream.server_port, primary_specs),
-    ) as chat:
-        verify_api_contract(chat, upstream, databases)
-    print(f"PASS {backend_name}/api-history-model-fields", flush=True)
-
-    if chromium:
-        run_browser_flows(binary, backend_name, upstream, databases, chromium)
-    else:
-        print(f"SKIP {backend_name}/browser-model-restore (pass --chromium to run browser tests)", flush=True)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reactor", type=Path)
     parser.add_argument("--proactor", type=Path)
-    parser.add_argument("--chromium", default=None,
-                        help="path to Chromium/Chrome binary to also run browser regressions (requires playwright-core on NODE_PATH)")
-    parser.add_argument("--browser-only", action="store_true", help="skip the HTTP regression")
+    parser.add_argument("--chromium", required=True, help="Chromium/Chrome executable")
+    parser.add_argument("--browser-only", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.browser_only and not args.chromium:
-        parser.error("--browser-only requires --chromium")
     binaries = [(name, binary.resolve()) for name, binary in
                 (("reactor", args.reactor), ("proactor", args.proactor)) if binary]
     if not binaries:
@@ -507,22 +174,12 @@ def main():
 
     with ExitStack() as stack:
         databases = SSE.start_databases(stack)
-        upstream = stack.enter_context(ThreadingHTTPServer((HOST, 0), MockUpstream))
-        upstream.lock = threading.Lock()
-        upstream.calls = []
-        upstream.failed_once = set()
-        upstream.slow_started = threading.Event()
-        upstream.slow_release = threading.Event()
-        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
-        thread.start()
-        stack.callback(thread.join)
-        stack.callback(upstream.shutdown)
+        upstream = stack.enter_context(upstream_server(databases))
 
         for name, binary in binaries:
-            if args.browser_only:
-                run_browser_flows(binary, name, upstream, databases, args.chromium)
-            else:
-                run_backend(name, binary, upstream, databases, args.chromium)
+            actual = subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip()
+            require(actual == name, f"expected {name} binary, got {actual!r}")
+            run_browser_flows(binary, name, upstream, databases, args.chromium)
 
 
 if __name__ == "__main__":

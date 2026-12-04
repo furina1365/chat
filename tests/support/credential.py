@@ -38,6 +38,28 @@ class Siteverify(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(data).encode())
 
 
+class ControlledSiteverify(Siteverify):
+    """Expose test-only observations and actions beside the loopback Siteverify endpoint."""
+
+    def do_POST(self):
+        if self.path != "/fixture":
+            super().do_POST()
+            return
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        try:
+            result = self.server.control(request)
+            status = 200
+        except Exception as error:
+            result = {"error": str(error)}
+            status = 500
+        encoded = json.dumps(result).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+
 def configuration(databases, model, *, enabled=True, ttl=30, uses=2):
     config = REGISTRATION.enabled_config(databases)
     config["auth"]["turnstile"].update(enabled=enabled, chat={
