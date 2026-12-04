@@ -146,6 +146,8 @@ chat_test_executable(chat_api_tests core/api_integration_test.cc)
 chat_python_test(integration.core.api "integration;core;auth;chat" 150 tests.support.run_with_server
   --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_api_tests>"
   --gtest_filter=AccountHttp.*:ApiHttp.*:ChatHttp.*)
+chat_python_test(integration.auth.admin_accounts "integration;auth;core" 90 tests.support.run_with_server
+  --admin --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_api_tests>" --gtest_filter=AdminHttp.*)
 chat_python_test(integration.core.multi_instance "integration;core;auth;chat" 150 tests.support.run_with_server
   --peer --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_api_tests>" --gtest_filter=MultiInstanceHttp.*)
 chat_python_test(integration.auth.session_expiry "integration;auth" 90 tests.support.run_with_server

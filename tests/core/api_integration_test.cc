@@ -1,9 +1,12 @@
+#include "ServerConfig.hpp"
+#include "db/src/Support.hpp"
 #include "support/http_client.hpp"
 
 #include <gtest/gtest.h>
 
 #include <chrono>
 #include <cstdlib>
+#include <limits>
 #include <set>
 #include <string>
 #include <thread>
@@ -38,6 +41,165 @@ Response Login(Session &session, const std::string &name, const std::string &sec
   return response;
 }
 
+class AdminHttp : public testing::Test
+{
+protected:
+  void SetUp() override
+  {
+    const auto *configured = std::getenv("CHAT_TEST_ADMIN_PASSWORD");
+    ASSERT_NE(configured, nullptr);
+    password_ = configured;
+  }
+
+  Response LoginAdmin(Session &session, const std::string &secret) const
+  {
+    const auto response = session.Post("/api/admin/login", {{"password", secret}});
+    if (response.status == 200) session.SaveCookie(response);
+    return response;
+  }
+
+  std::string password_;
+};
+
+TEST_F(AdminHttp, KeepsUserSessionsSeparateAndRevokesTheAdminSessionOnLogout)
+{
+  Session user, admin;
+  ExpectError(admin.Get("/api/admin/me"), 401, "unauthenticated");
+  const auto wrong = LoginAdmin(admin, "incorrect fixture administrator password");
+  ExpectError(wrong, 401, "invalid_credentials");
+  EXPECT_TRUE(wrong.Header("Set-Cookie").empty());
+
+  ASSERT_EQ(Register(user, "admin_session_user").status, 201);
+  ExpectError(user.Get("/api/admin/users"), 401, "unauthenticated");
+  const auto login = LoginAdmin(admin, password_);
+  ASSERT_EQ(login.status, 200) << login.body;
+  EXPECT_NE(login.Header("Set-Cookie").find("_admin="), std::string::npos);
+  EXPECT_NE(login.Header("Set-Cookie").find("Max-Age=3600"), std::string::npos);
+  EXPECT_EQ(admin.Get("/api/admin/me").status, 200);
+  ExpectError(admin.Get("/api/auth/me"), 401, "unauthenticated");
+
+  const auto logout = admin.Post("/api/admin/logout", json::object());
+  ASSERT_EQ(logout.status, 200) << logout.body;
+  const auto last_cookie = logout.headers.rfind("\r\nSet-Cookie: ");
+  ASSERT_NE(last_cookie, std::string::npos);
+  const auto cookie_end = logout.headers.find("\r\n", last_cookie + 2);
+  EXPECT_NE(logout.headers.substr(last_cookie, cookie_end - last_cookie).find("_admin=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"),
+            std::string::npos);
+  ExpectError(admin.Get("/api/admin/me"), 401, "unauthenticated");
+  EXPECT_EQ(user.Get("/api/auth/me").status, 200);
+}
+
+TEST_F(AdminHttp, PaginatesSearchResultsByDescendingIdAndValidatesSearchInput)
+{
+  const auto *config_path = std::getenv("CHAT_TEST_CONFIG");
+  ASSERT_NE(config_path, nullptr);
+  const auto config = LoadServerConfig(config_path);
+  ASSERT_EQ(config.mysql.database.find("chatregression_"), 0U);
+  db::MySql mysql(config.mysql);
+  auto connection = db::Take(mysql.Acquire());
+  db::Take(connection.Begin());
+  for (int index = 0; index < 52; ++index)
+  {
+    std::string username = "admin_catalog_";
+    username += static_cast<char>('a' + index / 26);
+    username += static_cast<char>('a' + index % 26);
+    const db::SqlValue email = index == 0 ? db::SqlValue(std::string("catalog@example.test")) : db::SqlValue(nullptr);
+    db::Take(connection.Execute(
+        "INSERT INTO users(username,password_hash,email,created_at,updated_at) VALUES(?,?,?,?,?)",
+        {username, std::string("fixture account without a login password"), email, std::int64_t(100), std::int64_t(200)}));
+  }
+  db::Take(connection.Commit());
+
+  Session admin;
+  ASSERT_EQ(LoginAdmin(admin, password_).status, 200);
+  const std::string search = "/api/admin/users?search=ADMIN%5fcatalog%5F";
+  const auto response = admin.Get(search);
+  ASSERT_EQ(response.status, 200) << response.body;
+  const auto page = response.Json();
+  ASSERT_EQ(page.at("items").size(), 50U);
+  const auto cursor = page.at("next_before_id").get<std::string>();
+  EXPECT_EQ(cursor, page.at("items").back().at("id"));
+
+  const auto remaining = admin.Get(search + "&before_id=" + cursor);
+  ASSERT_EQ(remaining.status, 200) << remaining.body;
+  const auto last = remaining.Json();
+  EXPECT_TRUE(last.at("next_before_id").is_null());
+  ASSERT_EQ(last.at("items").size(), 2U);
+  std::uint64_t previous = std::numeric_limits<std::uint64_t>::max();
+  for (const auto &items : {page.at("items"), last.at("items")})
+    for (const auto &item : items)
+    {
+      const auto id = std::stoull(item.at("id").get<std::string>());
+      EXPECT_LT(id, previous);
+      previous = id;
+    }
+
+  const auto by_email = admin.Get("/api/admin/users?search=CATALOG%40EXAMPLE.TEST");
+  ASSERT_EQ(by_email.status, 200) << by_email.body;
+  const auto matching = by_email.Json().at("items");
+  ASSERT_EQ(matching.size(), 1U);
+  EXPECT_EQ(matching.front().at("email"), "catalog@example.test");
+  EXPECT_EQ(matching.front().at("username"), "admin_catalog_aa");
+  EXPECT_EQ(matching.front().at("created_at"), 100);
+  EXPECT_EQ(matching.front().at("updated_at"), 200);
+  EXPECT_EQ(matching.front().at("disabled"), false);
+  const auto by_id = admin.Get("/api/admin/users?search=" + matching.front().at("id").get<std::string>());
+  ASSERT_EQ(by_id.status, 200);
+  EXPECT_EQ(by_id.Json().at("items"), matching);
+
+  ExpectError(admin.Get("/api/admin/users?search=%Ez"), 400, "invalid_request");
+  ExpectError(admin.Get("/api/admin/users?search=" + std::string(255, 'a')), 400, "invalid_request");
+  ExpectError(admin.Get(search + "&before_id=0"), 400, "invalid_request");
+}
+
+TEST_F(AdminHttp, RenamesDisablesAndRestoresAccountsAndRevokesTheirDevices)
+{
+  Session admin, first, second, independent;
+  const auto registered = Register(first, "admin_accounts_target");
+  ASSERT_EQ(registered.status, 201);
+  const auto id = registered.Json().at("user").at("id");
+  ASSERT_EQ(Login(second, "admin_accounts_target").status, 200);
+  ASSERT_EQ(Register(independent, "admin_accounts_independent").status, 201);
+  ASSERT_EQ(LoginAdmin(admin, password_).status, 200);
+
+  const std::string update = "/api/admin/users/update";
+  const std::string revoke = "/api/admin/users/logout";
+  const std::string me = "/api/auth/me";
+  ExpectError(admin.Post(update, {{"user_id", id}}), 400, "invalid_request");
+  ExpectError(admin.Post(update, {{"user_id", id}, {"username", "admin_accounts_independent"}}), 409, "conflict");
+  ExpectError(admin.Post(update, {{"user_id", "18446744073709551615"}, {"disabled", true}}), 404, "not_found");
+  ExpectError(admin.Post(revoke, {{"user_id", "18446744073709551615"}}), 404, "not_found");
+  EXPECT_EQ(admin.Post(update, {{"user_id", id}, {"disabled", false}}).status, 200);
+
+  const auto renamed = admin.Post(update, {{"user_id", id}, {"username", "New_admin_target"}});
+  ASSERT_EQ(renamed.status, 200) << renamed.body;
+  EXPECT_EQ(renamed.Json().at("user").at("username"), "new_admin_target");
+  EXPECT_EQ(first.Get(me).Json().at("user").at("username"), "new_admin_target");
+  EXPECT_EQ(second.Get(me).status, 200);
+  Session fresh;
+  ExpectError(Login(fresh, "admin_accounts_target"), 401, "invalid_credentials");
+
+  const auto disabled = admin.Post(update, {{"user_id", id}, {"disabled", true}});
+  ASSERT_EQ(disabled.status, 200) << disabled.body;
+  EXPECT_EQ(disabled.Json().at("user").at("disabled"), true);
+  ExpectError(first.Get(me), 401, "unauthenticated");
+  ExpectError(second.Get(me), 401, "unauthenticated");
+  ExpectError(Login(fresh, "new_admin_target"), 403, "forbidden");
+  EXPECT_EQ(independent.Get(me).status, 200);
+
+  const auto restored = admin.Post(update, {{"user_id", id}, {"disabled", false}});
+  ASSERT_EQ(restored.status, 200) << restored.body;
+  EXPECT_EQ(restored.Json().at("user").at("disabled"), false);
+  ExpectError(first.Get(me), 401, "unauthenticated");
+  ASSERT_EQ(Login(first, "new_admin_target").status, 200);
+  ASSERT_EQ(Login(second, "new_admin_target").status, 200);
+  ASSERT_EQ(admin.Post(revoke, {{"user_id", id}}).status, 200);
+  ExpectError(first.Get(me), 401, "unauthenticated");
+  ExpectError(second.Get(me), 401, "unauthenticated");
+  EXPECT_EQ(independent.Get(me).status, 200);
+  EXPECT_EQ(admin.Get("/api/admin/me").status, 200);
+}
+
 TEST(AccountHttp, NormalizesUsernameAndEnforcesRegistrationBoundaries)
 {
   Session first;
@@ -69,6 +231,14 @@ TEST(AccountHttp, NormalizesUsernameAndEnforcesRegistrationBoundaries)
   ASSERT_EQ(signed_in.status, 200) << signed_in.body;
   EXPECT_EQ(signed_in.Json().size(), 2U);
   EXPECT_EQ(signed_in.Json().at("user").size(), 3U);
+}
+
+TEST(AccountHttp, ForbidsAdministratorLoginWithoutAConfiguredPassword)
+{
+  Session admin;
+  const auto response = admin.Post("/api/admin/login", {{"password", "isolated unused administrator password"}});
+  ExpectError(response, 403, "forbidden");
+  EXPECT_TRUE(response.Header("Set-Cookie").empty());
 }
 
 TEST(AccountHttp, RevokesOnlyTheRequestedAccountAndDevices)

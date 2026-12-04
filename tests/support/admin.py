@@ -5,13 +5,17 @@ from tests.support import registration as REGISTRATION
 PASSWORD = "isolated administrator regression password"
 
 
-def configuration(databases, enabled=True):
-    config = REGISTRATION.enabled_config(databases)
-    config["auth"]["turnstile"]["enabled"] = enabled
+def password_hash():
     salt = "57d63be80ddc4338a34c94b005ef0871"
     digest = hashlib.scrypt(PASSWORD.encode(), salt=salt.encode(), n=32768, r=8, p=3,
                             maxmem=64 * 1024 * 1024, dklen=32).hex()
-    config["auth"]["admin_password_hash"] = f"scrypt$32768$8$3${salt}${digest}"
+    return f"scrypt$32768$8$3${salt}${digest}"
+
+
+def configuration(databases, enabled=True):
+    config = REGISTRATION.enabled_config(databases)
+    config["auth"]["turnstile"]["enabled"] = enabled
+    config["auth"]["admin_password_hash"] = password_hash()
     config["auth"]["login_attempts"] = 30
     return config
 

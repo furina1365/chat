@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 
-from tests.support import gtest
+from tests.support import admin, gtest
 from tests.support.databases import HOST, start_databases
 from tests.support.http import model_config, server_config, server_process, wait_for_listener
 from tests.support.smtp import tls_inbox
@@ -20,6 +20,7 @@ def main():
     mode.add_argument("--server", type=Path)
     parser.add_argument("--smtp", choices=("trusted", "untrusted"))
     parser.add_argument("--peer", action="store_true", help="start a second instance with the same databases")
+    parser.add_argument("--admin", action="store_true", help="configure an isolated administrator password")
     parser.add_argument("--session-idle", type=int)
     parser.add_argument("--login-window", type=int)
     parser.add_argument("command", nargs=argparse.REMAINDER)
@@ -44,6 +45,9 @@ def main():
         config["models"] = [model_config("fixture", 1, 5)]
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="chat-native-test-")))
         env = os.environ.copy()
+        if args.admin:
+            config["auth"].update(admin_password_hash=admin.password_hash(), login_attempts=30)
+            env["CHAT_TEST_ADMIN_PASSWORD"] = admin.PASSWORD
         if args.smtp:
             inbox = stack.enter_context(tls_inbox(root))
             config["auth"]["password_verification_seconds"] = 3
