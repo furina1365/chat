@@ -31,6 +31,9 @@ protected:
   void CutRedisOn(const char *when) const
   { Control({{"action", "cut_redis_on"}, {"when", when}}); }
 
+  void RedisPermission(const char *name, bool allowed) const
+  { Control({{"action", "redis_permission"}, {"name", name}, {"allowed", allowed}}); }
+
   void ExpectCode(const Response &response, long status, std::initializer_list<std::string_view> codes)
   {
     ASSERT_EQ(response.status, status) << response.body;
@@ -125,6 +128,109 @@ TEST_F(InfraTest, ReportsMySqlAndRedisOriginsAndRestoresConnections)
   Alert("critical", "db / redis_unavailable", "backend/db/src/Redis.cc:");
 }
 
+TEST_F(InfraTest, FailedSessionRenewalPreservesRedisTimesAndDoesNotSendARenewalCookie)
+{
+  auto client = StartService({{"redis_acl_faults", true}, {"auth", {{"session_idle_seconds", 60}}}});
+  const auto registration = Register(client, "infra_session_renew");
+  ASSERT_EQ(registration.status, 201) << registration.body;
+  const auto session = registration.Json().at("session_id");
+  const json query{{"action", "session_redis_times"}, {"session", session}};
+  const auto previous = Control(query);
+  ASSERT_EQ(previous.size(), 2U);
+
+  RedisPermission("hset", false);
+  const auto failure = client.Get("/api/auth/me");
+  ExpectCode(failure, 503, {"unavailable"});
+  EXPECT_TRUE(failure.Header("Set-Cookie").empty());
+  EXPECT_EQ(Control(query), previous);
+  const auto alert = Alert("critical", "db / redis_unavailable", "backend/db/src/Redis.cc:", "GET /api/auth/me");
+  Contains(alert, "db_code=query");
+  RedisPermission("hset", true);
+
+  const auto recovered = client.Get("/api/auth/me");
+  ASSERT_EQ(recovered.status, 200) << recovered.body;
+  EXPECT_EQ(recovered.Json().at("session_id"), session);
+  Contains(recovered.Header("Set-Cookie"), "_renewal=");
+  const auto current = Control(query);
+  ASSERT_EQ(current.size(), 2U);
+  const auto active = current.at(0).get<std::int64_t>();
+  EXPECT_GT(active, previous.at(0).get<std::int64_t>());
+  EXPECT_EQ(current.at(1).get<std::int64_t>() - active, 60000);
+
+  Clear();
+  RedisPermission("zscan", false);
+  ExpectCode(client.Get("/api/auth/sessions"), 503, {"unavailable"});
+  Alert("critical", "db / redis_unavailable", "backend/db/src/Redis.cc:", "GET /api/auth/sessions");
+  EXPECT_EQ(client.Get("/api/auth/me").status, 200);
+  RedisPermission("zscan", true);
+  const auto listed = client.Get("/api/auth/sessions");
+  ASSERT_EQ(listed.status, 200) << listed.body;
+  const auto sessions = listed.Json().at("items");
+  ASSERT_EQ(sessions.size(), 1U);
+  EXPECT_EQ(sessions.front().at("id"), session);
+}
+
+TEST_F(InfraTest, FailedRedisRevocationsCanBeRetriedWithoutLosingUnaffectedSessions)
+{
+  auto owner = StartService({{"redis_acl_faults", true}});
+  const auto port = Control({{"action", "port"}}).at("port").get<std::uint16_t>();
+  Session peer(port), independent(port);
+  constexpr auto username = "infra_session_revoke";
+  ASSERT_EQ(Register(owner, username).status, 201);
+  ASSERT_EQ(Register(independent, "infra_session_unaffected").status, 201);
+  const auto login_peer = [&] {
+    const auto login = peer.Post("/api/auth/login", {{"identifier", username}, {"password", password}});
+    if (login.status == 200) peer.SaveCookie(login);
+    return login;
+  };
+  auto login = login_peer();
+  ASSERT_EQ(login.status, 200) << login.body;
+  const json target{{"session_id", login.Json().at("session_id")}};
+  constexpr auto me = "/api/auth/me";
+  constexpr auto revoke = "/api/auth/sessions/revoke";
+  constexpr auto revoke_all = "/api/auth/logout/all";
+
+  RedisPermission("del", false);
+  const auto device_failure = owner.Post(revoke, target);
+  ExpectCode(device_failure, 503, {"unavailable"});
+  EXPECT_TRUE(device_failure.Header("Set-Cookie").empty());
+  EXPECT_EQ(peer.Get(me).status, 200);
+  Alert("critical", "db / redis_unavailable", "backend/db/src/Redis.cc:", "POST /api/auth/sessions/revoke");
+  RedisPermission("del", true);
+
+  ASSERT_EQ(owner.Post(revoke, target).status, 200);
+  ExpectCode(peer.Get(me), 401, {"unauthenticated"});
+  EXPECT_EQ(owner.Get(me).status, 200);
+
+  login = login_peer();
+  ASSERT_EQ(login.status, 200);
+  const json partially_revoked{{"session_id", login.Json().at("session_id")}};
+  Clear();
+  // Lua has already deleted the target session by the time the device index update is denied.
+  RedisPermission("zrem", false);
+  ExpectCode(owner.Post(revoke, partially_revoked), 503, {"unavailable"});
+  Alert("critical", "db / redis_unavailable", "backend/db/src/Redis.cc:", "POST /api/auth/sessions/revoke");
+  RedisPermission("zrem", true);
+  ExpectCode(peer.Get(me), 401, {"unauthenticated"});
+  ExpectCode(owner.Post(revoke, partially_revoked), 404, {"not_found"});
+  ASSERT_EQ(login_peer().status, 200);
+  Clear();
+
+  RedisPermission("set", false);
+  const auto all_failure = owner.Post(revoke_all, json::object());
+  ExpectCode(all_failure, 503, {"unavailable"});
+  EXPECT_TRUE(all_failure.Header("Set-Cookie").empty());
+  EXPECT_EQ(owner.Get(me).status, 200);
+  EXPECT_EQ(peer.Get(me).status, 200);
+  Alert("critical", "db / redis_unavailable", "backend/db/src/Redis.cc:", "POST /api/auth/logout/all");
+  RedisPermission("set", true);
+
+  ASSERT_EQ(owner.Post(revoke_all, json::object()).status, 200);
+  ExpectCode(owner.Get(me), 401, {"unauthenticated"});
+  ExpectCode(peer.Get(me), 401, {"unauthenticated"});
+  EXPECT_EQ(independent.Get(me).status, 200);
+}
+
 TEST_F(InfraTest, FiltersInvalidChallengeAndDistinguishesSiteverifyAndRedisFailures)
 {
   auto client = StartService({{"turnstile", true}});
@@ -201,7 +307,8 @@ TEST_F(InfraTest, ReportsSmtpFailuresWithoutPayloadsAndIgnoresUnconfiguredSmtp)
 TEST_F(InfraTest, AlertsForSiteQuotaAndRedisButNotPersonalQuotaOrOrdinaryClientErrors)
 {
   auto user = StartService({{"server", {{"personal_token_quota", 20}, {"site_token_quota", 40}}},
-                            {"auth", {{"login_attempts", 2}, {"login_window_seconds", 60}}}});
+                            {"auth", {{"login_attempts", 2}, {"login_window_seconds", 60}}},
+                            {"redis_acl_faults", true}});
   ASSERT_EQ(Register(user, "infra_quota_one").status, 201);
   const auto first = Question(user, "personal_ok");
   ASSERT_EQ(user.Post("/api/chat", first).status, 200);
@@ -239,11 +346,15 @@ TEST_F(InfraTest, AlertsForSiteQuotaAndRedisButNotPersonalQuotaOrOrdinaryClientE
         {{"identifier", "infra_duplicate_user"}, {"password", "incorrect password"}}).status, status);
   NoAlert();
 
-  Fault("redis");
+  RedisPermission("zrangebyscore", false);
   const auto unavailable = second.Get("/api/token-usage");
-  Fault("redis", false);
-  ExpectCode(unavailable, 503, {"unavailable", "outcome_unknown", "token_usage_unavailable"});
-  Alert("critical", "db / redis_unavailable", "backend/db/src/Redis.cc:");
+  ExpectCode(unavailable, 503, {"token_usage_unavailable"});
+  EXPECT_EQ(second.Get("/api/auth/me").status, 200);
+  Alert("critical", "db / redis_unavailable", "backend/db/src/Redis.cc:", "GET /api/token-usage");
+  RedisPermission("zrangebyscore", true);
+  const auto restored = second.Get("/api/token-usage");
+  ASSERT_EQ(restored.status, 200);
+  EXPECT_EQ(restored.Json().at("site").at("confirmed_tokens"), 40);
 }
 
 TEST_F(InfraTest, ReportsPendingSettlementAndStopsWithoutMoreNotifications)

@@ -346,6 +346,8 @@ class InfraFixture(NativeFixture):
         self.model = model
         self.smtp = smtp
         self.proxies = proxies
+        self.session_namespace = ""
+        self.redis_acl_username = None
 
     def execute(self, command):
         action = command["action"]
@@ -363,6 +365,22 @@ class InfraFixture(NativeFixture):
             self.siteverify.set_cut_redis(self.proxies["redis"].cut if when == "siteverify" else None)
             self.model.set_on_request(self.proxies["redis"].cut if when == "model" else None)
             return {}
+        if action == "redis_permission":
+            if self.redis_acl_username is None or command["name"] not in (
+                    "hset", "del", "set", "zrem", "zscan", "zrangebyscore"):
+                raise ValueError("invalid Redis fault")
+            permission = "+" if command["allowed"] else "-"
+            self.databases.redis("ACL", "SETUSER", self.redis_acl_username, permission + command["name"])
+            return {}
+        if action == "session_redis_times":
+            session = command["session"]
+            if (self.redis_acl_username is None or not isinstance(session, str) or len(session) != 64
+                    or any(c not in "0123456789abcdef" for c in session)):
+                raise ValueError("invalid fixture session")
+            times = self.databases._redis("HMGET", f"{self.session_namespace}:{session}", "active", "expires")
+            if any(value is None for value in times):
+                raise ValueError("fixture session is missing active or expires")
+            return [int(value) for value in times]
         if action == "mail":
             recipient = command["recipient"]
             if "/" in recipient or "\\" in recipient:
@@ -381,6 +399,12 @@ class InfraFixture(NativeFixture):
                                  turnstile=turnstile)
             config["server"].update(command.get("server", {}))
             config["auth"].update(command.get("auth", {}))
+            self.session_namespace = config["auth"]["session_namespace"]
+            self.redis_acl_username = None
+            if command.get("redis_acl_faults"):
+                credentials = self.running.enter_context(self.databases.redis_acl_user())
+                self.redis_acl_username = credentials["username"]
+                config["redis"].update(credentials)
             config["models"] = [SUITE.model_config("quota-model", self.model.port, 5)]
             if command.get("smtp"):
                 config["email"]["smtp"].update(host=HOST, port=self.proxies["smtp"].port,
@@ -400,7 +424,7 @@ def main():
     parser.add_argument("tests", type=Path)
     args = parser.parse_args()
     with ExitStack() as stack:
-        databases = start_databases(stack)
+        databases = start_databases(stack, redis_acl=True)
         feishu = stack.enter_context(mock_feishu())
         siteverify = stack.enter_context(mock_siteverify())
         model = stack.enter_context(mock_model())
