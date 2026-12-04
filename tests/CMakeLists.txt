@@ -128,9 +128,8 @@ chat_python_test(integration.ai.thinking_effort "integration;ai" 150 tests.ai.se
 chat_test_executable(chat_http_tests http/http_integration_test.cc http/sse_framing_integration_test.cc)
 chat_python_test(integration.http.transport "integration;http" 150 tests.support.run_with_server
   --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_http_tests>" --gtest_filter=HttpServer.*)
-add_test(NAME integration.http.sse_framing
-  COMMAND "$<TARGET_FILE:chat_http_tests>" --gtest_filter=SseHttpFraming.*)
-set_tests_properties(integration.http.sse_framing PROPERTIES LABELS "integration;http" TIMEOUT 30)
+chat_python_test(integration.http.sse_framing "integration;http" 30 tests.support.gtest
+  "$<TARGET_FILE:chat_http_tests>" --gtest_filter=SseHttpFraming.*)
 
 chat_test_executable(chat_startup_tests http/startup_integration_test.cc)
 chat_python_test(integration.config.startup "integration;config" 150 tests.support.run_with_server
@@ -154,6 +153,7 @@ chat_python_test(integration.auth.login_window "integration;auth" 90 tests.suppo
   --gtest_filter=LoginWindowHttp.*)
 
 set(CHAT_TEST_CHROMIUM "" CACHE FILEPATH "Chromium or Chrome executable for the browser tests")
+set(CHAT_TEST_NGINX "" CACHE FILEPATH "Nginx executable for the browser proxy-origin regression")
 if(CHAT_TEST_CHROMIUM)
   function(chat_browser_test name area module)
     chat_python_test("browser.${name}" "browser;${area}" 240 "${module}"
@@ -175,6 +175,10 @@ if(CHAT_TEST_CHROMIUM)
     --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}")
   chat_python_test(browser.chat_rendering "browser;chat" 120 tests.chat.browser_rendering
     --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}")
+  if(CHAT_TEST_NGINX)
+    chat_python_test(browser.proxy_origin "browser;http" 120 tests.http.proxy_origin
+      --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}" --nginx "${CHAT_TEST_NGINX}")
+  endif()
 endif()
 chat_test_executable(chat_email_tests auth/email_integration_test.cc)
 chat_python_test(integration.auth.email "integration;auth" 90 tests.support.run_with_server

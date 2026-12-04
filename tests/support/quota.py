@@ -51,6 +51,36 @@ class Model(BaseHTTPRequestHandler):
     def event(self, value):
         self.wfile.write(('data: ' + json.dumps(value) + '\n\n').encode())
 
+    def stream(self, question, request):
+        if request.get('stream_options', {}).get('include_usage') is not True:
+            self.send_error(400)
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        self.event({'choices': [{'delta': {'content': 'answer'}}]})
+        ended = {'choices': [{'delta': {}, 'finish_reason': 'stop'}]}
+        if question == 'asynchronous-error':
+            self.event({'choices': [], 'usage': {'prompt_tokens': 8}})
+            self.event({'error': {}, 'usage': {'completion_tokens': 'bad'}})
+            return
+        if question == 'with-choices':
+            self.event({'choices': [], 'usage': {'prompt_tokens': 12, 'completion_tokens': 1}})
+            ended['usage'] = {'completion_tokens': 6, 'total_tokens': 18,
+                              'completion_tokens_details': {'reasoning_tokens': 4}}
+        if question == 'details-after-totals':
+            self.event({'choices': [], 'usage': {'prompt_tokens': 12, 'completion_tokens': 6}})
+            ended['usage'] = {'prompt_tokens_details': {'cached_tokens': 5},
+                              'completion_tokens_details': {'reasoning_tokens': 4}}
+        if question in self.server.gates:
+            self.server.started[question].set()
+            if not self.server.gates[question].wait(5):
+                return
+        self.event(ended)
+        if question == 'detached' or question.startswith('worker-'):
+            self.event({'choices': [], 'usage': {'total_tokens': 18}})
+        self.wfile.write(b'data: [DONE]\n\n')
+
 
 @contextmanager
 def model_server():

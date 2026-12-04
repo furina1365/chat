@@ -322,7 +322,7 @@ ctest --test-dir build-proactor -R '^integration\.http\.safe_defaults$' --output
 
 ## 9. 自动化组织与验收标准
 
-测试源代码按功能组织在 `tests/`。GoogleTest 单测及原生服务测试复用服务构建中的 C++ 目标。CTest 也直接注册保留真实套接字和进程场景断言的 Python 回归，以及 Playwright、测试数据库和打包检查。
+测试源代码按功能组织在 `tests/`。GoogleTest 单测和后端集成复用服务构建中的 C++ 目标。Python 提供真实进程、模拟上游、数据库、故障控制等测试设施。CTest 同时提供 Playwright、测试数据库和发布检查的入口。
 
 分别配置 Reactor 和 Proactor 测试构建。运行 Turnstile 回归时启用本机 Siteverify 测试入口。
 
@@ -331,7 +331,7 @@ for backend in reactor proactor; do
   cmake -S . -B "build-$backend" -DNET_BACKEND="$backend" \
     -DCHAT_BUILD_TESTS=ON -DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON
   cmake --build "build-$backend" --parallel 4
-  ctest --test-dir "build-$backend" -L '^unit$' --output-on-failure
+  ctest --test-dir "build-$backend" -L '^unit$' --no-tests=error --output-on-failure
   ctest --test-dir "build-$backend" -L '^integration$' --output-on-failure
 done
 
@@ -352,6 +352,8 @@ NODE_PATH=/tmp/chat-browser-deps/node_modules \
   ctest --test-dir build-reactor -L '^browser$' --output-on-failure
 ```
 
+要验证 Nginx 重写 Host、HTTPS Cookie 和浏览器跨源预检，同一次配置加入 `-DCHAT_TEST_NGINX="$(command -v nginx)"`。用 `-R '^browser\.proxy_origin$'` 可单独运行。测试在独立目录和回环端口启动 Nginx。
+
 ### 单测覆盖率
 
 使用 GCC 单独创建覆盖率构建。先运行单元测试，再生成 `backend/` 自有源码的行与分支报告。用覆盖率构建跑过集成时，重新建立覆盖率构建再采集单元结果。
@@ -360,7 +362,7 @@ NODE_PATH=/tmp/chat-browser-deps/node_modules \
 cmake -S . -B build-coverage -DNET_BACKEND=reactor \
   -DCHAT_BUILD_TESTS=ON -DCHAT_TEST_COVERAGE=ON
 cmake --build build-coverage --parallel 4
-ctest --test-dir build-coverage -L '^unit$' --output-on-failure
+ctest --test-dir build-coverage -L '^unit$' --no-tests=error --output-on-failure
 gcovr --root . --filter 'backend/' --exclude '.*/backend/(llhttp|nlohmann)/.*' \
   --exclude-throw-branches --exclude-unreachable-branches \
   --json build-coverage/unit-coverage.json build-coverage

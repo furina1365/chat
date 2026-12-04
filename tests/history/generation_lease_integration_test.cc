@@ -369,6 +369,49 @@ TEST_F(GenerationLease, DisconnectReleasesUpstreamAndClearsTheLease)
   EXPECT_EQ(FindMessage(view.at("messages"), assistant).at("state"), "interrupted");
 }
 
+TEST_F(GenerationLease, SigtermCancelsConcurrentCallsAndKeepsCommittedReplies)
+{
+  const auto original = Start({{"server_options", {{"worker_threads", 2}}}});
+  const auto first_id = original.Conversation("first in-flight generation");
+  const auto second_id = original.Conversation("second in-flight generation");
+  const auto gate = [&](const char *text) {
+    return Model(Json::array({{{"mode", "gate"}, {"partial", Json::array({text})}}}));
+  };
+  const auto first_model = gate("first partial");
+  const auto second_model = gate("second partial");
+  Stream first(original.port, original.cookie, Payload(first_id, true, {{"content", first_model}}));
+  Stream second(original.port, original.cookie, Payload(second_id, true, {{"content", second_model}}));
+  const auto first_reply = first.ReadEvent("meta").data.at("assistant_message_id");
+  const auto second_reply = second.ReadEvent("meta").data.at("assistant_message_id");
+  EXPECT_EQ(first.ReadEvent("delta").data.at("text"), "first partial");
+  EXPECT_EQ(second.ReadEvent("delta").data.at("text"), "second partial");
+
+  WaitFor(3s, "both partial replies to be committed", [&] {
+    return FindMessage(original.View(first_id).at("messages"), first_reply).at("content") == "first partial" &&
+           FindMessage(original.View(second_id).at("messages"), second_reply).at("content") == "second partial";
+  });
+  const auto stopping = Clock::now();
+  const auto stopped = Control({{"action", "stop"}, {"server", original.server}});
+  servers_.erase(std::find(servers_.begin(), servers_.end(), original.server));
+  EXPECT_EQ(stopped.at("exit_code"), 0);
+  EXPECT_LT(Clock::now() - stopping, 4s);
+  WaitFor(2s, "both model calls to be cancelled", [&] {
+    return ModelStatus(first_model).at("released").get<bool>() && ModelStatus(second_model).at("released").get<bool>();
+  });
+
+  const auto restarted = Start({{"namespace", original.name_space}}, original.cookie);
+  WaitFor(lease + 2s, "both generations to clear after restart", [&] {
+    return restarted.View(first_id).at("conversation").at("active_message_id").is_null() &&
+           restarted.View(second_id).at("conversation").at("active_message_id").is_null();
+  });
+  const auto saved_first = FindMessage(restarted.View(first_id).at("messages"), first_reply);
+  const auto saved_second = FindMessage(restarted.View(second_id).at("messages"), second_reply);
+  EXPECT_EQ(saved_first.at("state"), "interrupted");
+  EXPECT_EQ(saved_first.at("content"), "first partial");
+  EXPECT_EQ(saved_second.at("state"), "interrupted");
+  EXPECT_EQ(saved_second.at("content"), "second partial");
+}
+
 void GenerationLease::CheckTakeover(bool complete_old)
 {
   const auto chat = Start();
