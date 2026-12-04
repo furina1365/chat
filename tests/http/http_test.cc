@@ -247,6 +247,20 @@ TEST(HttpResponse, CoalescesWakeupsAndEndsStreamingErrorsWithTheTerminatingChunk
             "0\r\n\r\n");
 }
 
+TEST(HttpResponse, QueuesAnIdleHeartbeatOnlyAfterPendingOutputDrains)
+{
+  HttpResponse response;
+  int wakes = 0;
+  HttpResponseTestPeer::SetWake(response, [&] { ++wakes; });
+  response.StartStream();
+  EXPECT_FALSE(HttpResponseTestPeer::Heartbeat(response, true));
+  HttpResponseTestPeer::Drain(response);
+  ASSERT_TRUE(HttpResponseTestPeer::Heartbeat(response, true));
+  EXPECT_EQ(HttpResponseTestPeer::Output(response), "8\r\n: ping\n\n\r\n");
+  EXPECT_EQ(wakes, 2);
+  EXPECT_FALSE(HttpResponseTestPeer::Heartbeat(response, true));
+}
+
 TEST(HttpResponse, PreservesFinalOutputAfterAFullQueue)
 {
   HttpResponse response;

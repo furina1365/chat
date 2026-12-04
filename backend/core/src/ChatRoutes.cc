@@ -1,5 +1,9 @@
 #include "ChatRoutes.hpp"
+#include "ChatGenerationResult.hpp"
+#include "ChatProgress.hpp"
+#include "ChatQuota.hpp"
 #include "ChatReplay.hpp"
+#include "ChatRequest.hpp"
 #include "HttpSupport.hpp"
 #include "ai/ModelManager.hpp"
 #include "auth/Auth.hpp"
@@ -66,10 +70,8 @@ public:
 
   explicit LeaseRenewer(history::History &history)
       : history_(history),
-        renew_interval_(std::min(std::chrono::milliseconds(60000),
-                                 std::max(std::chrono::milliseconds(100), history.lease() / 3))),
-        retry_interval_(std::min(std::chrono::milliseconds(5000),
-                                 std::max(std::chrono::milliseconds(100), renew_interval_ / 4)))
+        renew_interval_(detail::LeaseRenewInterval(history.lease())),
+        retry_interval_(detail::LeaseRetryInterval(renew_interval_))
   {}
 
   ~LeaseRenewer()
@@ -200,9 +202,7 @@ private:
       }
       if (auto *error = std::get_if<history::Error>(&status))
       {
-        if (error->code == history::ErrorCode::Conflict ||
-            error->code == history::ErrorCode::NotFound ||
-            error->code == history::ErrorCode::InvalidRequest)
+        if (detail::IsLeaseLost(error->code))
         {
           due->lost_error = *error;
           due->model_cancel->store(true);
@@ -231,24 +231,7 @@ private:
   bool stopping_ = false;
 };
 
-const char *FinishName(ai::FinishReason reason)
-{
-  switch (reason)
-  {
-    case ai::FinishReason::Stop: return "stop";
-    case ai::FinishReason::Length: return "length";
-    case ai::FinishReason::Refusal: return "refusal";
-    case ai::FinishReason::Other: return "other";
-  }
-  return "other";
-}
 using detail::Json;
-Json TokenUsage(const quota::Usage &usage)
-{
-  return {{"confirmed_tokens", usage.confirmed_tokens}, {"limit", usage.limit},
-          {"missing_usage", usage.missing_usage},
-          {"recover_at", usage.recover_at ? Json(*usage.recover_at) : Json(nullptr)}};
-}
 
 struct QuotaRejection
 {
@@ -282,11 +265,10 @@ std::optional<QuotaRejection> CheckQuota(const quota::Ledger &quota, std::uint64
 {
   try
   {
-    const auto usage = quota.Read(user, false);
-    const bool site_exhausted = usage.site.confirmed_tokens >= usage.site.limit;
-    if (!site_exhausted && usage.personal.confirmed_tokens < usage.personal.limit)
+    const auto exhausted = detail::ExhaustedQuota(quota.Read(user, false));
+    if (!exhausted)
       return std::nullopt;
-
+    const bool site_exhausted = *exhausted == detail::QuotaScope::Site;
     QuotaRejection rejection = site_exhausted
         ? QuotaRejection{"429 Too Many Requests", "site_token_quota_exceeded", "全站 Token 额度已用完。"}
         : QuotaRejection{"429 Too Many Requests", "personal_token_quota_exceeded", "个人 Token 额度已用完。"};
@@ -297,8 +279,8 @@ std::optional<QuotaRejection> CheckQuota(const quota::Ledger &quota, std::uint64
     }
     try
     {
-      const auto detail = quota.Read(user);
-      rejection.recover_at = site_exhausted ? detail.site.recover_at : detail.personal.recover_at;
+      const auto usage = quota.Read(user);
+      rejection.recover_at = detail::QuotaForScope(usage, *exhausted).recover_at;
     }
     catch (const db::Error &) {} // The admission decision already succeeded.
     return rejection;
@@ -342,8 +324,7 @@ void ReplyQuotaError(const std::shared_ptr<HttpResponse> &response, bool stream,
       rejection.notifications->Report(std::move(event));
     }
   }
-  Json body{{"code", rejection.code}, {"error", rejection.message}};
-  if (rejection.recover_at) body["recover_at"] = *rejection.recover_at;
+  const auto body = detail::QuotaErrorBody(rejection.code, rejection.message, rejection.recover_at);
   if (stream) response->SendEvent("error", body.dump(), true);
   else response->Reply(rejection.status, body.dump());
 }
@@ -364,13 +345,6 @@ history::Status FinishUnstarted(history::History &history, const history::Genera
 {
   return history.Finish(generation,
                         {1, state, message.content, message.reasoning, message.finish_reason, error});
-}
-
-const char *InterruptionMessage(bool manual_stop, bool client_disconnected)
-{
-  if (manual_stop) return "生成已停止。";
-  if (client_disconnected) return "客户端连接已断开，生成已中断。";
-  return "生成已中断。";
 }
 
 void ReportChatHistoryFailure(notify::Service *notifications, const char *event_code,
@@ -435,7 +409,7 @@ bool FinishIfCancelled(history::History &history, const history::GenerationRef &
   if (!response.cancelToken()->load())
     return false;
   const auto saved = FinishUnstarted(history, generation, message, history::MessageState::Interrupted,
-                                     InterruptionMessage(manual_stop, true));
+                                     detail::InterruptionMessage(manual_stop, true));
   if (const auto *error = std::get_if<history::Error>(&saved))
   {
     ReportReplySaveFailed(notifications, message.generation_model,
@@ -453,53 +427,12 @@ void SendHistoryError(const std::shared_ptr<HttpResponse> &response, bool stream
     detail::HistoryError(response, error);
 }
 
-const char *ModelErrorSummary(ai::ErrorCode code) noexcept
-{
-  switch (code)
-  {
-    case ai::ErrorCode::Timeout: return "Upstream model request timed out";
-    case ai::ErrorCode::ConnectTimeout: return "Upstream model connection timed out";
-    case ai::ErrorCode::StreamIdleTimeout: return "Upstream model stream idle timed out";
-    case ai::ErrorCode::Authentication: return "Upstream model authentication failed";
-    case ai::ErrorCode::RateLimited: return "Upstream model rate limited";
-    case ai::ErrorCode::Transport: return "Upstream model transport failed";
-    case ai::ErrorCode::Upstream: return "Upstream model returned an error";
-    case ai::ErrorCode::InvalidResponse: return "Upstream model returned an invalid response";
-    case ai::ErrorCode::ResourceLimit: return "Upstream model resource limit exceeded";
-    case ai::ErrorCode::InvalidRequest: return "Upstream model request was invalid";
-    case ai::ErrorCode::UnsupportedFeature: return "Upstream model feature is unsupported";
-    case ai::ErrorCode::Internal: return "Internal error during upstream model call";
-    case ai::ErrorCode::Cancelled:
-    case ai::ErrorCode::ContextLengthExceeded:
-    case ai::ErrorCode::UnsupportedReasoningPrefix:
-      return "Upstream model call did not complete";
-  }
-  return "Upstream model call failed";
-}
-
 void ReportModelError(notify::Service *notifications, const history::GenerationModel &model,
                       const ai::Error &error, notify::SourceLocation fallback_loc) noexcept
 {
   if (!notifications) return;
-  if (error.code == ai::ErrorCode::Cancelled ||
-      error.code == ai::ErrorCode::ContextLengthExceeded ||
-      error.code == ai::ErrorCode::UnsupportedReasoningPrefix)
-    return;
-  const bool is_timeout = error.code == ai::ErrorCode::Timeout ||
-                          error.code == ai::ErrorCode::ConnectTimeout ||
-                          error.code == ai::ErrorCode::StreamIdleTimeout;
-  notify::Event event;
-  event.severity = notify::Severity::Warning;
-  event.event_code = is_timeout ? "upstream_model_timeout" : "upstream_model_failed";
-  event.component = "ai";
-  event.location = error.location.Empty() ? fallback_loc : error.location;
-  event.summary = ModelErrorSummary(error.code);
-  event.provider = model.provider;
-  event.model = model.model;
-  event.upstream_status = error.http_status.value_or(0);
-  event.http_method = "POST";
-  event.http_path = "/api/chat";
-  notifications->Report(std::move(event));
+  if (auto event = detail::ModelErrorEvent(model, error, fallback_loc))
+    notifications->Report(std::move(*event));
 }
 
 void ReportModelQueueFull(notify::Service *notifications, notify::SourceLocation location) noexcept
@@ -539,12 +472,9 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
   completion.reasoning = assistant.reasoning;
   std::optional<history::Error> save_error;
   notify::SourceLocation save_fail_loc{};
-  bool saved_meaningful_output = false;
   std::optional<ai::Error> model_error;
-  const char *error_status = "502 Bad Gateway";
-  const char *error_code = "generation_failed";
-  auto last_save = std::chrono::steady_clock::now();
-  std::size_t saved_size = 0;
+  detail::GenerationError error_reply;
+  detail::ProgressCheckpoint checkpoint(std::chrono::steady_clock::now());
   try
   {
     auto started = history.SaveProgress(generation,
@@ -567,9 +497,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
       if (response->cancelToken()->load() || model_cancel->load()) return false;
       auto now = std::chrono::steady_clock::now();
       auto size = completion.content.size() + completion.reasoning.size();
-      const bool first_meaningful_output = !saved_meaningful_output && HasMeaningfulText(text);
-      if (!saved_size || first_meaningful_output ||
-          now - last_save >= std::chrono::milliseconds(250) || size - saved_size >= 32768)
+      if (checkpoint.Due(now, size, text))
       {
         auto saved = history.SaveProgress(generation,
             {++completion.sequence, completion.content, completion.reasoning});
@@ -580,9 +508,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
           return false;
         }
         lease->Touch();
-        saved_meaningful_output |= first_meaningful_output;
-        saved_size = size;
-        last_save = now;
+        checkpoint.Saved(now, size, text);
       }
       return !response->cancelToken()->load() && !model_cancel->load() && (!stream || response->SendEvent(reasoning ? "reasoning_delta" : "delta", Json{{"text", text}}.dump()));
     };
@@ -623,52 +549,12 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
     else result = client->Generate(request, model_cancel);
     SettleUsage(quota, generation, result);
     if (auto *reply = std::get_if<ai::ChatResponse>(&result))
-    {
-      if (!stream)
-      {
-        completion.content += reply->reply;
-        completion.reasoning += reply->reasoning;
-      }
-      completion.finish_reason = FinishName(reply->finish_reason);
-      completion.state = (response->cancelToken()->load() || model_cancel->load()) ? history::MessageState::Interrupted : history::MessageState::Completed;
-      constexpr std::string_view refusal = "模型拒绝回答此问题。";
-      if (!HasMeaningfulText(completion.content) && reply->finish_reason == ai::FinishReason::Refusal &&
-          completion.content.size() + completion.reasoning.size() <= kMaxAssistantTextBytes - refusal.size())
-        completion.content += refusal;
-      if (completion.state == history::MessageState::Completed && !HasMeaningfulText(completion.content) && reply->finish_reason == ai::FinishReason::Length)
-      {
-        completion.state = history::MessageState::Failed;
-        completion.error = "模型达到生成长度上限，未生成正文。";
-      }
-    }
+      detail::ApplyModelReply(completion, *reply, stream, *response->cancelToken(), *model_cancel);
     else
     {
-      const auto &error = std::get<ai::Error>(result);
-      model_error = error;
-      if (error.finish_reason) completion.finish_reason = FinishName(*error.finish_reason);
-      else if (request.prefix && completion.content == assistant.content && completion.reasoning == assistant.reasoning)
-        completion.finish_reason = assistant.finish_reason;
-      switch (error.code)
-      {
-      case ai::ErrorCode::Timeout:
-        error_status = "504 Gateway Timeout";
-        error_code = "upstream_timeout";
-        break;
-      case ai::ErrorCode::ConnectTimeout: error_code = "upstream_connect_timeout"; break;
-      case ai::ErrorCode::StreamIdleTimeout: error_code = "upstream_idle_timeout"; break;
-      case ai::ErrorCode::ContextLengthExceeded: error_code = "context_length_exceeded"; break;
-      case ai::ErrorCode::UnsupportedReasoningPrefix:
-        error_code = "reasoning_prefix_unsupported";
-        completion.reasoning_prefix_unsupported = true;
-        completion.finish_reason = assistant.finish_reason;
-        break;
-      default: break;
-      }
-      if (save_error) error_status = "503 Service Unavailable";
-      completion.error = save_error ? "保存回复失败，请刷新历史确认。" : error.message;
-      if (completion.reasoning_prefix_unsupported && !assistant.error.empty())
-        completion.error = assistant.error + " " + completion.error;
-      completion.state = error.code == ai::ErrorCode::Cancelled ? history::MessageState::Interrupted : history::MessageState::Failed;
+      model_error = std::get<ai::Error>(result);
+      error_reply = detail::ApplyModelError(completion, assistant, *model_error, request.prefix.has_value(),
+                                            save_error.has_value());
     }
   }
   catch (...)
@@ -689,13 +575,8 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
   const bool manual_stop = lease->ManualStopRequested();
   if (model_error && !save_error && !manual_stop && !response->cancelToken()->load())
     ReportModelError(notifications, assistant.generation_model, *model_error, CHAT_NOTIFY_LOC);
-  if (manual_stop || (completion.state == history::MessageState::Interrupted && !save_error))
-  {
-    completion.state = history::MessageState::Interrupted;
-    completion.error = InterruptionMessage(manual_stop, response->cancelToken()->load());
-    // 错误码跟随最终状态，停止前收到的上游错误不再对外报告。
-    if (!completion.reasoning_prefix_unsupported) error_code = "generation_failed";
-  }
+  detail::ApplyInterruption(completion, error_reply, manual_stop, response->cancelToken()->load(),
+                           save_error.has_value());
   ++completion.sequence;
   auto saved = history.Finish(generation, completion);
   if (auto *error = std::get_if<history::Error>(&saved))
@@ -717,45 +598,9 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
                           "Failed to save mid-stream chat reply progress",
                           &*save_error, save_fail_loc.Empty() ? CHAT_NOTIFY_LOC : save_fail_loc);
   }
-  if (completion.state != history::MessageState::Completed)
-  {
-    auto message = completion.error.empty() ? "生成已中断。" : completion.error;
-    if (stream) response->SendEvent("error", Json{{"code", error_code}, {"error", message}}.dump(), true);
-    else detail::ReplyError(response, error_status,
-                            completion.reasoning_prefix_unsupported || std::string_view(error_code) == "context_length_exceeded"
-                              ? error_code : "generation_failed", message);
-    return;
-  }
-  auto body = detail::TurnMetadata(conversation, turn);
-  body["finish_reason"] = completion.finish_reason;
-  body["truncated"] = completion.finish_reason == "length";
-  if (stream) response->SendEvent("done", body.dump(), true);
-  else
-  {
-    body["reply"] = completion.content;
-    body["reasoning"] = completion.reasoning;
-    response->Reply("200 OK", body.dump());
-  }
+  detail::ReplyWithGeneration(*response, conversation, turn, completion, error_reply, stream);
 }
 
-const ai::ModelClient *PrefixClient(const ai::ModelManager &models, const history::Message &message)
-{
-  const auto &model = message.generation_model;
-  const auto *client = models.Find(model.provider, model.model);
-  return client && client->SupportsPrefixCompletion(!HasMeaningfulText(message.content)) ? client : nullptr;
-}
-
-Json ConversationView(const history::ConversationView &view, const ai::ModelManager &models)
-{
-  auto result = detail::ConversationView(view);
-  if (!view.conversation.active_message_id && !view.messages.empty())
-  {
-    const auto &message = view.messages.back();
-    if (message.CanContinue() && PrefixClient(models, message))
-      result["messages"].back()["continue_from"] = message.generation_id;
-  }
-  return result;
-}
 }
 void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &history,
                         const ai::ModelManager &models, const quota::Ledger &quota,
@@ -769,7 +614,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     try
     {
       const auto usage = quota.Read(context.user_id);
-      response->Reply("200 OK", Json{{"personal", TokenUsage(usage.personal)}, {"site", TokenUsage(usage.site)}}.dump());
+      response->Reply("200 OK", Json{{"personal", detail::TokenUsage(usage.personal)}, {"site", detail::TokenUsage(usage.site)}}.dump());
     }
     catch (const db::Error &error)
     {
@@ -806,12 +651,12 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
   route("GET", "/api/conversation", [&history, &models](const auto &context, const auto &request, const auto &response) {
     auto query = detail::Query(request, {"id"});
     auto view = detail::HistoryTake(history.GetView(context.user_id, detail::Id(query, "id")));
-    response->Reply("200 OK", ConversationView(view, models).dump());
+    response->Reply("200 OK", detail::ConversationView(view, models).dump());
   });
   route("POST", "/api/conversation/select", [&history, &models](const auto &context, const auto &request, const auto &response) {
     auto body = detail::Body(request, {"conversation_id", "message_id"});
     auto view = detail::HistoryTake(history.SelectReply(context.user_id, detail::Id(body, "conversation_id"), detail::Id(body, "message_id")));
-    response->Reply("200 OK", ConversationView(view, models).dump());
+    response->Reply("200 OK", detail::ConversationView(view, models).dump());
   });
   route("POST", "/api/conversation/rename", [&history](const auto &context, const auto &request, const auto &response) {
     auto body = detail::Body(request, {"conversation_id", "title"});
@@ -855,15 +700,11 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     auto body = detail::Body(http_request, {"conversation_id", "request_id", "provider", "model", "stream",
                                            "content", "regenerate_message_id", "reasoning_effort",
                                            "continue_message_id", "continue_from"});
-    const int actions = body.contains("content") + body.contains("regenerate_message_id") + body.contains("continue_message_id");
-    const bool continuing = body.contains("continue_message_id");
-    if (actions != 1 || continuing != body.contains("continue_from"))
-      throw std::invalid_argument("chat action");
+    const bool continuing = detail::IsContinuingChat(body);
     auto stream = body.value("stream", true);
     auto conversation = detail::Id(body, "conversation_id");
     auto request_id = detail::String(body, "request_id");
     const ai::ModelClient *client = nullptr;
-    ai::ChatRequest request;
     const auto rejection = CheckQuota(quota, context.user_id);
     const bool credential_enabled = auth.ChatCredentialEnabled();
     auth::ChatAdmission admission{conversation, request_id, {}};
@@ -886,21 +727,14 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
             context.user_id, conversation, detail::Id(body, "continue_message_id"),
             detail::String(body, "continue_from"), request_id,
             [&](const history::Message &message) {
-              client = PrefixClient(models, message);
+              client = detail::PrefixClient(models, message);
               return client != nullptr;
             }, allow_new);
       }
       history::GenerationModel model{detail::String(body, "provider"), detail::String(body, "model"), ""};
       client = models.Find(model.provider, model.model);
       if (!client) throw std::invalid_argument("model");
-      if (body.contains("reasoning_effort"))
-      {
-        model.reasoning_effort = detail::String(body, "reasoning_effort");
-        if (!client->SupportsReasoningEffort() || (model.reasoning_effort != "high" && model.reasoning_effort != "max"))
-          throw std::invalid_argument("reasoning_effort");
-      }
-      else if (client->SupportsReasoningEffort())
-        model.reasoning_effort = "high";
+      model.reasoning_effort = detail::ReadReasoningEffort(body, client->SupportsReasoningEffort());
       return body.contains("content")
           ? history.BeginTurn(context.user_id, conversation, request_id, detail::String(body, "content"), model, allow_new)
           : history.Regenerate(context.user_id, conversation, detail::Id(body, "regenerate_message_id"), request_id, model, allow_new);
@@ -918,14 +752,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     auto turn = detail::HistoryTake(std::move(result));
     if (!turn.created)
     {
-      if (credential_enabled && turn.assistant_message.state == history::MessageState::Generating)
-      {
-        detail::ReplyError(response, "409 Conflict", "chat_request_in_progress", "原请求仍在处理，请稍后重试。");
-        return;
-      }
-      if (turn.assistant_message.state != history::MessageState::Completed)
-      { detail::ReplyError(response, "409 Conflict", "conflict", "该请求已处理或正在生成，请刷新历史后重试。"); return; }
-      detail::ReplyWithSavedTurn(*response, conversation, turn, continuing, stream);
+      detail::ReplyWithSavedTurn(*response, conversation, turn, continuing, stream, credential_enabled);
       return;
     }
     const auto &assistant = turn.assistant_message;
@@ -938,23 +765,8 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
       if (!credential_enabled && FinishIfCancelled(history, generation, assistant, *response, false, notifications))
         return;
       lease = LeaseRenewer::Track(leases, generation, response->cancelToken(), credential_enabled);
-      if (continuing) request.prefix = ai::AssistantPrefix{assistant.content, assistant.reasoning};
-      const auto &effort = assistant.generation_model.reasoning_effort;
-      if (!effort.empty())
-        request.reasoning_effort = effort == "max" ? ai::ReasoningEffort::Max : ai::ReasoningEffort::High;
-      auto messages = detail::HistoryTake(history.Context(context.user_id, conversation, turn.user_message.id));
-      constexpr std::size_t max_user_context_bytes = 240 * 1024;
-      std::size_t user_bytes = 0, assistant_bytes = 0;
-      for (const auto &message : messages)
-      {
-        if (message.role == history::Role::User) user_bytes += message.content.size();
-        else assistant_bytes += message.content.size();
-        if (user_bytes > max_user_context_bytes || assistant_bytes > kMaxAssistantTextBytes)
-          throw history::Error{history::ErrorCode::InvalidRequest, "对话过长，请新建对话。"};
-        if (message.role == history::Role::Assistant && !HasMeaningfulText(message.content))
-        { if (!request.messages.empty()) request.messages.pop_back(); continue; }
-        request.messages.push_back({message.role == history::Role::User ? ai::Role::User : ai::Role::Assistant, message.content});
-      }
+      const auto messages = detail::HistoryTake(history.Context(context.user_id, conversation, turn.user_message.id));
+      const auto request = detail::BuildModelRequest(assistant, continuing, messages);
       std::function<void()> authorize;
       if (credential_enabled)
         authorize = [&] {

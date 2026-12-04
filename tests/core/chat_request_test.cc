@@ -1,0 +1,171 @@
+#include "core/src/ChatRequest.hpp"
+#include "ai/ModelManager.hpp"
+#include "common/AssistantText.hpp"
+
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+
+namespace
+{
+using chat::detail::BuildModelRequest;
+using chat::detail::ConversationView;
+using chat::detail::IsContinuingChat;
+using chat::detail::PrefixClient;
+using chat::detail::ReadReasoningEffort;
+using Json = nlohmann::json;
+
+TEST(ChatRequest, RequiresExactlyOneActionAndAContinuationRevision)
+{
+  EXPECT_FALSE(IsContinuingChat(Json{{"content", "question"}}));
+  EXPECT_FALSE(IsContinuingChat(Json{{"regenerate_message_id", "15"}}));
+  EXPECT_TRUE(IsContinuingChat(Json{{"continue_message_id", "15"}, {"continue_from", "revision"}}));
+
+  for (const auto &body : {
+      Json::object(), Json{{"continue_from", "revision"}}, Json{{"continue_message_id", "15"}},
+      Json{{"content", "question"}, {"continue_from", "revision"}},
+      Json{{"content", "question"}, {"regenerate_message_id", "15"}},
+      Json{{"regenerate_message_id", "15"}, {"continue_message_id", "16"}, {"continue_from", "revision"}},
+  })
+  {
+    SCOPED_TRACE(body.dump());
+    EXPECT_THROW(IsContinuingChat(body), std::invalid_argument);
+  }
+}
+
+TEST(ChatRequest, ValidatesReasoningEffortAndUsesModelDefault)
+{
+  EXPECT_EQ(ReadReasoningEffort(Json::object(), true), "high");
+  EXPECT_EQ(ReadReasoningEffort(Json::object(), false), "");
+  EXPECT_EQ(ReadReasoningEffort(Json{{"reasoning_effort", "high"}}, true), "high");
+  EXPECT_EQ(ReadReasoningEffort(Json{{"reasoning_effort", "max"}}, true), "max");
+  EXPECT_THROW(ReadReasoningEffort(Json{{"reasoning_effort", "low"}}, true), std::invalid_argument);
+  EXPECT_THROW(ReadReasoningEffort(Json{{"reasoning_effort", "high"}}, false), std::invalid_argument);
+  EXPECT_THROW(ReadReasoningEffort(Json{{"reasoning_effort", nullptr}}, true), Json::type_error);
+}
+
+history::Message Message(history::Role role, std::string text)
+{
+  history::Message message;
+  message.role = role;
+  message.content = std::move(text);
+  return message;
+}
+
+TEST(ChatRequest, SendsTheContinuationPrefixButOmitsPriorFailedQuestions)
+{
+  auto assistant = Message(history::Role::Assistant, "unfinished answer");
+  assistant.reasoning = "unfinished thought";
+  assistant.generation_model.reasoning_effort = "max";
+  const auto request = BuildModelRequest(assistant, true, {
+    Message(history::Role::Assistant, "\t"),
+    Message(history::Role::User, "question"),
+    Message(history::Role::Assistant, "answer"),
+    Message(history::Role::User, "failed question"),
+    Message(history::Role::Assistant, u8" \u3000"),
+    Message(history::Role::User, "next question"),
+  });
+  ASSERT_TRUE(request.prefix);
+  EXPECT_EQ(request.prefix->content, "unfinished answer");
+  EXPECT_EQ(request.prefix->reasoning, "unfinished thought");
+  EXPECT_EQ(request.reasoning_effort, ai::ReasoningEffort::Max);
+  ASSERT_EQ(request.messages.size(), 3U);
+  EXPECT_EQ(request.messages[0].role, ai::Role::User);
+  EXPECT_EQ(request.messages[0].content, "question");
+  EXPECT_EQ(request.messages[1].role, ai::Role::Assistant);
+  EXPECT_EQ(request.messages[1].content, "answer");
+  EXPECT_EQ(request.messages[2].role, ai::Role::User);
+  EXPECT_EQ(request.messages[2].content, "next question");
+
+  assistant.generation_model.reasoning_effort = "high";
+  const auto new_turn = BuildModelRequest(assistant, false, {});
+  EXPECT_FALSE(new_turn.prefix);
+  EXPECT_EQ(new_turn.reasoning_effort, ai::ReasoningEffort::High);
+  EXPECT_TRUE(new_turn.messages.empty());
+  EXPECT_FALSE(BuildModelRequest({}, false, {}).reasoning_effort);
+}
+
+TEST(ChatRequest, EnforcesSeparateAggregateUserAndAssistantByteLimits)
+{
+  auto user = Message(history::Role::User, std::string(240 * 1024 - 1, 'u'));
+  auto assistant = Message(history::Role::Assistant, std::string(chat::kMaxAssistantTextBytes - 1, 'a'));
+  const auto last_user = Message(history::Role::User, "x");
+  const auto last_assistant = Message(history::Role::Assistant, "y");
+  EXPECT_EQ(BuildModelRequest({}, false, {user, assistant, last_user, last_assistant}).messages.size(), 4U);
+  user.content.push_back('a');
+  EXPECT_THROW(BuildModelRequest({}, false, {user, last_user}), history::Error);
+  assistant.content.push_back('u');
+  EXPECT_THROW(BuildModelRequest({}, false, {assistant, last_assistant}), history::Error);
+}
+
+class ChatRequestModels : public testing::Test
+{
+protected:
+  void SetUp() override
+  {
+    auto pattern = (std::filesystem::temp_directory_path() / "chat-request-models-XXXXXX").string();
+    ASSERT_NE(mkdtemp(pattern.data()), nullptr);
+    directory_ = pattern;
+    config_ = directory_ / "models.json";
+    std::ofstream file(config_);
+    file << R"({"models":[
+      {"provider":"deepseek","model":"deepseek-v4-flash","api":"openai-completions","base_url":"https://example.test","api_key":"configuration-secret"},
+      {"provider":"deepseek","model":"deepseek-v4-pro","api":"openai-completions","base_url":"https://example.test","api_key":"configuration-secret"},
+      {"provider":"other","model":"messages","api":"anthropic-messages","base_url":"https://example.test","api_key":"configuration-secret"}
+    ]})";
+    ASSERT_TRUE(file.good());
+  }
+
+  void TearDown() override
+  {
+    if (!directory_.empty())
+      std::filesystem::remove_all(directory_);
+  }
+
+  std::filesystem::path directory_, config_;
+};
+
+TEST_F(ChatRequestModels, ExposesContinuationOnlyForAnIdleConversationWithASupportedLastReply)
+{
+  const ai::ModelManager models(config_.string());
+  history::ConversationView view;
+  EXPECT_EQ(ConversationView(view, models).at("messages"), Json::array());
+
+  auto reply = Message(history::Role::Assistant, "partial answer");
+  reply.id = 2;
+  reply.state = history::MessageState::Interrupted;
+  reply.generation_id = "revision";
+  reply.generation_model = {"deepseek", "deepseek-v4-pro", "high"};
+  view.messages = {Message(history::Role::User, "question"), reply};
+  ASSERT_NE(PrefixClient(models, reply), nullptr);
+  auto rendered = ConversationView(view, models);
+  EXPECT_FALSE(rendered.at("messages").front().contains("continue_from"));
+  EXPECT_EQ(rendered.at("messages").back().at("continue_from"), "revision");
+
+  view.conversation.active_message_id = reply.id;
+  EXPECT_FALSE(ConversationView(view, models).at("messages").back().contains("continue_from"));
+  view.conversation.active_message_id.reset();
+
+  auto &last = view.messages.back();
+  last.state = history::MessageState::Completed;
+  last.finish_reason = "stop";
+  EXPECT_FALSE(ConversationView(view, models).at("messages").back().contains("continue_from"));
+
+  last.state = history::MessageState::Interrupted;
+  last.content = u8"\u00a0";
+  last.reasoning = "partial thought";
+  EXPECT_EQ(PrefixClient(models, last), nullptr);
+  EXPECT_FALSE(ConversationView(view, models).at("messages").back().contains("continue_from"));
+  last.generation_model.model = "deepseek-v4-flash";
+  ASSERT_NE(PrefixClient(models, last), nullptr);
+  EXPECT_EQ(ConversationView(view, models).at("messages").back().at("continue_from"), "revision");
+  last.content = "partial answer";
+  last.generation_model = {"other", "messages", ""};
+  EXPECT_EQ(PrefixClient(models, last), nullptr);
+  last.generation_model.model = "unknown";
+  EXPECT_EQ(PrefixClient(models, last), nullptr);
+}
+} // namespace

@@ -53,7 +53,7 @@ TEST(ChatReplay, SerializesCompletedTurnsAndPreservesContinuationMetadata)
   turn.assistant_message.finish_reason = "stop";
   HttpResponse response;
   HttpResponseTestPeer::SetWake(response);
-  ReplyWithSavedTurn(response, 7, turn, true, false);
+  ReplyWithSavedTurn(response, 7, turn, true, false, false);
   const auto wire = HttpResponseTestPeer::Output(response);
   EXPECT_EQ(wire.find("HTTP/1.1 200 OK\r\n"), 0U);
   const auto separator = wire.find("\r\n\r\n");
@@ -63,6 +63,29 @@ TEST(ChatReplay, SerializesCompletedTurnsAndPreservesContinuationMetadata)
       {"snapshot", true}, {"finish_reason", "stop"}, {"truncated", false},
       {"reply", "saved answer"}, {"reasoning", "saved thought"},
   }));
+}
+
+TEST(ChatReplay, RejectsUnfinishedTurnsBeforeStartingSse)
+{
+  for (bool credential : {false, true})
+    for (auto state : {history::MessageState::Generating, history::MessageState::Interrupted, history::MessageState::Failed})
+    {
+      SCOPED_TRACE(::testing::Message() << credential << static_cast<int>(state));
+      history::Turn turn;
+      turn.assistant_message.state = state;
+      HttpResponse response;
+      HttpResponseTestPeer::SetWake(response);
+      ReplyWithSavedTurn(response, 7, turn, false, true, credential);
+      const auto wire = HttpResponseTestPeer::Output(response);
+      EXPECT_EQ(wire.find("HTTP/1.1 409 Conflict\r\n"), 0U);
+      const auto header = wire.find("\r\n\r\n");
+      ASSERT_NE(header, wire.npos);
+      const auto body = Json::parse(wire.substr(header + 4));
+      if (credential && state == history::MessageState::Generating)
+        EXPECT_EQ(body, Json({{"code", "chat_request_in_progress"}, {"error", "原请求仍在处理，请稍后重试。"}}));
+      else
+        EXPECT_EQ(body, Json({{"code", "conflict"}, {"error", "该请求已处理或正在生成，请刷新历史后重试。"}}));
+    }
 }
 
 TEST(ChatReplay, KeepsUtf8IntactAcrossChunksAndEmitsReasoningBeforeCompletion)
@@ -76,7 +99,7 @@ TEST(ChatReplay, KeepsUtf8IntactAcrossChunksAndEmitsReasoningBeforeCompletion)
   turn.assistant_message.finish_reason = "length";
   HttpResponse response;
   HttpResponseTestPeer::SetWake(response);
-  ReplyWithSavedTurn(response, 7, turn, false, true);
+  ReplyWithSavedTurn(response, 7, turn, false, true, false);
   const auto events = ReadReplay(response);
   ASSERT_EQ(events.size(), 5U);
   EXPECT_EQ(events[0].event, "meta");
@@ -105,7 +128,7 @@ TEST(ChatReplay, TerminatesSlowStreamsWhenContentOrReasoningFillsTheQueue)
     text.assign(1024 * 1024, 'x');
     HttpResponse response;
     HttpResponseTestPeer::SetWake(response);
-    ReplyWithSavedTurn(response, 7, turn, false, true);
+    ReplyWithSavedTurn(response, 7, turn, false, true, false);
     EXPECT_TRUE(response.overloaded());
     const auto events = ReadReplay(response);
     ASSERT_GT(events.size(), 2U);

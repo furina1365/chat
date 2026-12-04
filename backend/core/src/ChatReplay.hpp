@@ -18,12 +18,25 @@ inline Json TurnMetadata(history::ConversationId conversation, const history::Tu
 }
 
 inline void ReplyWithSavedTurn(HttpResponse &response, history::ConversationId conversation,
-                               const history::Turn &turn, bool continuing, bool stream)
+                               const history::Turn &turn, bool continuing, bool stream,
+                               bool credential_enabled)
 {
+  const auto &saved = turn.assistant_message;
+  if (credential_enabled && saved.state == history::MessageState::Generating)
+  {
+    response.Reply("409 Conflict", Json{{"code", "chat_request_in_progress"},
+                                      {"error", "原请求仍在处理，请稍后重试。"}}.dump());
+    return;
+  }
+  if (saved.state != history::MessageState::Completed)
+  {
+    response.Reply("409 Conflict", Json{{"code", "conflict"},
+                                      {"error", "该请求已处理或正在生成，请刷新历史后重试。"}}.dump());
+    return;
+  }
   auto meta = TurnMetadata(conversation, turn);
   if (continuing) meta["snapshot"] = true;
   auto reply = meta;
-  const auto &saved = turn.assistant_message;
   reply["finish_reason"] = saved.finish_reason;
   reply["truncated"] = saved.finish_reason == "length";
   if (stream)
