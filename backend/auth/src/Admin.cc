@@ -17,8 +17,7 @@ namespace auth
 
   void Auth::Impl::RequireAdmin(const AuthContext &context)
   {
-    if (config.admin_password_hash.empty() || context.user_id || context.session_id.size() != 64 ||
-        context.session_id.find_first_not_of("0123456789abcdef") != std::string::npos)
+    if (config.admin_password_hash.empty() || context.user_id || !detail::ValidSessionId(context.session_id))
       throw Error{ErrorCode::Unauthenticated, "请先登录管理后台。"};
     static const std::string script = R"(
       if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
@@ -49,7 +48,7 @@ namespace auth
   Result<AuthContext> Auth::AuthenticateAdmin(const std::string &token)
   {
     return detail::Guard<AuthContext>([&] {
-      if (token.size() != 64 || token.find_first_not_of("0123456789abcdef") != token.npos)
+      if (!detail::ValidSessionId(token))
         throw Error{ErrorCode::Unauthenticated, "请先登录管理后台。"};
       AuthContext context{0, detail::Hash(token)};
       impl_->RequireAdmin(context);

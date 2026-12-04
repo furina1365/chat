@@ -1,74 +1,16 @@
 #include "history/History.hpp"
-#include "db/src/Support.hpp"
-#include "common/AssistantText.hpp"
+#include "Support.hpp"
 #include "common/Crypto.hpp"
 #include <algorithm>
 #include <set>
 
 namespace history
 {
+using namespace detail;
 namespace
 {
-using Row = std::vector<std::optional<std::string>>;
 const std::string conversation_columns = "id,user_id,title,current_message_id,created_at,updated_at,active_message_id";
 const std::string message_columns = "id,conversation_id,parent_id,role,state,content,reasoning,finish_reason,error,created_at,updated_at,generation_id,model_provider,model_name,reasoning_effort,reasoning_prefix_unsupported,sequence";
-TimePoint Time(std::uint64_t value) { return TimePoint(std::chrono::milliseconds(value)); }
-std::optional<std::uint64_t> OptionalId(const Row &row, std::size_t i)
-{ return row.at(i) ? std::optional<std::uint64_t>(db::Number(row, i)) : std::nullopt; }
-db::SqlValue Id(std::optional<std::uint64_t> id)
-{ return id ? db::SqlValue(*id) : db::SqlValue(nullptr); }
-Conversation ReadConversation(const Row &row)
-{ return {db::Number(row, 0), db::Number(row, 1), db::Text(row, 2), OptionalId(row, 3), Time(db::Number(row, 4)), Time(db::Number(row, 5)), OptionalId(row, 6)}; }
-Message ReadMessage(const Row &row)
-{
-  auto state = db::Text(row, 4);
-  return {db::Number(row, 0), db::Number(row, 1), OptionalId(row, 2),
-          db::Text(row, 3) == "user" ? Role::User : Role::Assistant,
-          state == "completed" ? MessageState::Completed : state == "interrupted" ? MessageState::Interrupted : state == "failed" ? MessageState::Failed : MessageState::Generating,
-          db::Text(row, 5), db::Text(row, 6), db::Text(row, 7), db::Text(row, 8), Time(db::Number(row, 9)), Time(db::Number(row, 10)), {},
-          row[11].value_or(""), {row[12].value_or(""), row[13].value_or(""), row[14].value_or("")},
-          db::Number(row, 15) != 0, db::Number(row, 16)};
-}
-const char *FinishedState(MessageState state)
-{ return state == MessageState::Completed ? "completed" : state == MessageState::Interrupted ? "interrupted" : "failed"; }
-template<class T, class F> Result<T> Guard(F action)
-{
-  try { return action(); }
-  catch (const Error &error) { return error; }
-  catch (const db::Error &error)
-  {
-    auto code = error.code == db::ErrorCode::Conflict ? ErrorCode::Conflict :
-                error.code == db::ErrorCode::OutcomeUnknown ? ErrorCode::OutcomeUnknown :
-                error.code == db::ErrorCode::Timeout ? ErrorCode::Timeout : ErrorCode::Unavailable;
-    Error translated{
-        code,
-        code == ErrorCode::OutcomeUnknown ? "保存结果尚未确认，请刷新历史确认。" : "历史服务暂不可用，请稍后重试。"};
-    if (code != ErrorCode::Conflict)
-    {
-      translated.location = error.location;
-      translated.origin = error.origin;
-      translated.db_code = db::FormatDbCode(error);
-      translated.sql_state = error.sql_state;
-    }
-    return translated;
-  }
-  catch (...) { return Error{ErrorCode::Internal, "处理聊天历史失败。", CHAT_NOTIFY_LOC, notify::ErrorOrigin::Internal}; }
-}
-void Limit(std::size_t value, std::size_t maximum)
-{ if (!value || value > maximum) throw Error{ErrorCode::InvalidRequest, "分页数量超出范围。"}; }
-void ValidateRequestId(const std::string &request_id)
-{
-  if (!IsRequestId(request_id))
-    throw Error{ErrorCode::InvalidRequest, "请求标识无效。"};
-}
-void CheckAdmission(const AllowNewTurn &allow_new, const GenerationModel &model, const std::string &digest,
-                    bool already_admitted)
-{
-  if (allow_new && !allow_new(model, digest, already_admitted))
-    throw Error{ErrorCode::AdmissionRejected, "生成请求未获准入。"};
-}
-void Title(const std::string &title)
-{ if (title.empty() || title.size() > 256) throw Error{ErrorCode::InvalidRequest, "对话标题须为 1–256 字节。"}; }
 }
 bool Message::CanContinue() const
 {
@@ -196,8 +138,8 @@ struct History::Impl
              const AllowNewTurn &allow_new)
   {
     ValidateRequestId(request_id);
-    if (!regenerate && (content.empty() || content.size() > 80000 || content.find_first_not_of(" \r\n\t") == content.npos))
-      throw Error{ErrorCode::InvalidRequest, "消息内容为空或过长。"};
+    if (!regenerate)
+      ValidateNewMessage(content);
     auto hash = crypto::Hash(regenerate ? "regenerate:" + std::to_string(*regenerate) : "message:" + content);
     auto connection = db::Take(mysql.Acquire());
     db::Take(connection.Begin());
@@ -358,8 +300,7 @@ struct History::Impl
   void Update(const GenerationRef &generation, const Progress &progress, const Completion *completion)
   {
     const auto &[user, conversation, message, generation_id] = generation;
-    if (progress.content.size() + progress.reasoning.size() > chat::kMaxAssistantTextBytes)
-      throw Error{ErrorCode::InvalidRequest, "回复内容过大。"};
+    ValidateProgress(progress);
     auto connection = db::Take(mysql.Acquire());
     db::Take(connection.Begin());
     auto row = Owner(connection, user, conversation, true);
@@ -436,7 +377,7 @@ std::chrono::milliseconds History::lease() const { return std::chrono::milliseco
 Result<Conversation> History::Create(UserId user, const std::string &title)
 {
   return Guard<Conversation>([&] {
-    Title(title);
+    ValidateTitle(title);
     auto connection = db::Take(impl_->mysql.Acquire());
     auto now = db::NowMs();
     auto result = db::Take(connection.Execute("INSERT INTO conversations(user_id,title,created_at,updated_at) VALUES(?,?,?,?)", {user, title, now, now}));
@@ -501,7 +442,7 @@ Result<ConversationView> History::SelectReply(UserId user, ConversationId conver
 Result<ConversationPage> History::List(UserId user, std::size_t limit, const std::optional<ConversationCursor> &before)
 {
   return Guard<ConversationPage>([&] {
-    Limit(limit, 100);
+    ValidatePageLimit(limit, 100);
     auto connection = db::Take(impl_->mysql.Acquire());
     std::string sql = "SELECT " + conversation_columns + " FROM conversations WHERE user_id=?";
     db::SqlParams params{user};
@@ -523,7 +464,7 @@ Result<ConversationPage> History::List(UserId user, std::size_t limit, const std
 Status History::Rename(UserId user, ConversationId conversation, const std::string &title)
 {
   return Guard<std::monostate>([&] {
-    Title(title);
+    ValidateTitle(title);
     auto connection = db::Take(impl_->mysql.Acquire());
     db::Take(connection.Begin());
     impl_->Owner(connection, user, conversation, true);
@@ -546,7 +487,7 @@ Status History::Remove(UserId user, ConversationId conversation)
 Result<MessagePage> History::ListMessages(UserId user, ConversationId conversation, std::size_t limit, std::optional<MessageId> before)
 {
   return Guard<MessagePage>([&] {
-    Limit(limit, 500);
+    ValidatePageLimit(limit, 500);
     auto connection = db::Take(impl_->mysql.Acquire());
     impl_->Owner(connection, user, conversation);
     auto sql = "SELECT " + message_columns + " FROM messages WHERE conversation_id=?";
@@ -565,7 +506,7 @@ Result<MessagePage> History::ListMessages(UserId user, ConversationId conversati
 Result<std::vector<Message>> History::Context(UserId user, ConversationId conversation, MessageId last, std::size_t limit)
 {
   return Guard<std::vector<Message>>([&] {
-    Limit(limit, 500);
+    ValidatePageLimit(limit, 500);
     auto connection = db::Take(impl_->mysql.Acquire());
     impl_->Owner(connection, user, conversation);
     return impl_->Context(connection, conversation, last, limit);

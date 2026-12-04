@@ -26,6 +26,69 @@ TEST(AuthInput, TrimsAndCanonicalizesIdentifiers)
   EXPECT_THROW(EmailAddress(std::string(245, 'a') + "@example.com"), Error);
 }
 
+TEST(AuthInput, RejectsInvalidPasswordSessionAndVerificationConfiguration)
+{
+  using namespace std::chrono_literals;
+  const auth::Config defaults;
+  EXPECT_NO_THROW(ValidateConfig(defaults));
+  for (auto adjust : {
+      +[](auth::Config &config) { config.min_password_length = 0; },
+      +[](auth::Config &config) { config.max_password_length = 7; },
+      +[](auth::Config &config) { config.max_password_length = 129; },
+      +[](auth::Config &config) { config.password_verification_timeout = 0s; },
+      +[](auth::Config &config) { config.password_verification_timeout = 3601s; },
+      +[](auth::Config &config) { config.session_namespace.clear(); },
+      +[](auth::Config &config) { config.session_idle_timeout = 0s; },
+      +[](auth::Config &config) { config.code_timeout = 0s; },
+      +[](auth::Config &config) { config.resend_interval = 0s; },
+      +[](auth::Config &config) { config.max_code_attempts = 0; },
+  })
+  {
+    auto config = defaults;
+    adjust(config);
+    EXPECT_THROW(ValidateConfig(config), std::invalid_argument);
+  }
+}
+
+TEST(AuthInput, CountsPasswordCharactersAndChecksTheByteLimit)
+{
+  const auth::Config config;
+  EXPECT_NO_THROW(ValidatePassword(u8"密钥🔑密码测试值", config));
+  EXPECT_THROW(ValidatePassword(u8"密钥🔑密码测试", config), Error);
+  EXPECT_NO_THROW(ValidatePassword(std::string(128, 'x'), config));
+  EXPECT_THROW(ValidatePassword(std::string(129, 'x'), config), Error);
+  std::string multi_byte;
+  for (int i = 0; i < 128; ++i)
+    multi_byte += u8"🔑";
+  ASSERT_EQ(multi_byte.size(), 512U);
+  EXPECT_NO_THROW(ValidatePassword(multi_byte, config));
+  EXPECT_THROW(ValidatePassword(multi_byte + "x", config), Error);
+}
+
+TEST(AuthInput, RejectsInvalidSessionIdentifiersCursorsAndEmailCodes)
+{
+  EXPECT_TRUE(ValidSessionId(std::string(64, 'a')));
+  EXPECT_FALSE(ValidSessionId(std::string(63, 'a')));
+  EXPECT_FALSE(ValidSessionId(std::string(65, 'a')));
+  EXPECT_FALSE(ValidSessionId(std::string(64, 'A')));
+  EXPECT_NO_THROW(ValidateSessionCursor("0"));
+  EXPECT_NO_THROW(ValidateSessionCursor("18446744073709551615"));
+  for (const auto *cursor : {"", "-1", "1a", "18446744073709551616", "100000000000000000000"})
+    EXPECT_THROW(ValidateSessionCursor(cursor), Error) << cursor;
+  EXPECT_NO_THROW(ValidateEmailCode("000001"));
+  for (const auto *code : {"", "12345", "1234567", "12a456", "123 45"})
+    EXPECT_THROW(ValidateEmailCode(code), Error) << code;
+}
+
+TEST(AuthInput, ReplacesControlBytesAndBoundsTheStoredUserAgent)
+{
+  EXPECT_EQ(SessionUserAgent(""), "");
+  const auto input = std::string("a\0\t\r\n\x7f", 6) + u8"普通" + std::string(512, 'x');
+  const auto sanitized = SessionUserAgent(input);
+  EXPECT_EQ(sanitized.size(), 512U);
+  EXPECT_EQ(sanitized, std::string(u8"a     普通") + std::string(500, 'x'));
+}
+
 TEST(AuthPassword, VerifiesTheExactPasswordAndRejectsMalformedStoredHashes)
 {
   const auto stored = PasswordHash("  exact 密码  ", "0123456789abcdef0123456789abcdef");

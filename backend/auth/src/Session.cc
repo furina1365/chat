@@ -4,21 +4,6 @@
 
 namespace auth
 {
-  namespace
-  {
-    bool ValidId(const std::string &id)
-    {
-      return id.size() == 64 && id.find_first_not_of("0123456789abcdef") == id.npos;
-    }
-    std::string UserAgent(const std::string &input)
-    {
-      auto value = input.substr(0, 512);
-      for (char &c : value)
-        if (static_cast<unsigned char>(c) < 32 || c == 127)
-          c = ' ';
-      return value;
-    }
-  }
   Result<SessionTicket> Auth::Impl::CreateSession(UserId user_id, const std::string &user_agent,
                                                  const SessionReplacement &replacement)
   {
@@ -27,7 +12,7 @@ namespace auth
     if (!user_id) throw Error{ErrorCode::InvalidRequest, "无效用户。"};
     auto token = detail::Random();
     auto id = detail::Hash(token);
-    const auto replaced_id = ValidId(replacement.token) ? detail::Hash(replacement.token) : std::string{};
+    const auto replaced_id = detail::ValidSessionId(replacement.token) ? detail::Hash(replacement.token) : std::string{};
     const auto &prefix = config.session_namespace;
     static const std::string script = std::string(detail::write_chat_grant) + R"(
       local previous_expiry=redis.call('HGET',KEYS[1],'expires')
@@ -72,7 +57,7 @@ namespace auth
     constexpr auto replaced_ttl = std::chrono::minutes(5);
     const auto &chat = config.turnstile.chat;
     args.insert(args.end(), {user, detail::Random(16), std::to_string(config.session_idle_timeout.count() * 1000),
-        id, UserAgent(user_agent), devices, replaced_id, config.turnstile.enabled ? detail::Random() : std::string{},
+        id, detail::SessionUserAgent(user_agent), devices, replaced_id, config.turnstile.enabled ? detail::Random() : std::string{},
         std::to_string(chat.credential_ttl.count()), std::to_string(chat.credential_max_generations),
         std::to_string(std::chrono::duration_cast<std::chrono::seconds>(replaced_ttl).count()), replacement.recover ? "1" : "0"});
     db::RedisReply reply;
@@ -95,7 +80,7 @@ namespace auth
   {
     return detail::Guard<AuthContext>([&]
                                       {
-    if (!ValidId(token))
+    if (!detail::ValidSessionId(token))
       throw Error{ErrorCode::Unauthenticated, "请先登录。"};
     auto id = detail::Hash(token);
     static const std::string script = R"(
@@ -117,7 +102,7 @@ namespace auth
     )";
     auto reply = db::Command(impl_->redis, {"EVAL", script, "1", impl_->config.session_namespace + ":" + id,
         impl_->config.session_namespace + ":user:", std::to_string(impl_->config.session_idle_timeout.count() * 1000),
-        impl_->config.session_namespace + ":devices:", id, UserAgent(user_agent)});
+        impl_->config.session_namespace + ":devices:", id, detail::SessionUserAgent(user_agent)});
     if (reply.type != db::RedisReply::Type::String) throw Error{ErrorCode::Unauthenticated, "登录已过期，请重新登录。"};
     return AuthContext{std::stoull(reply.text), id}; });
   }
@@ -125,9 +110,7 @@ namespace auth
   {
     return detail::Guard<SessionPage>([&]
                                       {
-    if (cursor.empty() || cursor.size() > 20 || cursor.find_first_not_of("0123456789") != cursor.npos
-        || (cursor.size() == 20 && cursor > "18446744073709551615"))
-      throw Error{ErrorCode::InvalidRequest, "设备列表游标无效。"};
+    detail::ValidateSessionCursor(cursor);
     static const std::string script = R"(
       local security_stamp=redis.call('GET',KEYS[2])
       if not security_stamp or redis.call('HGET',KEYS[1],'uid')~=ARGV[1] or redis.call('HGET',KEYS[1],'security_stamp')~=security_stamp then return false end
@@ -167,7 +150,7 @@ namespace auth
     return detail::Guard<std::monostate>([&]
                                          {
     impl_->Limit("logout_device", std::to_string(context.user_id));
-    if (!ValidId(id)) throw Error{ErrorCode::InvalidRequest, "设备会话标识无效。"};
+    if (!detail::ValidSessionId(id)) throw Error{ErrorCode::InvalidRequest, "设备会话标识无效。"};
     static const std::string script = R"(
       local security_stamp=redis.call('GET',KEYS[3])
       if not security_stamp or redis.call('HGET',KEYS[1],'uid')~=ARGV[1] or redis.call('HGET',KEYS[1],'security_stamp')~=security_stamp then return -1 end
