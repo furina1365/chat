@@ -42,23 +42,23 @@
 
 | 编号 | 自动化入口 | 补充验证或待覆盖 |
 | --- | --- | --- |
-| AUTH-01–04 | 新增 `integration.core.api`；注册时绑定邮箱见 `integration.auth.registration` | 邮箱登录仍缺独立断言 |
+| AUTH-01–04 | 新增 `integration.core.api` 验证注册与登录，`integration.auth.email` 验证邮箱登录 | |
 | AUTH-05 | 新增 `integration.core.api` 验证 HTTP Cookie；`browser.account_switch` 验证刷新 | 真实 HTTPS 的 Secure Cookie |
 | AUTH-06–07 | `integration.auth.registration`、`integration.auth.login`、`browser.user_turnstile` | 登录窗口完整到期后可重试 |
-| AUTH-08–10 | 新增 `integration.core.api` 验证单台退出、列出设备、跨账号拒绝、撤销其他设备 | 撤销不存在会话和当前会话的独立断言 |
-| AUTH-11–12 | 新增 `integration.core.api` 验证全部退出、改密和旧会话失效 | 两个服务实例之间共享的退出结果 |
-| AUTH-13 | `browser.account_switch` 验证旧 Cookie 到期与续期 | 空闲会话移出设备页的独立断言 |
-| MAIL-01–02 | 新增 `integration.core.api` 验证会话级重新验证；`integration.auth.registration` 验证实际绑定邮件投递 | 验证绑定后邮箱登录 |
-| MAIL-03–04 | 新增 `integration.core.api` 验证改密后必须再验证 | 重新验证超时、重发、错码、过期、消费和尝试上限 |
-| MAIL-05–07 | 新增 `integration.core.api` 覆盖未验证解绑 | 邮箱替换、已占用、成功解绑和找回全流程 |
-| MAIL-08 | `integration.auth.registration`、`integration.notify.infra` | 用不受信任的证书验证失败 |
+| AUTH-08–10 | 新增 `integration.core.api` 验证单台退出、列出设备、跨账号拒绝、当前和其他设备撤销 | |
+| AUTH-11–12 | 新增 `integration.core.api` 验证全部退出、改密和旧会话失效，`integration.core.multi_instance` 验证两个实例共享退出结果 | |
+| AUTH-13 | `browser.account_switch` 验证旧 Cookie 到期与续期，新增 `integration.auth.session_expiry` 验证空闲过期和设备列表 | |
+| MAIL-01–02 | 新增 `integration.core.api` 验证会话级重新验证，`integration.auth.email` 验证投递、绑定及邮箱登录 | |
+| MAIL-03–04 | 新增 `integration.core.api` 验证改密后必须再验证，`integration.auth.email` 验证期限与验证码限额 | |
+| MAIL-05–07 | 新增 `integration.auth.email` 覆盖更换、占用冲突、解绑和找回 | |
+| MAIL-08 | `integration.auth.registration`、`integration.notify.infra` 和新增 `integration.auth.email_tls` | |
 | CHAT-01–03 | 新增 `integration.core.api` 验证匿名、模型公开字段、CRUD 和所有权；新增 `integration.history.progress` 验证历史和分页 | 跨账号的各个剩余动作与级联删除的专门断言 |
 | CHAT-04–05 | `integration.chat.model_restore`、`integration.chat.first_output`、`integration.chat.continue_reply`、新增 `integration.protocol.*` | 各协议真实供应商联调 |
 | CHAT-06–08 | `integration.auth.credential`、`integration.chat.continue_reply`、`integration.net.disconnect`；新增 `integration.history.progress` | 跨流式与非流式模式的通用请求回放 |
 | CHAT-09–10 | `integration.chat.first_output`、`integration.chat.continue_reply`、`browser.model_restore`；新增 `integration.history.progress` | 无效消息角色和跨会话消息独立断言 |
 | CHAT-11–13 | `integration.net.disconnect`、`integration.chat.continue_reply`、`integration.history.generation_lease` | 完成回复后跨实例读取的独立断言 |
 | CHAT-14 | 新增 `integration.history.progress` 验证分页和排序 | 浏览器遍历时去重 |
-| CHAT-15–17 | 新增 `integration.core.api` 验证标题、会话 ID、分页；`integration.chat.continue_reply` 验证续写版本及字段 | 聊天输入的其余字节和字段边界 |
+| CHAT-15–17 | 新增 `integration.core.api` 验证标题、会话 ID、分页、聊天输入及动作互斥；`integration.chat.continue_reply` 验证续写版本 | 成功生成时的精确正文上限 |
 | CHAT-18 | `integration.chat.continue_reply` 大历史用例、`integration.ai.context_limit` 上游错误用例 | 三种本地上下文限制各自的边界 |
 | CHAT-19 | 新增 `integration.history.progress` 直接调 History 验证 2、1、3、终态、租约过期及新任务接管 | |
 | AI-01–02 | 新增 `unit.SseParserTest.*`，覆盖拆包、换行、UTF-8、BOM、多行与注释 | |
@@ -66,11 +66,11 @@
 | HTTP-01–04 | 新增 `unit.HttpParser.*`、`integration.http.transport`；`integration.http.sse_framing` | |
 | SEC-01–03 | 新增 `integration.core.api` 验证请求保护、预检、JSON 字段和 no-store | 允许来源的带 Cookie 请求、重复查询参数 |
 | SEC-04–05 | 新增 `integration.core.api` 验证配置文件不可读；`integration.notify.*` 验证脱敏 | 存储、静态文件路径与字段边界的其余场景 |
-| SEC-06 | 新增 `integration.core.api` 验证同源提示与跨源拒绝 | 通过真实 Nginx 和浏览器跑 HTTP、HTTPS 与 Host 重写 |
+| SEC-06 | 新增 `integration.core.api` 验证同源提示、显式允许来源与跨源拒绝 | 通过真实 Nginx 和浏览器跑 HTTP、HTTPS 与 Host 重写 |
 | CFG-01、CFG-03 | 新增 `unit.ServerConfigTest.*`、`unit.ModelManagerTest.*`；`integration.auth.registration` | |
 | CFG-02、CFG-04 | 新增 `integration.config.startup`，进程启动、绑定、MySQL、Redis、表结构和 io_uring | |
 | UI-01、UI-03–05 | `browser.account_switch`、`browser.chat_credential`、`browser.model_restore` | 部分手工交互、其他标签页 |
-| UI-02、UI-06–11 | `browser.user_turnstile` 和 `browser.stream_limits` 覆盖部分错误反馈；`browser.account_switch` 覆盖草稿和会话失效 | 输入法、Markdown/渲染、设备设置、窄屏和离线资源的独立场景 |
+| UI-02、UI-06–11 | `browser.chat_rendering` 验证 Enter、模拟输入法事件、流式与加载渲染、Markdown、内容净化及窄屏。其他入口覆盖错误反馈、草稿和会话失效 | 操作系统输入法实测、窄屏超宽内容及网络中断恢复的独立场景 |
 | FAIL-01–03 | `integration.notify.infra`、`integration.notify.chat_save_failure`、`integration.net.disconnect`、`integration.auth.account_switch` | 数据库故障之后所有操作的恢复验证 |
 | FAIL-04–05 | `integration.net.sse_idle`、`integration.net.disconnect`、`integration.history.generation_lease`、`integration.notify.webhook` | 多个在途请求同时终止后的完整历史核对 |
 | FAIL-06 | `integration.net.disconnect`、`integration.http.transport` | 高频连接压力与资源趋势 |

@@ -2,8 +2,11 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <cstdlib>
 #include <set>
 #include <string>
+#include <thread>
 
 namespace
 {
@@ -103,6 +106,7 @@ TEST(AccountHttp, RevokesOnlyTheRequestedAccountAndDevices)
   EXPECT_EQ(listed, (std::set<json>{current_id, second_id}));
   ExpectError(owner.Post("/api/auth/sessions/revoke", {{"session_id", unrelated_id}}), 404, "not_found");
   ASSERT_EQ(owner.Post("/api/auth/sessions/revoke", {{"session_id", second_id}}).status, 200);
+  ExpectError(owner.Post("/api/auth/sessions/revoke", {{"session_id", second_id}}), 404, "not_found");
   ExpectError(other_device.Get("/api/auth/me"), 401, "unauthenticated");
   EXPECT_EQ(owner.Get("/api/auth/me").status, 200);
   EXPECT_EQ(outside.Get("/api/auth/me").status, 200);
@@ -119,6 +123,9 @@ TEST(AccountHttp, RevokesOnlyTheRequestedAccountAndDevices)
   ExpectError(other_device.Get("/api/auth/me"), 401, "unauthenticated");
   EXPECT_EQ(outside.Get("/api/auth/me").status, 200);
   EXPECT_EQ(Login(owner, "device_owner").status, 200);
+  const auto self = owner.Get("/api/auth/me").Json().at("session_id");
+  ASSERT_EQ(owner.Post("/api/auth/sessions/revoke", {{"session_id", self}}).status, 200);
+  ExpectError(owner.Get("/api/auth/me"), 401, "unauthenticated");
 }
 
 TEST(AccountHttp, PasswordChangeInvalidatesAllSessionsAndVerificationIsDeviceScoped)
@@ -165,13 +172,54 @@ TEST(ChatHttp, ConversationRequestsRespectOwnershipAndInputBoundaries)
   ExpectError(outside.Post("/api/conversation/rename", {{"conversation_id", id}, {"title", "hidden"}}),
               404, "not_found");
   ExpectError(outside.Get("/api/conversation/messages?conversation_id=" + id), 404, "not_found");
+  ExpectError(outside.Get("/api/conversation/context?conversation_id=" + id + "&last_message_id=1"),
+              404, "not_found");
+  ExpectError(outside.Post("/api/chat", {{"conversation_id", id}, {"request_id", "unowned"},
+      {"provider", "local-test"}, {"model", "fixture"}, {"content", "unowned prompt"}}), 404, "not_found");
   ExpectError(owner.Get("/api/conversations?limit=101"), 400, "invalid_request");
   ExpectError(owner.Get("/api/conversation/messages?limit=501&conversation_id=" + id), 400, "invalid_request");
   ExpectError(owner.Get("/api/conversation?id=0"), 400, "invalid_request");
+  ExpectError(owner.Get("/api/conversation?id=" + id + "&id=" + id), 400, "invalid_request");
   ASSERT_EQ(owner.Post("/api/conversation/rename", {{"conversation_id", id}, {"title", "renamed title"}}).status, 200);
   EXPECT_EQ(owner.Get("/api/conversation?id=" + id).Json().at("conversation").at("title"), "renamed title");
   ASSERT_EQ(owner.Post("/api/conversation/delete", {{"conversation_id", id}}).status, 200);
   ExpectError(owner.Get("/api/conversation?id=" + id), 404, "not_found");
+}
+
+TEST(ChatHttp, RejectsChatActionAndFieldBoundariesBeforeGeneration)
+{
+  Session owner;
+  ASSERT_EQ(Register(owner, "chat_input_owner").status, 201);
+  const auto created = owner.Post("/api/conversations", {{"title", "validation"}});
+  ASSERT_EQ(created.status, 201);
+  const auto id = created.Json().at("conversation").at("id");
+  const json valid{{"conversation_id", id}, {"request_id", std::string(80, 'a')},
+                   {"provider", "local-test"}, {"model", "fixture"}, {"stream", false}, {"content", "valid"}};
+
+  for (const auto &[field, bad] : std::vector<std::pair<std::string, json>>{
+           {"request_id", ""}, {"request_id", "with spaces"}, {"request_id", std::string(81, 'a')},
+           {"content", ""}, {"content", " \t\n"}, {"content", std::string(80001, 'a')},
+           {"conversation_id", 1}, {"conversation_id", "0"}, {"model", "missing"},
+           {"provider", "missing"}, {"stream", "false"}})
+  {
+    SCOPED_TRACE(field);
+    auto body = valid;
+    body[field] = bad;
+    ExpectError(owner.Post("/api/chat", body), 400, "invalid_request");
+  }
+  auto ambiguous = valid;
+  ambiguous["regenerate_message_id"] = "1";
+  ExpectError(owner.Post("/api/chat", ambiguous), 400, "invalid_request");
+  ambiguous.erase("content");
+  ambiguous.erase("regenerate_message_id");
+  ExpectError(owner.Post("/api/chat", ambiguous), 400, "invalid_request");
+  ambiguous["continue_message_id"] = "1";
+  ExpectError(owner.Post("/api/chat", ambiguous), 400, "invalid_request");
+  ambiguous["continue_from"] = "stale";
+  ExpectError(owner.Post("/api/chat", ambiguous), 400, "invalid_request");
+  const auto view = owner.Get("/api/conversation?id=" + id.get<std::string>()).Json();
+  EXPECT_TRUE(view.at("messages").empty());
+  EXPECT_TRUE(view.at("conversation").at("active_message_id").is_null());
 }
 
 TEST(ApiHttp, ValidatesBrowserRequestGuardsAndRejectsUnknownFields)
@@ -188,6 +236,12 @@ TEST(ApiHttp, ValidatesBrowserRequestGuardsAndRejectsUnknownFields)
   ASSERT_EQ(ready.status, 204);
   EXPECT_EQ(ready.Header("Access-Control-Allow-Origin"), "https://chat.example");
   EXPECT_EQ(ready.Header("Access-Control-Allow-Credentials"), "true");
+  const auto allowed = Request("OPTIONS", "/api/auth/login", std::nullopt,
+                               {"Origin: https://allowed.example.test"});
+  ASSERT_EQ(allowed.status, 204);
+  EXPECT_EQ(allowed.Header("Access-Control-Allow-Origin"), "https://allowed.example.test");
+  EXPECT_EQ(allowed.Header("Access-Control-Allow-Methods"), "GET, POST, OPTIONS");
+  EXPECT_NE(allowed.Header("Access-Control-Allow-Headers").find("X-Chat-Request"), std::string::npos);
 
   Session client;
   for (const auto &body : {json::array(), json{{"identifier", 2}, {"password", "whatever"}},
@@ -196,5 +250,46 @@ TEST(ApiHttp, ValidatesBrowserRequestGuardsAndRejectsUnknownFields)
   const auto public_config = client.Get("/api/auth/config");
   EXPECT_EQ(public_config.Header("Cache-Control"), "no-store");
   EXPECT_EQ(client.Get("/config.json").status, 404);
+}
+
+TEST(MultiInstanceHttp, ObservesSharedHistoryAndDeviceRevocation)
+{
+  const char *position = std::getenv("CHAT_TEST_PEER_PORT");
+  ASSERT_NE(position, nullptr);
+  const auto peer_port = static_cast<std::uint16_t>(std::stoul(position));
+  Session primary, peer(peer_port);
+  const auto registered = Register(primary, "multi_instance_owner");
+  ASSERT_EQ(registered.status, 201);
+  peer.SaveCookie(registered);
+  EXPECT_EQ(peer.Get("/api/auth/me").Json().at("session_id"), registered.Json().at("session_id"));
+  const auto created = primary.Post("/api/conversations", {{"title", "shared conversation"}});
+  ASSERT_EQ(created.status, 201);
+  const auto id = created.Json().at("conversation").at("id").get<std::string>();
+  EXPECT_EQ(peer.Get("/api/conversation?id=" + id).Json().at("conversation"), created.Json().at("conversation"));
+
+  Session second_device(peer_port);
+  ASSERT_EQ(Login(second_device, "multi_instance_owner").status, 200);
+  ASSERT_EQ(second_device.Post("/api/auth/logout/all", json::object()).status, 200);
+  ExpectError(primary.Get("/api/auth/me"), 401, "unauthenticated");
+  ExpectError(peer.Get("/api/auth/me"), 401, "unauthenticated");
+  ExpectError(second_device.Get("/api/auth/me"), 401, "unauthenticated");
+}
+
+TEST(IdleSessionHttp, RefreshesActiveSessionsAndOmitsExpiredDevices)
+{
+  using namespace std::chrono_literals;
+  Session active, idle;
+  ASSERT_EQ(Register(active, "idle_session_owner").status, 201);
+  const auto stale = Login(idle, "idle_session_owner");
+  ASSERT_EQ(stale.status, 200);
+  for (int i = 0; i < 5; ++i)
+  {
+    std::this_thread::sleep_for(550ms);
+    ASSERT_EQ(active.Get("/api/auth/me").status, 200);
+  }
+  ExpectError(idle.Get("/api/auth/me"), 401, "unauthenticated");
+  const auto devices = active.Get("/api/auth/sessions").Json().at("items");
+  ASSERT_EQ(devices.size(), 1U);
+  EXPECT_NE(devices.at(0).at("id"), stale.Json().at("session_id"));
 }
 } // namespace

@@ -29,10 +29,14 @@ def main():
     mode.add_argument("--database-only", action="store_true")
     mode.add_argument("--server", type=Path)
     parser.add_argument("--smtp", choices=("trusted", "untrusted"))
+    parser.add_argument("--peer", action="store_true", help="start a second instance with the same databases")
+    parser.add_argument("--session-idle", type=int)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if not args.command:
         parser.error("a test executable is required")
+    if args.peer and not args.server:
+        parser.error("--peer requires --server")
 
     with ExitStack() as stack:
         databases = start_databases(stack)
@@ -40,6 +44,9 @@ def main():
         config["server"].update(host=HOST, io_threads=2, worker_threads=2, business_threads=2,
                                 enable_test_routes=True)
         config["auth"]["secure_cookie"] = False
+        config["auth"]["allowed_origins"] = ["https://allowed.example.test"]
+        if args.session_idle is not None:
+            config["auth"]["session_idle_seconds"] = args.session_idle
         # The HTTP framing tests do not invoke a model.
         config["models"] = [model_config("fixture", 1, 5)]
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="chat-native-test-")))
@@ -60,6 +67,12 @@ def main():
             port, process, _ = stack.enter_context(server_process(args.server.resolve(), config))
             wait_for("chat HTTP listener", 15, lambda: listener_ready(port, process))
             env["CHAT_TEST_PORT"] = str(port)
+            if args.peer:
+                peer_port = server_config(databases, pool_size=2)["server"]["port"]
+                peer_config = {**config, "server": {**config["server"], "port": peer_port}}
+                peer_port, peer, _ = stack.enter_context(server_process(args.server.resolve(), peer_config))
+                wait_for("second chat HTTP listener", 15, lambda: listener_ready(peer_port, peer))
+                env["CHAT_TEST_PEER_PORT"] = str(peer_port)
         return subprocess.run(args.command, env=env, timeout=120).returncode
 
 

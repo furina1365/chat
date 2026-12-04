@@ -219,6 +219,8 @@ def browser_scenarios(binary, name, databases, model, env, chromium, *, scenario
     config["auth"]["secure_cookie"] = False
     if scenario == "legacy":
         config["auth"]["session_idle_seconds"] = 5
+    if scenario == "settings":
+        config["auth"]["password_verification_seconds"] = 4
     with SSE.server_process(binary, config, env=env, serve_frontend=True) as (port, process, _):
         ready = REGISTRATION.chat_ready(port, process)
         first, second = register(ready), register(ready)
@@ -271,6 +273,7 @@ def main():
                     browser_scenarios(binary, name, databases, model, env, args.chromium, scenario="drafts")
                     browser_scenarios(binary, name, databases, model, env, args.chromium)
                     browser_scenarios(binary, name, databases, model, env, args.chromium, scenario="legacy")
+                    browser_scenarios(binary, name, databases, model, env, args.chromium, scenario="settings")
 
 
 if __name__ == "__main__":

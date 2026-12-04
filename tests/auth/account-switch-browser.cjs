@@ -320,11 +320,81 @@ async function reconcileOverlappingAuth(browser, scenario) {
   }
 }
 
+async function accountSettings(browser) {
+  const current = await browser.newContext();
+  const other = await browser.newContext();
+  try {
+    const page = await loginForm(current);
+    await login(page, first);
+    const device = await loginForm(other);
+    await login(device, first);
+    const tab = await chatPage(current, first);
+    async function openSettings(view) {
+      await page.locator('#open-account').click();
+      await page.locator(`#account-menu [data-account-view="${view}"]`).click();
+    }
+    const emailForm = page.locator('#email-verify-form');
+    const passwordInput = emailForm.locator('[name="password"]');
+    const edit = page.locator('#email-form');
+
+    await openSettings('email');
+    await passwordInput.fill(password);
+    await emailForm.getByRole('button', { name: '下一步' }).click();
+    await edit.waitFor();
+    await edit.locator('[name="email"]').fill('draft@example.test');
+    await page.locator('#close-account').click();
+    await openSettings('email');
+    await passwordInput.waitFor();
+    assert.equal(await passwordInput.inputValue(), '');
+    await passwordInput.fill(password);
+    await emailForm.getByRole('button', { name: '下一步' }).click();
+    await edit.waitFor();
+    assert.equal(await edit.locator('[name="email"]').inputValue(), '');
+    await page.locator('#account-status').getByText('身份验证已过期，请重新验证密码。').waitFor();
+    await passwordInput.waitFor();
+    assert.equal(await currentAccount(current), first);
+    await page.locator('#close-account').click();
+
+    await openSettings('devices');
+    const otherDevice = page.locator('#device-list .device-row:not(.is-current)');
+    await otherDevice.waitFor();
+    async function openRevocation() {
+      await otherDevice.locator('.device-menu-trigger').click();
+      await otherDevice.locator('.device-menu').getByRole('button').click();
+    }
+    await openRevocation();
+    await page.locator('#cancel-logout-device').click();
+    assert.equal(await currentAccount(other), first);
+    await openRevocation();
+    await page.locator('#logout-device-form').getByRole('button', { name: '退出该设备' }).click();
+    await otherDevice.waitFor({ state: 'detached' });
+    assert.equal((await other.request.get(url + 'api/auth/me')).status(), 401);
+    assert.equal(await currentAccount(current), first);
+
+    await device.reload();
+    await device.locator('#auth-identifier:visible').waitFor();
+    await login(device, first);
+    await page.locator('#devices-logout-all').click();
+    await page.locator('#cancel-logout-all').click();
+    assert.equal(await currentAccount(other), first);
+    await page.locator('#devices-logout-all').click();
+    await page.locator('#logout-all').click();
+    await page.locator('#auth-identifier:visible').waitFor();
+    await tab.reload();
+    await tab.locator('#auth-identifier:visible').waitFor();
+    assert.equal((await other.request.get(url + 'api/auth/me')).status(), 401);
+  } finally {
+    await other.close();
+    await current.close();
+  }
+}
+
 async function main() {
   const browser = await chromium.launch({ executablePath, headless: true });
   try {
     if (scenario === 'drafts') await draftsThroughReload(browser);
     else if (scenario === 'legacy') await legacyCookieRenews(browser);
+    else if (scenario === 'settings') await accountSettings(browser);
     else {
       await staleDraftAndRetry(browser);
       await oldResponseAfterSwitch(browser);

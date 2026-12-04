@@ -35,7 +35,6 @@ chat_python_test(database.isolation "database" 210 tests.database.regression_dat
 chat_python_test(release.docker "release" 60 tests.release.docker_release -v)
 chat_backend_regression(net.sse_idle net 200 tests.net.sse_idle_timeout)
 chat_backend_regression(net.disconnect net 210 tests.net.client_disconnect_cancel)
-chat_backend_regression(quota.site quota 160 tests.quota.site_token_quota)
 chat_backend_regression(chat.first_output chat 180 tests.chat.first_stream_output)
 chat_backend_regression(chat.continue_reply chat 180 tests.chat.continue_reply)
 chat_backend_regression(chat.model_restore chat 120 tests.chat.conversation_model_restore)
@@ -73,6 +72,9 @@ endforeach()
 chat_test_executable(chat_personal_quota_tests quota/protocols/personal_quota_integration_test.cc)
 chat_python_test(integration.quota.personal "integration;quota" 160 tests.quota.protocols.rolling_fixture
   --server "$<TARGET_FILE:server>" --scope personal "$<TARGET_FILE:chat_personal_quota_tests>")
+chat_test_executable(chat_site_quota_tests quota/protocols/site_quota_integration_test.cc)
+chat_python_test(integration.quota.site "integration;quota" 160 tests.quota.protocols.rolling_fixture
+  --server "$<TARGET_FILE:server>" --scope site "$<TARGET_FILE:chat_site_quota_tests>")
 
 chat_test_executable(chat_protocol_tests ai/upstream_protocol_integration_test.cc)
 gtest_discover_tests(chat_protocol_tests
@@ -112,7 +114,13 @@ chat_python_test(integration.http.safe_defaults "integration;http" 150 tests.sup
 
 chat_test_executable(chat_api_tests core/api_integration_test.cc)
 chat_python_test(integration.core.api "integration;core;auth;chat" 150 tests.support.run_with_server
-  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_api_tests>")
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_api_tests>"
+  --gtest_filter=AccountHttp.*:ApiHttp.*:ChatHttp.*)
+chat_python_test(integration.core.multi_instance "integration;core;auth;chat" 150 tests.support.run_with_server
+  --peer --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_api_tests>" --gtest_filter=MultiInstanceHttp.*)
+chat_python_test(integration.auth.session_expiry "integration;auth" 90 tests.support.run_with_server
+  --session-idle 2 --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_api_tests>"
+  --gtest_filter=IdleSessionHttp.*)
 
 set(CHAT_TEST_CHROMIUM "" CACHE FILEPATH "Chromium or Chrome executable for the browser tests")
 if(CHAT_TEST_CHROMIUM)
