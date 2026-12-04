@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace
@@ -63,11 +64,17 @@ TEST(MySqlArguments, CountsOnlyQuestionMarksOutsideQuotedSql)
 TEST(MySqlErrors, DistinguishesTransportFailuresFromFailedStatements)
 {
   using db::detail::ClassifyMySqlError;
-  for (unsigned int code : {2006, 2013, 2055})
+  using db::detail::MySqlConnectionLost;
+  for (unsigned int code : {1053, 1927, 2006, 2013, 2055})
   {
+    EXPECT_TRUE(MySqlConnectionLost(code));
     EXPECT_EQ(ClassifyMySqlError(code, false), ErrorCode::Unavailable);
     EXPECT_EQ(ClassifyMySqlError(code, true), ErrorCode::OutcomeUnknown);
   }
+  EXPECT_TRUE(MySqlConnectionLost(4031));
+  EXPECT_EQ(ClassifyMySqlError(4031, false), ErrorCode::Unavailable);
+  EXPECT_EQ(ClassifyMySqlError(4031, true), ErrorCode::Unavailable);
+  EXPECT_FALSE(MySqlConnectionLost(1064));
   EXPECT_EQ(ClassifyMySqlError(1062, true), ErrorCode::Conflict);
   EXPECT_EQ(ClassifyMySqlError(1205, true), ErrorCode::Timeout);
   EXPECT_EQ(ClassifyMySqlError(3024, false), ErrorCode::Timeout);
@@ -137,6 +144,8 @@ TEST(ConnectionPool, RejectsEmptyCapacityAndNonpositiveWait)
   const auto destroy = [](int *entry) { delete entry; };
   EXPECT_THROW(db::detail::Pool<int>(0, 1ms, create, destroy), std::invalid_argument);
   EXPECT_THROW(db::detail::Pool<int>(1, 0ms, create, destroy), std::invalid_argument);
+  EXPECT_THROW(db::detail::Pool<int>(1, 1ms, create, destroy, -1ms), std::invalid_argument);
+  EXPECT_THROW(db::detail::Pool<int>(1, 1ms, create, destroy, 0ms, -1ms), std::invalid_argument);
 }
 
 TEST(ConnectionPool, ReusesHealthyEntriesAndDiscardsBrokenEntries)
@@ -184,5 +193,55 @@ TEST(ConnectionPool, FailedConnectionCreationReleasesCapacity)
   ASSERT_TRUE(next);
   EXPECT_EQ(*first->handle, 1);
   EXPECT_EQ(*next->handle, 3);
+}
+
+TEST(ConnectionPool, RemovesExpiredEntriesBeforeValidatingBorrowedConnections)
+{
+  int next = 0;
+  int validations = 0;
+  std::vector<int> destroyed;
+  db::detail::Pool<int> pool(1, 10ms, [&] { return new int(++next); }, [&](int *entry) {
+    destroyed.push_back(*entry);
+    delete entry;
+  }, 1ms, 0ms, [&](int *) {
+    ++validations;
+    return true;
+  });
+  std::this_thread::sleep_for(5ms);
+  auto replacement = pool.Acquire();
+  ASSERT_TRUE(replacement);
+  EXPECT_EQ(*replacement->handle, 2);
+  EXPECT_EQ(destroyed, (std::vector<int>{1}));
+  EXPECT_EQ(validations, 0);
+}
+
+TEST(ConnectionPool, RecreatesEntriesRejectedByValidationOrWhenValidationThrows)
+{
+  int next = 0;
+  std::vector<int> validated;
+  std::vector<int> destroyed;
+  db::detail::Pool<int> pool(1, 10ms, [&] { return new int(++next); }, [&](int *entry) {
+    destroyed.push_back(*entry);
+    delete entry;
+  }, 0ms, 0ms, [&](int *entry) {
+    validated.push_back(*entry);
+    if (*entry == 2) throw std::runtime_error("Connection validation failed");
+    return *entry == 3;
+  });
+  {
+    auto replacement = pool.Acquire();
+    ASSERT_TRUE(replacement);
+    EXPECT_EQ(*replacement->handle, 2);
+  }
+  {
+    auto replacement = pool.Acquire();
+    ASSERT_TRUE(replacement);
+    EXPECT_EQ(*replacement->handle, 3);
+  }
+  auto reused = pool.Acquire();
+  ASSERT_TRUE(reused);
+  EXPECT_EQ(*reused->handle, 3);
+  EXPECT_EQ(validated, (std::vector<int>{1, 2, 3}));
+  EXPECT_EQ(destroyed, (std::vector<int>{1, 2}));
 }
 } // namespace

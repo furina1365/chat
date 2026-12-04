@@ -86,6 +86,9 @@ chat_test_executable(chat_history_tests
 )
 chat_python_test(integration.history.progress "integration;history;db" 150 tests.support.run_with_server
   --database-only "$<TARGET_FILE:chat_history_tests>" --gtest_filter=HistoryIntegration.*:StorageIntegration.*)
+chat_test_executable(chat_mysql_idle_tests database/mysql_idle_integration_test.cc)
+chat_python_test(integration.db.mysql_idle "integration;db" 180 tests.database.mysql_idle_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_mysql_idle_tests>")
 chat_test_executable(chat_generation_lease_tests history/generation_lease_integration_test.cc)
 chat_python_test(integration.history.generation_lease "integration;history" 200 tests.history.generation_lease_fixture
   --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_generation_lease_tests>")

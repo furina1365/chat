@@ -85,6 +85,7 @@ TEST_F(ServerConfigTest, UsesLocalAndSecureDefaultsWithoutConfigurationOverrides
   EXPECT_FALSE(config.auth.turnstile.enabled);
   EXPECT_FALSE(config.notifications.Enabled());
   EXPECT_EQ(config.mysql.port, 3306);
+  EXPECT_EQ(config.mysql.idle_timeout.count(), 600);
   EXPECT_EQ(config.redis.port, 6379);
 
   const auto empty_sections = Read(R"({
@@ -108,7 +109,7 @@ TEST_F(ServerConfigTest, LoadsServerAndDatabaseOverridesAtBoundaryValues)
               "personal_token_quota":19,"site_token_quota":29},
     "mysql":{"host":"sql.local","port":1,"database":"regression","username":"tester",
              "password":"","pool_size":1,"acquire_timeout_ms":10,
-             "connect_timeout_seconds":2,"io_timeout_seconds":3},
+             "connect_timeout_seconds":2,"io_timeout_seconds":3,"idle_timeout_seconds":0},
     "redis":{"host":"cache.local","port":65535,"username":"","password":"test-secret",
              "database":1,"pool_size":2,"acquire_timeout_ms":11,
              "connect_timeout_ms":22,"io_timeout_ms":33},
@@ -135,6 +136,7 @@ TEST_F(ServerConfigTest, LoadsServerAndDatabaseOverridesAtBoundaryValues)
   EXPECT_EQ(config.mysql.acquire_timeout.count(), 10);
   EXPECT_EQ(config.mysql.connect_timeout.count(), 2);
   EXPECT_EQ(config.mysql.io_timeout.count(), 3);
+  EXPECT_EQ(config.mysql.idle_timeout.count(), 0);
   EXPECT_EQ(config.redis.host, "cache.local");
   EXPECT_EQ(config.redis.port, 65535);
   EXPECT_TRUE(config.redis.username.empty());
@@ -280,6 +282,7 @@ TEST_F(ServerConfigTest, RejectsInvalidTypesAndOutOfRangeValues)
       {R"({"server":{"personal_token_quota":0}})", "server.personal_token_quota"},
       {R"({"server":{"site_token_quota":0}})", "server.site_token_quota"},
       {R"({"mysql":{"pool_size":0}})", "mysql.pool_size"},
+      {R"({"mysql":{"idle_timeout_seconds":-1}})", "mysql.idle_timeout_seconds"},
       {R"({"mysql":{"password":null}})", "mysql.password"},
       {R"({"redis":{"database":-1}})", "redis.database"},
       {R"({"redis":{"pool_size":0}})", "redis.pool_size"},
