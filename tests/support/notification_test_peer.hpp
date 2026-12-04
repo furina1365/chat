@@ -47,6 +47,18 @@ public:
     for (auto &entry : service.cooldowns_)
       entry.second.next_allowed_at = {};
   }
+
+  static void ExpireCooldown(Service &service, const std::string &event_code)
+  {
+    for (auto &entry : service.cooldowns_)
+      if (entry.first.event_code == event_code)
+        entry.second.next_allowed_at = {};
+  }
+
+  static std::size_t CooldownCount(const Service &service)
+  {
+    return service.cooldowns_.size();
+  }
 };
 
 class RecordingChannel : public Channel

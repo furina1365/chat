@@ -279,4 +279,52 @@ TEST(NotificationServiceTest, KeepsOnlyTheTopBucketsAndReportsQueueAndTrackingOv
   EXPECT_TRUE(summary_out->summaries.back().top_entries.empty());
   EXPECT_EQ(summary_out->summaries.back().dropped_count, 0U);
 }
+
+TEST(NotificationServiceTest, ReclaimsExpiredAndFullCooldownTables)
+{
+  Service service(Config{}, "localhost", 8080);
+  auto warning = std::make_unique<RecordingChannel>();
+  auto *out = warning.get();
+  ServiceTestPeer::UseChannels(service, nullptr, std::move(warning), nullptr);
+  const auto report = [&](const std::string &code) {
+    Event event;
+    event.event_code = code;
+    service.Report(std::move(event));
+    ServiceTestPeer::ProcessPending(service);
+  };
+  for (int index = 0; index < 1024; ++index)
+    report("first-" + std::to_string(index));
+  EXPECT_EQ(ServiceTestPeer::CooldownCount(service), 1024U);
+  ServiceTestPeer::ExpireCooldowns(service);
+  report("reclaimed");
+  EXPECT_EQ(ServiceTestPeer::CooldownCount(service), 1U);
+
+  report("reclaimed");
+  EXPECT_EQ(out->alerts.size(), 1025U);
+  for (int index = 0; index < 1023; ++index)
+    report("active-" + std::to_string(index));
+  ServiceTestPeer::ExpireCooldown(service, "reclaimed");
+  report("new entry");
+  EXPECT_EQ(ServiceTestPeer::CooldownCount(service), 1024U);
+  report("reclaimed");
+  EXPECT_EQ(out->alerts.back().event.event_code, "reclaimed");
+  EXPECT_EQ(out->alerts.back().suppressed, 0U);
+}
+
+TEST(NotificationServiceTest, AccountsForSummaryDeliveryFailureInTheNextWindow)
+{
+  Config config;
+  config.summary_send_when_empty = true;
+  Service service(config, "localhost", 8080);
+  auto summary = std::make_unique<RecordingChannel>();
+  auto *out = summary.get();
+  out->succeed = false;
+  ServiceTestPeer::UseChannels(service, nullptr, nullptr, std::move(summary));
+  ServiceTestPeer::AdvanceSummary(service);
+  out->succeed = true;
+  ServiceTestPeer::AdvanceSummary(service);
+  ASSERT_EQ(out->summaries.size(), 2U);
+  EXPECT_EQ(out->summaries[0].delivery_failed_count, 0U);
+  EXPECT_EQ(out->summaries[1].delivery_failed_count, 1U);
+}
 } // namespace
