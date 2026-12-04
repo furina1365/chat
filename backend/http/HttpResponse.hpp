@@ -25,6 +25,7 @@ public:
 
 private:
   friend class HttpConnection;
+  friend class HttpResponseTestPeer;
   enum class Frame { Data, StreamStart, Final };
   bool Push(std::string text, Frame frame = Frame::Data);
   bool Heartbeat(bool when_empty = false);

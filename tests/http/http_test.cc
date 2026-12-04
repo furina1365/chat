@@ -1,5 +1,6 @@
 #include "http/HttpRouter.hpp"
 #include "http/src/HttpParser.hpp"
+#include "support/http_response_test_peer.hpp"
 
 #include <gtest/gtest.h>
 
@@ -171,6 +172,19 @@ TEST(HttpRouter, ReplacingARouteDispatchesToTheLatestHandler)
   EXPECT_TRUE(called);
 }
 
+TEST(HttpRouter, ReturnsJsonNotFoundWhenNoRouteOrFallbackExists)
+{
+  HttpRouter router;
+  const auto response = std::make_shared<HttpResponse>();
+  HttpResponseTestPeer::SetWake(*response);
+  router(HttpRequest{"GET", "/unknown", {}, {}}, response);
+  const auto wire = HttpResponseTestPeer::Output(*response);
+  EXPECT_EQ(wire.find("HTTP/1.1 404 Not Found\r\n"), 0U);
+  const auto separator = wire.find("\r\n\r\n");
+  ASSERT_NE(separator, wire.npos);
+  EXPECT_EQ(wire.substr(separator + 4), R"({"error":"Not Found"})");
+}
+
 TEST(HttpResponse, ValidatesHeadersBeforeAddingThem)
 {
   HttpResponse response;
@@ -190,5 +204,81 @@ TEST(HttpResponse, RejectsOversizedNonterminalOutputAndMarksOverload)
   EXPECT_FALSE(response.SendEvent("delta", std::string(1024 * 1024, 'x')));
   EXPECT_TRUE(response.overloaded());
   EXPECT_FALSE(response.cancelToken()->load());
+}
+
+TEST(HttpResponse, FramesFixedLengthRepliesAndRejectsSubsequentOutput)
+{
+  HttpResponse response;
+  int wakes = 0;
+  HttpResponseTestPeer::SetWake(response, [&] { ++wakes; });
+  response.SetHeader("X-Request-Id", "fixture");
+  const std::string body("a\0b", 3);
+  response.Reply("201 Created", body, "application/octet-stream");
+  EXPECT_EQ(HttpResponseTestPeer::Output(response),
+            "HTTP/1.1 201 Created\r\nContent-Type: application/octet-stream\r\n"
+            "X-Request-Id: fixture\r\nContent-Length: 3\r\nConnection: close\r\n\r\n" + body);
+  EXPECT_FALSE(response.SendEvent("late", "{}"));
+  EXPECT_FALSE(HttpResponseTestPeer::Heartbeat(response));
+  EXPECT_EQ(wakes, 1);
+}
+
+TEST(HttpResponse, CoalescesWakeupsAndEndsStreamingErrorsWithTheTerminatingChunk)
+{
+  HttpResponse response;
+  int wakes = 0;
+  HttpResponseTestPeer::SetWake(response, [&] { ++wakes; });
+  EXPECT_FALSE(HttpResponseTestPeer::Heartbeat(response));
+  response.StartStream();
+  EXPECT_FALSE(HttpResponseTestPeer::Heartbeat(response, true));
+  EXPECT_TRUE(HttpResponseTestPeer::Heartbeat(response));
+  ASSERT_TRUE(response.SendEvent("delta", "{}"));
+  response.Reply("503 Service Unavailable", "{}");
+  EXPECT_FALSE(HttpResponseTestPeer::Heartbeat(response));
+  EXPECT_FALSE(response.SendEvent("late", "{}"));
+  EXPECT_EQ(wakes, 1);
+  EXPECT_EQ(HttpResponseTestPeer::Output(response),
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n"
+            "Cache-Control: no-cache\r\nX-Accel-Buffering: no\r\nTransfer-Encoding: chunked\r\n"
+            "Connection: close\r\n\r\n"
+            "d\r\n: connected\n\n\r\n"
+            "8\r\n: ping\n\n\r\n"
+            "17\r\nevent: delta\ndata: {}\n\n\r\n"
+            "17\r\nevent: error\ndata: {}\n\n\r\n"
+            "0\r\n\r\n");
+}
+
+TEST(HttpResponse, PreservesFinalOutputAfterAFullQueue)
+{
+  HttpResponse response;
+  HttpResponseTestPeer::SetWake(response);
+  response.StartStream();
+  const auto startup = HttpResponseTestPeer::Output(response);
+  constexpr std::size_t limit = 1024 * 1024;
+  constexpr auto chunk_overhead = std::string_view("fffff\r\nevent: delta\ndata: \n\n\r\n").size();
+  ASSERT_TRUE(response.SendEvent("delta", std::string(limit - startup.size() - chunk_overhead, 'x')));
+  EXPECT_EQ(HttpResponseTestPeer::Output(response).size(), limit);
+  EXPECT_FALSE(response.SendEvent("delta", "x"));
+  EXPECT_TRUE(response.overloaded());
+  EXPECT_TRUE(response.SendEvent("done", "{}", true));
+  EXPECT_EQ(HttpResponseTestPeer::Output(response).substr(limit),
+            "16\r\nevent: done\ndata: {}\n\n\r\n0\r\n\r\n");
+}
+
+TEST(HttpResponse, InvokesCancellationHandlersOnceAndRejectsLateOutput)
+{
+  HttpResponse response;
+  int calls = 0;
+  response.SetCancelHandler([&]
+  {
+    EXPECT_TRUE(response.cancelToken()->load());
+    ++calls;
+  });
+  HttpResponseTestPeer::Cancel(response);
+  HttpResponseTestPeer::Cancel(response);
+  EXPECT_EQ(calls, 1);
+  response.SetCancelHandler([&] { ++calls; });
+  EXPECT_EQ(calls, 2);
+  EXPECT_FALSE(response.SendEvent("done", "{}", true));
+  EXPECT_TRUE(HttpResponseTestPeer::Output(response).empty());
 }
 } // namespace

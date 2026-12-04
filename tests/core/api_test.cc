@@ -1,4 +1,5 @@
 #include "core/src/HttpSupport.hpp"
+#include "support/http_response_test_peer.hpp"
 
 #include <gtest/gtest.h>
 
@@ -7,6 +8,29 @@
 namespace
 {
 using namespace chat::detail;
+
+std::shared_ptr<HttpResponse> Response()
+{
+  auto response = std::make_shared<HttpResponse>();
+  HttpResponseTestPeer::SetWake(*response);
+  return response;
+}
+
+void ExpectError(const HttpResponse &response, const std::string &status, const std::string &code,
+                 const char *retry_after = nullptr)
+{
+  const auto wire = HttpResponseTestPeer::Output(response);
+  EXPECT_EQ(wire.find("HTTP/1.1 " + status + "\r\n"), 0U);
+  const auto separator = wire.find("\r\n\r\n");
+  ASSERT_NE(separator, wire.npos);
+  const auto headers = wire.substr(0, separator);
+  EXPECT_EQ(headers.find("\r\nRetry-After: ") != headers.npos, retry_after != nullptr);
+  if (retry_after)
+  {
+    EXPECT_NE(headers.find(std::string("\r\nRetry-After: ") + retry_after), headers.npos);
+  }
+  EXPECT_EQ(Json::parse(wire.substr(separator + 4)).at("code"), code);
+}
 
 TEST(ApiInput, ParsesOnlyDeclaredJsonAndQueryFields)
 {
@@ -70,6 +94,218 @@ TEST(ApiSessionToken, PrefersThePrimaryCookieAndRejectsConflictingCopies)
   EXPECT_EQ(SessionToken(request, config), "");
   request.headers = {{"cookie", "custom=first"}, {"cookie", "custom=second"}};
   EXPECT_THROW(SessionToken(request, config), std::invalid_argument);
+  request.headers = {{"cookie", " ;  custom_renewal=fallback; "}};
+  EXPECT_EQ(SessionToken(request, config), "fallback");
+}
+
+TEST(ApiRequestPolicy, SetsOriginHeadersOnAcceptedRequestsAndPreflight)
+{
+  chat::AuthHttpConfig config;
+  config.secure_cookie = true;
+  config.allowed_origins = {"https://trusted.example"};
+  HttpRequest request{"GET", "/api/account", {}, {{"host", "chat.example"}}};
+  for (const auto *origin : {"", "https://chat.example", "https://trusted.example"})
+  {
+    SCOPED_TRACE(origin);
+    request.headers.resize(1);
+    if (*origin)
+      request.headers.emplace_back("origin", origin);
+    const auto response = Response();
+    EXPECT_TRUE(Prepare(request, response, config));
+    response->Reply("200 OK", "{}");
+    const auto wire = HttpResponseTestPeer::Output(*response);
+    EXPECT_NE(wire.find("\r\nCache-Control: no-store\r\n"), wire.npos);
+    if (*origin)
+    {
+      EXPECT_NE(wire.find(std::string("\r\nAccess-Control-Allow-Origin: ") + origin + "\r\n"), wire.npos);
+      EXPECT_NE(wire.find("\r\nAccess-Control-Allow-Credentials: true\r\n"), wire.npos);
+      EXPECT_NE(wire.find("\r\nVary: Origin\r\n"), wire.npos);
+    }
+    else
+    {
+      EXPECT_EQ(wire.find("Access-Control-Allow-Origin"), wire.npos);
+    }
+  }
+
+  request.method = "OPTIONS";
+  request.headers = {{"host", "nginx-internal"}, {"origin", "https://chat.example"},
+                     {"sec-fetch-site", "same-origin"}};
+  const auto preflight = Response();
+  EXPECT_FALSE(Prepare(request, preflight, config));
+  const auto wire = HttpResponseTestPeer::Output(*preflight);
+  EXPECT_EQ(wire.find("HTTP/1.1 204 No Content\r\n"), 0U);
+  EXPECT_NE(wire.find("\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n"), wire.npos);
+  EXPECT_NE(wire.find("\r\nAccess-Control-Allow-Headers: Content-Type, X-Chat-Request, X-Chat-Session\r\n"), wire.npos);
+}
+
+TEST(ApiRequestPolicy, RejectsInvalidHeadersOriginsAndMutationRequests)
+{
+  chat::AuthHttpConfig config;
+  config.secure_cookie = false;
+  HttpRequest request{"POST", "/api/account", {}, {{"host", "chat.example"}}};
+  auto response = Response();
+  EXPECT_FALSE(Prepare(request, response, config));
+  ExpectError(*response, "403 Forbidden", "csrf_rejected");
+  request.headers.emplace_back("x-chat-request", "1");
+  response = Response();
+  EXPECT_FALSE(Prepare(request, response, config));
+  ExpectError(*response, "403 Forbidden", "csrf_rejected");
+  request.headers.emplace_back("content-type", "application/json; charset=utf-8");
+  EXPECT_TRUE(Prepare(request, Response(), config));
+
+  request.headers.emplace_back("origin", "https://unlisted.example");
+  response = Response();
+  EXPECT_FALSE(Prepare(request, response, config));
+  ExpectError(*response, "403 Forbidden", "origin_rejected");
+  request.headers.emplace_back("origin", "http://chat.example");
+  response = Response();
+  EXPECT_FALSE(Prepare(request, response, config));
+  ExpectError(*response, "400 Bad Request", "invalid_request");
+}
+
+TEST(ApiOutput, SetsSessionCookieRetentionAndSecurityAttributes)
+{
+  chat::AuthHttpConfig config;
+  config.cookie_name = "session";
+  config.secure_cookie = true;
+  const auto response = Response();
+  OrdinarySessionCookie(response, config, "fixture");
+  config.secure_cookie = false;
+  Cookie(response, config, "", -3, renewal_suffix);
+  response->Reply("200 OK", "{}");
+  const auto wire = HttpResponseTestPeer::Output(*response);
+  EXPECT_NE(wire.find("\r\nSet-Cookie: session=fixture; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000; Secure\r\n"),
+            wire.npos);
+  EXPECT_NE(wire.find("\r\nSet-Cookie: session_renewal=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0\r\n"),
+            wire.npos);
+}
+
+TEST(ApiErrors, MapsAuthenticationOutcomesToStatusCodeAndRetryHeader)
+{
+  using Code = auth::ErrorCode;
+  const struct
+  {
+    Code input;
+    const char *status;
+    const char *code;
+    const char *retry_after = nullptr;
+  } outcomes[] = {
+      {Code::InvalidRequest, "400 Bad Request", "invalid_request"},
+      {Code::Unauthenticated, "401 Unauthorized", "unauthenticated"},
+      {Code::Forbidden, "403 Forbidden", "forbidden"},
+      {Code::InvalidCredentials, "401 Unauthorized", "invalid_credentials"},
+      {Code::ReauthenticationRequired, "403 Forbidden", "reauthentication_required"},
+      {Code::InvalidCode, "400 Bad Request", "invalid_code"},
+      {Code::NotFound, "404 Not Found", "not_found"},
+      {Code::Conflict, "409 Conflict", "conflict"},
+      {Code::SessionChanged, "409 Conflict", "session_changed"},
+      {Code::RegistrationClosed, "403 Forbidden", "registration_closed"},
+      {Code::TurnstileFailed, "403 Forbidden", "turnstile_failed"},
+      {Code::TurnstileUnavailable, "503 Service Unavailable", "turnstile_unavailable", "1"},
+      {Code::ChatCredentialDisabled, "403 Forbidden", "chat_credential_disabled"},
+      {Code::ChatCredentialRequired, "403 Forbidden", "chat_credential_required"},
+      {Code::ChatCredentialUnavailable, "503 Service Unavailable", "chat_credential_unavailable", "1"},
+      {Code::RateLimited, "429 Too Many Requests", "rate_limited", "7"},
+      {Code::Unavailable, "503 Service Unavailable", "unavailable"},
+      {Code::Timeout, "504 Gateway Timeout", "timeout"},
+      {Code::OutcomeUnknown, "503 Service Unavailable", "outcome_unknown"},
+      {Code::Internal, "500 Internal Server Error", "internal"},
+  };
+  for (const auto &outcome : outcomes)
+  {
+    SCOPED_TRACE(outcome.code);
+    const auto response = Response();
+    const auth::Error error{outcome.input, "public detail", std::chrono::seconds(7)};
+    Safely(response, [&] { Take(auth::Result<int>(error)); });
+    ExpectError(*response, outcome.status, outcome.code, outcome.retry_after);
+  }
+  const auto response = Response();
+  AuthError(response, {Code::RateLimited, "retry later"});
+  ExpectError(*response, "429 Too Many Requests", "rate_limited");
+}
+
+TEST(ApiErrors, MapsHistoryOutcomesToStatusAndCode)
+{
+  using Code = history::ErrorCode;
+  const struct
+  {
+    Code input;
+    const char *status;
+    const char *code;
+  } outcomes[] = {
+      {Code::InvalidRequest, "400 Bad Request", "invalid_request"},
+      {Code::NotFound, "404 Not Found", "not_found"},
+      {Code::Conflict, "409 Conflict", "conflict"},
+      {Code::AdmissionRejected, "503 Service Unavailable", "unavailable"},
+      {Code::Unavailable, "503 Service Unavailable", "unavailable"},
+      {Code::Timeout, "504 Gateway Timeout", "timeout"},
+      {Code::OutcomeUnknown, "503 Service Unavailable", "outcome_unknown"},
+      {Code::Internal, "500 Internal Server Error", "internal"},
+  };
+  for (const auto &outcome : outcomes)
+  {
+    SCOPED_TRACE(outcome.code);
+    const auto response = Response();
+    Safely(response, [&] { HistoryTake(history::Result<int>(history::Error{outcome.input, "public detail"})); });
+    ExpectError(*response, outcome.status, outcome.code);
+  }
+}
+
+TEST(ApiErrors, KeepsUnexpectedExceptionsOutOfTheResponse)
+{
+  auto response = Response();
+  Safely(response, [] { Body(HttpRequest{"POST", "/", "{", {}}, {}); });
+  ExpectError(*response, "400 Bad Request", "invalid_request");
+  response = Response();
+  Safely(response, [] { Number("xyz"); });
+  ExpectError(*response, "400 Bad Request", "invalid_request");
+  response = Response();
+  Safely(response, [] { Number("18446744073709551616"); });
+  ExpectError(*response, "400 Bad Request", "invalid_request");
+  response = Response();
+  Safely(response, [] { throw std::runtime_error("private detail"); });
+  ExpectError(*response, "500 Internal Server Error", "internal");
+  const auto wire = HttpResponseTestPeer::Output(*response);
+  EXPECT_EQ(wire.find("private detail"), wire.npos);
+  EXPECT_EQ(Take(auth::Result<int>(7)), 7);
+  EXPECT_EQ(HistoryTake(history::Result<int>(8)), 8);
+}
+
+TEST(ApiErrors, ClassifiesInfrastructureFailuresAndKeepsOnlyThePath)
+{
+  const HttpRequest request{"GET", "/api/account?private=detail", {}, {}};
+  const auto location = CHAT_NOTIFY_LOC;
+  const struct
+  {
+    notify::ErrorOrigin origin;
+    bool internal;
+    const char *code;
+    const char *component;
+  } outcomes[] = {
+      {notify::ErrorOrigin::MySql, false, "mysql_unavailable", "db"},
+      {notify::ErrorOrigin::Redis, false, "redis_unavailable", "db"},
+      {notify::ErrorOrigin::Internal, false, "unhandled_internal_error", "auth"},
+      {notify::ErrorOrigin::None, true, "unhandled_internal_error", "auth"},
+  };
+  for (const auto &outcome : outcomes)
+  {
+    notify::Event event;
+    ASSERT_TRUE(PopulateServiceErrorEvent(event, &request, location, 503, "2002", "HY000",
+                                          outcome.origin, outcome.internal, "auth"));
+    EXPECT_EQ(event.event_code, outcome.code);
+    EXPECT_EQ(event.component, outcome.component);
+    EXPECT_EQ(event.severity, notify::Severity::Critical);
+    EXPECT_EQ(event.http_method, "GET");
+    EXPECT_EQ(event.http_path, "/api/account");
+    EXPECT_EQ(event.http_status, 503);
+    EXPECT_EQ(event.db_code, "2002");
+    EXPECT_EQ(event.sql_state, "HY000");
+    EXPECT_EQ(event.location.line, location.line);
+  }
+  notify::Event ordinary;
+  EXPECT_FALSE(PopulateServiceErrorEvent(ordinary, nullptr, {}, 400, "", "",
+                                         notify::ErrorOrigin::None, false, "history"));
+  EXPECT_TRUE(ordinary.http_path.empty());
 }
 
 TEST(ApiOutput, UsesStringIdentifiersAndPreservesOnlyPublicMetadata)
