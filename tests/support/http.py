@@ -3,14 +3,13 @@ import http.client
 import json
 import os
 from pathlib import Path
-import re
 import socket
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
-from tests.support.databases import HOST, MYSQL_USER, start_databases as start_databases
+from tests.support.databases import HOST, MYSQL_USER
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +34,18 @@ def wait_for(description, seconds, probe):
             return result
         time.sleep(0.1)
     raise AssertionError(f"timed out waiting for {description}")
+
+
+def wait_for_listener(port, process):
+    def ready():
+        require(process.poll() is None, f"server exited with code {process.returncode}")
+        try:
+            with socket.create_connection((HOST, port), timeout=0.5):
+                return True
+        except OSError:
+            return False
+
+    wait_for("chat HTTP listener", 15, ready)
 
 
 def server_config(databases, *, pool_size):
@@ -111,39 +122,6 @@ class Chat:
         require(cookie, "login returned no session cookie")
         self.cookie = cookie.split(";", 1)[0]
 
-    @contextmanager
-    def stream(self, case, receive_buffer=None, *, model="long-timeout"):
-        data, _ = self.api("/api/conversations", 201, {"title": case})
-        conversation = data["conversation"]["id"]
-        body = json.dumps({
-            "conversation_id": conversation,
-            "request_id": uuid.uuid4().hex,
-            "provider": "local-test",
-            "model": model,
-            "stream": True,
-            "content": case,
-        }).encode()
-        request = (
-            f"POST /api/chat HTTP/1.1\r\nHost: {HOST}:{self.port}\r\n"
-            f"Cookie: {self.cookie}\r\nX-Chat-Request: 1\r\nContent-Type: application/json\r\n"
-            f"Content-Length: {len(body)}\r\n\r\n"
-        ).encode() + body
-        with socket.socket() as peer:
-            if receive_buffer is not None:
-                peer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, receive_buffer)
-            peer.settimeout(10)
-            peer.connect((HOST, self.port))
-            started = time.monotonic()
-            peer.sendall(request)
-            with peer.makefile("rb") as wire:
-                status = wire.readline(8193)
-                headers = http.client.parse_headers(wire)
-                require(status.startswith(b"HTTP/1.1 200 ") and
-                        headers.get("Transfer-Encoding", "").lower() == "chunked" and
-                        headers.get("Content-Type", "").startswith("text/event-stream"),
-                        f"{case}: expected HTTP 200 with chunked SSE, got {status!r} {headers}")
-                yield conversation, peer, wire, started
-
 
 def model_config(name, port, timeout):
     return {
@@ -176,61 +154,10 @@ def chat_server(binary, model, databases, *, server_options=None, model_options=
     env["no_proxy"] = env["NO_PROXY"] = excluded
 
     with server_process(binary, config, env=env, serve_frontend=serve_frontend) as (port, process, _):
-        def ready():
-            require(process.poll() is None, f"server exited with code {process.returncode}")
-            try:
-                with socket.create_connection((HOST, port), timeout=0.5):
-                    return True
-            except OSError:
-                return False
-
-        wait_for("chat HTTP listener", 15, ready)
+        wait_for_listener(port, process)
         chat = Chat(port, process)
         chat.login()
         yield chat
-
-
-def chunk_payloads(wire):
-    while True:
-        line = wire.readline(8193)
-        size = line[:-2].split(b";", 1)[0]
-        require(line.endswith(b"\r\n") and re.fullmatch(rb"[0-9a-fA-F]+", size),
-                "missing or malformed HTTP chunk size line")
-        remaining = int(size, 16)
-        if not remaining:
-            # The zero chunk may carry trailers, but always ends with a blank CRLF line.
-            while True:
-                trailer = wire.readline(8193)
-                if trailer == b"\r\n":
-                    return
-                require(trailer.endswith(b"\r\n") and b":" in trailer,
-                        "incomplete or malformed final HTTP chunk")
-        while remaining:
-            payload = wire.read1(min(remaining, 4096))
-            require(payload, "truncated HTTP chunk payload")
-            remaining -= len(payload)
-            yield payload
-        require(wire.read(2) == b"\r\n", "missing HTTP chunk payload delimiter")
-
-
-def frames(wire, started):
-    fields = {}
-    pending = b""
-    for data in chunk_payloads(wire):
-        require(time.monotonic() - started < IDLE_SECONDS + 15, "SSE did not finish within the test window")
-        pending += data
-        while b"\n" in pending:
-            raw, pending = pending.split(b"\n", 1)
-            line = raw.decode().rstrip("\r")
-            if not line and fields:
-                yield time.monotonic() - started, fields
-                fields = {}
-            elif line.startswith(":"):
-                fields["comment"] = line[1:].strip()
-            elif ":" in line:
-                name, value = line.split(":", 1)
-                fields[name] = value.strip()
-    require(not pending and not fields, "SSE ended mid-event")
 
 
 def server_tcp_socket(pid, server_port, client_port):

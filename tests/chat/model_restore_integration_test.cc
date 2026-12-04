@@ -38,6 +38,14 @@ Json Generation(const std::string &conversation, const std::string &provider, co
   return request;
 }
 
+std::size_t CallCount()
+{
+  const auto calls = Request("GET", "/fixture/call-count", std::nullopt, {}, FixturePort("CHAT_TEST_MODEL_PORT"));
+  if (calls.status != 200)
+    throw std::runtime_error("upstream did not return its fixture call count");
+  return calls.Json().at("count").get<std::size_t>();
+}
+
 class ModelRestore : public testing::Test
 {
 protected:
@@ -157,20 +165,53 @@ TEST_F(ModelRestore, LegacyMessagesOmitAllModelFieldsAcrossHistoryEndpoints)
   for (const auto &item : Context(conversation, id))
     ExpectModel(item);
 }
+TEST_F(ModelRestore, ReplaysTheSameRequestAcrossStreamingAndJsonWithoutAnotherUpstreamCall)
+{
+  const auto conversation = chat.Conversation("replay across modes");
+  const auto before = CallCount();
+  auto body = Generation(conversation, "openai", "gpt-alt", {{"content", "replay the saved turn"}});
+  const auto reply = chat.Post("/api/chat", body);
+  ASSERT_EQ(CallCount(), before + 1);
+  body["stream"] = true;
+  auto stream = chat.Stream(body);
+  const auto events = stream.Collect();
+  ASSERT_EQ(EventNames(events), (std::vector<std::string>{"meta", "delta", "done"}));
+  for (const auto *field : {"conversation_id", "user_message_id", "assistant_message_id"})
+    EXPECT_EQ(events.front().second.at(field), reply.at(field));
+  EXPECT_EQ(events[1].second.at("text"), reply.at("reply"));
+  EXPECT_EQ(events.back().second.at("finish_reason"), reply.at("finish_reason"));
+
+  body["stream"] = false;
+  EXPECT_EQ(chat.Post("/api/chat", body).at("reply"), reply.at("reply"));
+  body["content"] = "different prompt under the same request ID";
+  EXPECT_EQ(chat.Post("/api/chat", body, 409).at("code"), "conflict");
+  EXPECT_EQ(CallCount(), before + 1);
+  EXPECT_EQ(chat.History(conversation).at("messages").size(), 2U);
+}
+
+TEST_F(ModelRestore, RejectsRegenerationWithAssistantOrForeignQuestionIds)
+{
+  const auto first = chat.Conversation("first conversation");
+  const auto second = chat.Conversation("second conversation");
+  const auto reply = chat.Post("/api/chat", Generation(first, "openai", "gpt-alt", {{"content", "question"}}));
+  const auto before = CallCount();
+  auto request = Generation(first, "openai", "gpt-alt",
+                            {{"regenerate_message_id", reply.at("assistant_message_id")}});
+  EXPECT_EQ(chat.Post("/api/chat", request, 400).at("code"), "invalid_request");
+  request["conversation_id"] = second;
+  request["regenerate_message_id"] = reply.at("user_message_id");
+  EXPECT_EQ(chat.Post("/api/chat", request, 404).at("code"), "not_found");
+  EXPECT_EQ(CallCount(), before);
+  EXPECT_EQ(chat.History(first).at("messages").size(), 2U);
+  EXPECT_TRUE(chat.History(second).at("messages").empty());
+}
+
 class ContextBoundary : public testing::Test
 {
 protected:
   Json Generate(const std::string &conversation, const std::string &question, long status = 200) const
   {
     return chat.Post("/api/chat", Generation(conversation, "openai", "gpt-alt", {{"content", question}}), status);
-  }
-
-  static std::size_t CallCount()
-  {
-    const auto calls = Request("GET", "/fixture/call-count", std::nullopt, {}, FixturePort("CHAT_TEST_MODEL_PORT"));
-    if (calls.status != 200)
-      throw std::runtime_error("upstream did not return its fixture call count");
-    return calls.Json().at("count").get<std::size_t>();
   }
 
   void ExpectRejected(const std::string &conversation, const std::string &message)

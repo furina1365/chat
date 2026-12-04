@@ -7,7 +7,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
 import socket
-import subprocess
 import threading
 import time
 from tests.support import http as SUITE
@@ -171,10 +170,3 @@ def wait_for_server(port, process):
             return False
 
     wait_for(f"HTTP server on {HOST}:{port}", 15, probe)
-
-
-def check_version_flag(binary):
-    output = subprocess.check_output([binary, "--version"], text=True, timeout=5).strip()
-    require(bool(output), "--version output must be non-empty")
-    require("\n" not in output, f"--version must be single-line, got {output!r}")
-    return output

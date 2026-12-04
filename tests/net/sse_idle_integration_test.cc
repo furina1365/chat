@@ -376,6 +376,8 @@ void SseIdle::ExpectBlockedReceiverToClose(const std::string &name, bool slow_re
   pressure.Query("fill");
 
   Json state;
+  Json previous;
+  int stable_samples = 0;
   const auto fill_start = Clock::now();
   while (Seconds(fill_start) < 15)
   {
@@ -384,9 +386,18 @@ void SseIdle::ExpectBlockedReceiverToClose(const std::string &name, bool slow_re
     if (tcp.is_array() && tcp[0] != 0 && tcp[2] == true &&
         snapshot.at("payload_bytes").get<int>() - tcp[1].get<int>() >= 128 * 1024)
     {
-      state = tcp;
-      break;
+      // A zero receive window can be visible while the kernel still accepts
+      // buffered sends. Start timing after the send queue reaches its plateau.
+      stable_samples = tcp == previous ? stable_samples + 1 : 1;
+      previous = tcp;
+      if (stable_samples == 3)
+      {
+        state = tcp;
+        break;
+      }
     }
+    else
+      stable_samples = 0;
     std::this_thread::sleep_for(100ms);
   }
   ASSERT_TRUE(state.is_array()) << "no zero window with unwritten SSE data";

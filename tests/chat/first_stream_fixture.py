@@ -6,9 +6,9 @@ from contextlib import ExitStack, contextmanager
 from http.server import ThreadingHTTPServer
 import os
 from pathlib import Path
-import subprocess
 import threading
 
+from tests.support import gtest
 from tests.support.databases import HOST, start_databases
 from tests.support.first_output import Model
 from tests.support.http import chat_server
@@ -43,7 +43,7 @@ def main():
         upstream = stack.enter_context(model_server())
         chat = stack.enter_context(chat_server(args.server.resolve(), upstream, databases))
         env = {**os.environ, "CHAT_TEST_PORT": str(chat.port), "CHAT_TEST_SESSION_COOKIE": chat.cookie}
-        return subprocess.run(args.command, env=env, timeout=100).returncode
+        return gtest.run(args.command, env=env, timeout=100).returncode
 
 
 if __name__ == "__main__":

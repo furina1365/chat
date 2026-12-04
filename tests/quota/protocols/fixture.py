@@ -5,12 +5,12 @@ from contextlib import ExitStack, contextmanager
 from http.server import ThreadingHTTPServer
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 import threading
 
 from tests.quota.protocols.models import MessagesModel, ResponsesModel
-from tests.support.http import HOST, chat_server, model_config, start_databases
+from tests.support.http import HOST, chat_server, model_config
+from tests.support.databases import start_databases
 
 
 @contextmanager
@@ -59,7 +59,7 @@ def main():
                         "CHAT_TEST_QUOTA_CALLS": str(upstream.calls),
                         "CHAT_TEST_QUOTA_RUN": f"{args.protocol}_{name}",
                     }
-                    result = subprocess.run(
+                    result = gtest.run(
                         [args.binary.resolve(), f"--gtest_filter={gtest}"], env=env, timeout=80)
                     failures += result.returncode != 0
     return int(bool(failures))

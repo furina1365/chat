@@ -7,11 +7,11 @@ import json
 import os
 from pathlib import Path
 import socketserver
-import subprocess
 import tempfile
 import threading
 from urllib.parse import parse_qs
 
+from tests.support import gtest
 from tests.support import http, quota, registration
 from tests.support.databases import start_databases
 from tests.support.smtp import tls_inbox
@@ -153,7 +153,7 @@ def run_case(binary, test, databases, scenario):
             registration.chat_ready(port, process)
             native_env["CHAT_TEST_PORT"] = str(port)
         try:
-            return subprocess.run([test, f"--gtest_filter=RegistrationTest.{scenario}"],
+            return gtest.run([test, f"--gtest_filter=RegistrationTest.{scenario}"],
                                   env=native_env, timeout=65).returncode
         finally:
             mock.release.set()

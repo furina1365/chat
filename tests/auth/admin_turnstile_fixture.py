@@ -6,10 +6,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import subprocess
 import threading
 from urllib.parse import parse_qs
 
+from tests.support.databases import start_databases
+from tests.support import gtest
 from tests.support import http, registration
 from tests.support.admin import PASSWORD, configuration
 
@@ -108,7 +109,7 @@ def run_case(server, tests, databases, name, *, enabled=True, login_attempts=30)
             "CHAT_TEST_ADMIN_COOKIE_NAME": config["auth"]["cookie_name"],
             "CHAT_TEST_ADMIN_SITE_KEY": registration.SITE_KEY,
         }
-        return subprocess.run(
+        return gtest.run(
             [tests, f"--gtest_filter=AdminTurnstileTest.{name}"], env=native_env, timeout=30).returncode
 
 
@@ -124,7 +125,7 @@ def main():
     )
 
     with ExitStack() as stack:
-        databases = http.start_databases(stack)
+        databases = start_databases(stack)
         failures = sum(run_case(args.server.resolve(), args.tests.resolve(), databases, name, **options) != 0
                        for name, options in cases)
     return int(bool(failures))

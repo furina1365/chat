@@ -6,11 +6,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 import threading
 
-from tests.support.http import HOST, chat_server, model_config, start_databases
+from tests.support import gtest
+from tests.support.http import HOST, chat_server, model_config
+from tests.support.databases import start_databases
 
 
 ERRORS = {
@@ -105,7 +106,7 @@ def main():
         chat = stack.enter_context(chat_server(args.server.resolve(), upstream, databases,
                                                models=models(upstream.server_port)))
         env = {**os.environ, "CHAT_TEST_PORT": str(chat.port), "CHAT_TEST_MODEL_CALLS": str(upstream.calls)}
-        return subprocess.run(args.command, env=env, timeout=110).returncode
+        return gtest.run(args.command, env=env, timeout=110).returncode
 
 
 if __name__ == "__main__":

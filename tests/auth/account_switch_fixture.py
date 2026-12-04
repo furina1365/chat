@@ -9,10 +9,10 @@ import os
 from pathlib import Path
 import socket
 from socketserver import StreamRequestHandler, ThreadingTCPServer
-import subprocess
 import threading
 import uuid
 
+from tests.support import gtest
 from tests.support import credential, http, quota, registration
 from tests.support.databases import start_databases
 
@@ -111,7 +111,7 @@ def run_case(server, tests, databases, name, *, idle_seconds=None, unknown_outco
         env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(siteverify.server_port)}
         port, child, _ = stack.enter_context(http.server_process(server, config, env=env))
         registration.chat_ready(port, child)
-        return subprocess.run(
+        return gtest.run(
             [tests, f"--gtest_filter=AccountSwitch.{name}"],
             env={**env, "CHAT_TEST_PORT": str(port), "CHAT_TEST_USER_PASSWORD": registration.PASSWORD,
                  "CHAT_TEST_ADMIN_PASSWORD": ADMIN_PASSWORD},

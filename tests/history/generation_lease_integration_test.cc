@@ -1,24 +1,18 @@
-#include "common/Crypto.hpp"
+#include "chat/chat_test_client.hpp"
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
-#include <arpa/inet.h>
-#include <sys/socket.h>
 #include <time.h>
-#include <unistd.h>
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <optional>
-#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -31,149 +25,6 @@ using namespace std::chrono_literals;
 constexpr auto lease = 3s;
 constexpr double beyond_lease = 4.6;
 
-unsigned ParseUnsigned(std::string_view text, int base = 10)
-{
-  unsigned value{};
-  const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value, base);
-  if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
-    throw std::runtime_error("Invalid HTTP value: " + std::string(text));
-  return value;
-}
-
-class Connection
-{
-public:
-  explicit Connection(unsigned port) : fd_(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0))
-  {
-    if (fd_ < 0)
-      throw std::runtime_error("Cannot create generation lease test socket");
-    const timeval timeout{15, 0};
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_port = htons(static_cast<std::uint16_t>(port));
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0 ||
-        setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0 ||
-        connect(fd_, reinterpret_cast<sockaddr *>(&address), sizeof(address)) < 0)
-    {
-      close(fd_);
-      throw std::runtime_error("Cannot connect to generation lease test endpoint");
-    }
-  }
-
-  ~Connection()
-  {
-    if (fd_ >= 0)
-      close(fd_);
-  }
-  Connection(const Connection &) = delete;
-  Connection &operator=(const Connection &) = delete;
-
-  void Send(std::string_view payload)
-  {
-    while (!payload.empty())
-    {
-      const auto sent = send(fd_, payload.data(), payload.size(), MSG_NOSIGNAL);
-      if (sent <= 0)
-        throw std::runtime_error("Cannot send generation lease HTTP request");
-      payload.remove_prefix(static_cast<std::size_t>(sent));
-    }
-  }
-
-  std::string ReadThrough(std::string_view delimiter)
-  {
-    auto end = buffer_.find(delimiter);
-    while (end == std::string::npos)
-    {
-      Receive();
-      end = buffer_.find(delimiter);
-    }
-    auto value = buffer_.substr(0, end);
-    buffer_.erase(0, end + delimiter.size());
-    return value;
-  }
-
-  std::string ReadBytes(std::size_t length)
-  {
-    if (length > 1024 * 1024)
-      throw std::runtime_error("Generation lease HTTP response is too large");
-    while (buffer_.size() < length)
-      Receive();
-    auto value = buffer_.substr(0, length);
-    buffer_.erase(0, length);
-    return value;
-  }
-
-  void Reset()
-  {
-    const linger reset{1, 0};
-    if (setsockopt(fd_, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)) < 0)
-      throw std::runtime_error("Cannot set TCP reset behavior");
-    close(fd_);
-    fd_ = -1;
-  }
-
-private:
-  void Receive()
-  {
-    char data[4096];
-    const auto size = recv(fd_, data, sizeof(data), 0);
-    if (size <= 0)
-      throw std::runtime_error("Incomplete generation lease HTTP response");
-    buffer_.append(data, static_cast<std::size_t>(size));
-    if (buffer_.size() > 1024 * 1024)
-      throw std::runtime_error("Generation lease HTTP response is too large");
-  }
-
-  int fd_;
-  std::string buffer_;
-};
-
-struct Head
-{
-  unsigned status;
-  std::string fields;
-
-  std::string Header(const std::string &name) const
-  {
-    const auto prefix = "\r\n" + name + ": ";
-    auto start = fields.find(prefix);
-    if (start == fields.npos)
-      return {};
-    start += prefix.size();
-    return fields.substr(start, fields.find("\r\n", start) - start);
-  }
-};
-
-Head ReadHead(Connection &wire)
-{
-  auto bytes = wire.ReadThrough("\r\n\r\n");
-  const auto from = bytes.find(' ');
-  const auto to = bytes.find(' ', from + 1);
-  if (bytes.compare(0, 7, "HTTP/1.") != 0 || from == bytes.npos || to == bytes.npos)
-    throw std::runtime_error("Invalid generation lease HTTP response: " + bytes);
-  return {ParseUnsigned(std::string_view(bytes).substr(from + 1, to - from - 1)), std::move(bytes)};
-}
-
-void SendRequest(Connection &wire, unsigned port, const std::string &path, const Json &data,
-                 const std::string &cookie = {})
-{
-  const auto method = data.is_null() ? "GET " : "POST ";
-  std::string request = method + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) +
-                        "\r\nConnection: close\r\n";
-  if (!cookie.empty())
-    request += "Cookie: " + cookie + "\r\n";
-  if (data.is_null())
-  {
-    wire.Send(request + "\r\n");
-    return;
-  }
-  const auto body = data.dump();
-  request += "X-Chat-Request: 1\r\nContent-Type: application/json\r\nContent-Length: " +
-             std::to_string(body.size()) + "\r\n\r\n" + body;
-  wire.Send(request);
-}
-
 struct Reply
 {
   Json body;
@@ -183,14 +34,22 @@ struct Reply
 Reply Request(unsigned port, const std::string &path, unsigned expected, const Json &data = nullptr,
               const std::string &cookie = {})
 {
-  Connection wire(port);
-  SendRequest(wire, port, path, data, cookie);
-  const auto response = ReadHead(wire);
-  const auto body = wire.ReadBytes(ParseUnsigned(response.Header("Content-Length")));
+  std::vector<std::string> headers;
+  if (!cookie.empty())
+    headers.push_back("Cookie: " + cookie);
+  std::optional<std::string> payload;
+  if (!data.is_null())
+  {
+    headers.emplace_back("X-Chat-Request: 1");
+    headers.emplace_back("Content-Type: application/json");
+    payload = data.dump();
+  }
+  const auto url = "http://127.0.0.1:" + std::to_string(port) + path;
+  const auto response = chat::test::RequestUrl(payload ? "POST" : "GET", url, payload, headers, 15000);
   if (response.status != expected)
-    throw std::runtime_error(path + " returned HTTP " + std::to_string(response.status) + ": " + body);
+    throw std::runtime_error(path + " returned HTTP " + std::to_string(response.status) + ": " + response.body);
   const auto stored = response.Header("Set-Cookie");
-  return {Json::parse(body), stored.substr(0, stored.find(';'))};
+  return {response.Json(), stored.substr(0, stored.find(';'))};
 }
 
 struct Event
@@ -203,51 +62,18 @@ struct Event
 class Stream
 {
 public:
-  Stream(unsigned port, const std::string &cookie, const Json &payload) : wire_(port), started_(Clock::now())
-  {
-    SendRequest(wire_, port, "/api/chat", payload, cookie);
-    const auto response = ReadHead(wire_);
-    if (response.status != 200 || response.Header("Transfer-Encoding") != "chunked" ||
-        response.Header("Content-Type").find("text/event-stream") != 0)
-      throw std::runtime_error("Expected HTTP 200 with chunked SSE: " + response.fields);
-  }
+  Stream(unsigned port, const std::string &cookie, const Json &payload)
+      : wire_(static_cast<std::uint16_t>(port), 15), started_(Clock::now()), reader_(Send(cookie, payload)) {}
 
   std::optional<Event> Next()
   {
-    for (;;)
+    while (const auto frame = reader_.Next())
     {
-      auto boundary = pending_.find("\n\n");
-      if (boundary != std::string::npos)
-      {
-        const auto frame = pending_.substr(0, boundary);
-        pending_.erase(0, boundary + 2);
-        std::istringstream lines(frame);
-        std::string line, name, data;
-        while (std::getline(lines, line))
-        {
-          if (line.compare(0, 7, "event: ") == 0)
-            name = line.substr(7);
-          if (line.compare(0, 6, "data: ") == 0)
-            data = line.substr(6);
-        }
-        if (!name.empty())
-          return Event{std::move(name), Json::parse(data), Clock::now() - started_};
-        continue;
-      }
-      const auto size_line = wire_.ReadThrough("\r\n");
-      const auto size = ParseUnsigned(std::string_view(size_line).substr(0, size_line.find(';')), 16);
-      if (!size)
-      {
-        while (!wire_.ReadThrough("\r\n").empty())
-        {}
-        if (!pending_.empty())
-          throw std::runtime_error("SSE ended mid-event");
-        return std::nullopt;
-      }
-      pending_ += wire_.ReadBytes(size);
-      if (wire_.ReadBytes(2) != "\r\n")
-        throw std::runtime_error("SSE HTTP chunk delimiter missing");
+      const auto event = frame->find("event");
+      if (event != frame->end())
+        return Event{event->second, Json::parse(frame->at("data")), Clock::now() - started_};
     }
+    return std::nullopt;
   }
 
   Event ReadEvent(const std::string &name)
@@ -269,9 +95,15 @@ public:
   void Reset() { wire_.Reset(); }
 
 private:
-  Connection wire_;
+  chat::test::StreamingHttpConnection &Send(const std::string &cookie, const Json &payload)
+  {
+    wire_.SendChat(cookie, payload);
+    return wire_;
+  }
+
+  chat::test::StreamingHttpConnection wire_;
   Clock::time_point started_;
-  std::string pending_;
+  chat::test::SseReader reader_;
 };
 
 struct Chat
@@ -348,9 +180,7 @@ class GenerationLease : public testing::Test
 protected:
   void SetUp() override
   {
-    const auto *port = std::getenv("CHAT_LEASE_CONTROL_PORT");
-    ASSERT_TRUE(port) << "Run this suite with tests.history.generation_lease_fixture.";
-    control_port_ = ParseUnsigned(port);
+    control_port_ = chat::test::FixturePort("CHAT_LEASE_CONTROL_PORT");
   }
 
   void TearDown() override

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the administrator Turnstile browser scenarios with isolated services."""
 
+from tests.support.databases import start_databases
 from tests.support import http as SSE
 from tests.support import registration as REGISTRATION
 
@@ -45,7 +46,7 @@ def main():
     if not binaries:
         parser.error("pass --reactor and/or --proactor")
     with ExitStack() as stack:
-        databases = SSE.start_databases(stack)
+        databases = start_databases(stack)
         for name, binary in binaries:
             assert subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip() == name
             with siteverify() as mock:

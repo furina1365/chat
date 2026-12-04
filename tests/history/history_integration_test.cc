@@ -218,6 +218,11 @@ TEST_F(HistoryIntegration, ConversationsAndMessagesArePaginatedAndOnlyVisibleToT
   Value(history_->Remove(user_, first));
   ExpectError(history_->Get(user_, first), ErrorCode::NotFound);
   ExpectError(history_->Context(user_, first, generation.message_id), ErrorCode::NotFound);
+  auto side_rows = Value(mysql_->Acquire());
+  EXPECT_EQ(Value(side_rows.Query("SELECT COUNT(*) FROM messages WHERE conversation_id=?", {first}))
+                .values.at(0).at(0), "0");
+  EXPECT_EQ(Value(side_rows.Query("SELECT COUNT(*) FROM turn_requests WHERE conversation_id=?", {first}))
+                .values.at(0).at(0), "0");
   EXPECT_EQ(Value(history_->List(user_)).items.size(), 1u);
 }
 

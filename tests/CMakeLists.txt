@@ -25,20 +25,8 @@ function(chat_python_test name labels timeout module)
   set_tests_properties("${name}" PROPERTIES LABELS "${labels}" TIMEOUT "${timeout}")
 endfunction()
 
-function(chat_backend_regression name labels timeout module)
-  chat_python_test("integration.${name}" "integration;${labels}" "${timeout}" "${module}"
-    "--${NET_BACKEND}" "$<TARGET_FILE:server>" ${ARGN}
-  )
-endfunction()
-
 chat_python_test(database.isolation "database" 210 tests.database.regression_databases)
 chat_python_test(release.docker "release" 60 tests.release.docker_release -v)
-chat_backend_regression(auth.credential auth 210 tests.auth.chat_credential)
-chat_backend_regression(notify.infra notify 210 tests.notify.webhook_notifications_infra)
-chat_backend_regression(notify.chat notify 210 tests.notify.webhook_notifications_chat)
-chat_backend_regression(notify.chat_save_failure notify 180 tests.notify.webhook_notifications_chat
-  --case reply-save-failed)
-chat_backend_regression(notify.summary notify 210 tests.notify.webhook_notifications_summary)
 
 chat_test_executable(chat_sse_idle_tests net/sse_idle_integration_test.cc)
 chat_python_test(integration.net.sse_idle "integration;net" 160 tests.net.sse_idle_fixture
@@ -72,10 +60,24 @@ chat_python_test(integration.auth.registration "integration;auth" 200 tests.auth
 chat_test_executable(chat_account_switch_tests auth/account_switch_integration_test.cc)
 chat_python_test(integration.auth.account_switch "integration;auth" 150 tests.auth.account_switch_fixture
   --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_account_switch_tests>")
+chat_test_executable(chat_credential_tests auth/chat_credential_integration_test.cc)
+chat_python_test(integration.auth.credential "integration;auth" 210 tests.auth.chat_credential_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_credential_tests>")
 
 chat_test_executable(chat_webhook_tests notify/webhook_notifications_integration_test.cc)
 chat_python_test(integration.notify.webhook "integration;notify" 180 tests.notify.webhook_fixture
   --server "$<TARGET_FILE:server>" --backend "${NET_BACKEND}" "$<TARGET_FILE:chat_webhook_tests>")
+chat_test_executable(chat_webhook_infra_tests notify/webhook_infra_integration_test.cc)
+chat_python_test(integration.notify.infra "integration;notify" 210 tests.notify.infra_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_webhook_infra_tests>")
+chat_test_executable(chat_webhook_summary_tests notify/webhook_summary_integration_test.cc)
+chat_python_test(integration.notify.summary "integration;notify" 210 tests.notify.webhook_summary_fixture
+  --server "$<TARGET_FILE:server>" --backend "${NET_BACKEND}" "$<TARGET_FILE:chat_webhook_summary_tests>")
+chat_test_executable(chat_notify_chat_tests notify/webhook_chat_integration_test.cc)
+chat_python_test(integration.notify.chat "integration;notify" 210 tests.notify.chat_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_notify_chat_tests>")
+chat_python_test(integration.notify.chat_save_failure "integration;notify" 180 tests.notify.chat_fixture
+  --server "$<TARGET_FILE:server>" --reply-save-failed "$<TARGET_FILE:chat_notify_chat_tests>")
 
 chat_test_executable(chat_history_tests
   history/history_integration_test.cc
@@ -147,6 +149,9 @@ chat_python_test(integration.core.multi_instance "integration;core;auth;chat" 15
 chat_python_test(integration.auth.session_expiry "integration;auth" 90 tests.support.run_with_server
   --session-idle 2 --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_api_tests>"
   --gtest_filter=IdleSessionHttp.*)
+chat_python_test(integration.auth.login_window "integration;auth" 90 tests.support.run_with_server
+  --login-window 3 --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_api_tests>"
+  --gtest_filter=LoginWindowHttp.*)
 
 set(CHAT_TEST_CHROMIUM "" CACHE FILEPATH "Chromium or Chrome executable for the browser tests")
 if(CHAT_TEST_CHROMIUM)

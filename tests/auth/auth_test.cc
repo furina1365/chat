@@ -67,6 +67,22 @@ TEST(AuthResults, PreservesApplicationErrorsAndTranslatesDependencyOutcomes)
   }
 }
 
+TEST(AuthUser, DecodesPublicAccountFieldsFromStorage)
+{
+  using namespace std::chrono;
+  const auto unbound = ReadUser({"42", "account", std::nullopt, "1000", "2000", "hash", "0"});
+  EXPECT_EQ(unbound.id, 42U);
+  EXPECT_EQ(unbound.username, "account");
+  EXPECT_FALSE(unbound.email);
+  EXPECT_EQ(unbound.created_at.time_since_epoch(), milliseconds(1000));
+  EXPECT_EQ(unbound.updated_at.time_since_epoch(), milliseconds(2000));
+  EXPECT_FALSE(unbound.disabled);
+
+  const auto bound = ReadUser({"43", "disabled_account", "bound@example.test", "1000", "2000", "hash", "1"});
+  EXPECT_EQ(bound.email, "bound@example.test");
+  EXPECT_TRUE(bound.disabled);
+}
+
 TEST(AuthMailer, RejectsInvalidAddressesAndReportsMissingConfiguration)
 {
   auth::SmtpConfig config;

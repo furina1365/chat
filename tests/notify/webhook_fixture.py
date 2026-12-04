@@ -10,6 +10,8 @@ import socket
 import subprocess
 import time
 
+from tests.support.databases import start_databases
+from tests.support import gtest
 from tests.support import http
 from tests.support.notify import mock_feishu, wait_for_server
 from tests.support.registration import fixture
@@ -113,7 +115,7 @@ def main():
     parser.add_argument("tests", type=Path)
     args = parser.parse_args()
     with ExitStack() as stack:
-        databases = http.start_databases(stack)
+        databases = start_databases(stack)
         feishu = stack.enter_context(mock_feishu())
         control = stack.enter_context(fixture(ThreadingHTTPServer((http.HOST, 0), WebhookControl)))
         control.control = NativeFixture(args.server.resolve(), databases, feishu)
@@ -125,7 +127,7 @@ def main():
             "CHAT_TEST_NOTIFY_MYSQL_PASSWORD": databases.mysql_password,
             "CHAT_TEST_NOTIFY_BACKEND": args.backend,
         }
-        return subprocess.run([args.tests.resolve()], env=env, timeout=90).returncode
+        return gtest.run([args.tests.resolve()], env=env, timeout=90).returncode
 
 
 if __name__ == "__main__":

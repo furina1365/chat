@@ -5,22 +5,12 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
-import socket
-import subprocess
 import tempfile
 
+from tests.support import gtest
 from tests.support.databases import HOST, start_databases
-from tests.support.http import model_config, require, server_config, server_process, wait_for
+from tests.support.http import model_config, server_config, server_process, wait_for_listener
 from tests.support.smtp import tls_inbox
-
-
-def listener_ready(port, process):
-    require(process.poll() is None, f"server exited with code {process.returncode}")
-    try:
-        with socket.create_connection((HOST, port), timeout=0.5):
-            return True
-    except OSError:
-        return False
 
 
 def main():
@@ -31,6 +21,7 @@ def main():
     parser.add_argument("--smtp", choices=("trusted", "untrusted"))
     parser.add_argument("--peer", action="store_true", help="start a second instance with the same databases")
     parser.add_argument("--session-idle", type=int)
+    parser.add_argument("--login-window", type=int)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if not args.command:
@@ -47,6 +38,8 @@ def main():
         config["auth"]["allowed_origins"] = ["https://allowed.example.test"]
         if args.session_idle is not None:
             config["auth"]["session_idle_seconds"] = args.session_idle
+        if args.login_window is not None:
+            config["auth"].update(login_attempts=2, login_window_seconds=args.login_window)
         # The HTTP framing tests do not invoke a model.
         config["models"] = [model_config("fixture", 1, 5)]
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="chat-native-test-")))
@@ -65,15 +58,16 @@ def main():
         env["CHAT_TEST_CONFIG"] = str(config_path)
         if args.server:
             port, process, _ = stack.enter_context(server_process(args.server.resolve(), config))
-            wait_for("chat HTTP listener", 15, lambda: listener_ready(port, process))
+            wait_for_listener(port, process)
             env["CHAT_TEST_PORT"] = str(port)
             if args.peer:
                 peer_port = server_config(databases, pool_size=2)["server"]["port"]
                 peer_config = {**config, "server": {**config["server"], "port": peer_port}}
                 peer_port, peer, _ = stack.enter_context(server_process(args.server.resolve(), peer_config))
-                wait_for("second chat HTTP listener", 15, lambda: listener_ready(peer_port, peer))
+                wait_for_listener(peer_port, peer)
                 env["CHAT_TEST_PEER_PORT"] = str(peer_port)
-        return subprocess.run(args.command, env=env, timeout=120).returncode
+        gtest.run(args.command, env=env, timeout=120, check=True)
+        return 0
 
 
 if __name__ == "__main__":

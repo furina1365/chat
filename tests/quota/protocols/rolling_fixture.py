@@ -7,13 +7,14 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 import threading
 import time
 import uuid
 
-from tests.support.http import HOST, chat_server, model_config, start_databases
+from tests.support import gtest
+from tests.support.http import HOST, chat_server, model_config
+from tests.support.databases import start_databases
 from tests.support.quota import Model
 
 
@@ -106,7 +107,7 @@ def run_case(binary, tests, databases, suite, name, options):
             "CHAT_TEST_QUOTA_GATES": str(directory),
             "CHAT_TEST_QUOTA_RUN": name,
         }
-        return subprocess.run(
+        return gtest.run(
             [tests, f"--gtest_filter={suite}RollingQuotaTest.{name}"], env=env, timeout=60).returncode
 
 

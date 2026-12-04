@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the account-switch and account-settings browser scenarios."""
 
+from tests.support.databases import start_databases
 from tests.support import http as SSE
 from tests.support import credential as CREDENTIAL
 from tests.support import registration as REGISTRATION
@@ -56,7 +57,7 @@ def main():
     if not binaries:
         parser.error("pass --reactor and/or --proactor")
     with ExitStack() as stack:
-        databases = SSE.start_databases(stack)
+        databases = start_databases(stack)
         fixture = REGISTRATION.fixture
         with QUOTA.model_server() as model, \
                 fixture(ThreadingHTTPServer((SSE.HOST, 0), CREDENTIAL.Siteverify)) as siteverify:

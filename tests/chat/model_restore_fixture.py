@@ -6,9 +6,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import subprocess
 import threading
 
+from tests.support import gtest
 from tests.support.databases import HOST, start_databases
 from tests.support.http import chat_server
 
@@ -223,7 +223,7 @@ def main():
             "CHAT_TEST_SESSION_COOKIE": chat.cookie,
             "CHAT_TEST_MODEL_PORT": str(upstream.server_port),
         }
-        return subprocess.run(args.command, env=env, timeout=100).returncode
+        return gtest.run(args.command, env=env, timeout=100).returncode
 
 
 if __name__ == "__main__":

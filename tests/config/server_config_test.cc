@@ -337,6 +337,8 @@ TEST_F(ServerConfigTest, ValidatesNotificationBoundsAndWebhookUrls)
       {R"({"notifications":{"instance":"a\nb"}})", "notifications.instance"},
       {R"({"notifications":{"timeout_ms":499}})", "notifications.timeout_ms"},
       {R"({"notifications":{"queue_size":4097}})", "notifications.queue_size"},
+      {R"({"notifications":{"critical_cooldown_seconds":86401}})", "notifications.critical_cooldown_seconds"},
+      {R"({"notifications":{"warning_cooldown_seconds":-1}})", "notifications.warning_cooldown_seconds"},
       {R"({"notifications":{"summary_interval_seconds":0}})", "notifications.summary_interval_seconds"},
       {R"({"notifications":{"channels":{"critical":{"type":"other"}}}})", "critical.type must be feishu"},
       {R"({"notifications":{"channels":{"critical":{"secret":"a\u007fb"}}}})", "secret must not contain control characters"},

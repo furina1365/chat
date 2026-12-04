@@ -14,6 +14,8 @@ import threading
 import time
 import uuid
 
+from tests.support import gtest
+from tests.support.databases import start_databases
 from tests.support import http as support
 
 HOST = support.HOST
@@ -261,11 +263,11 @@ def main():
         parser.error("a native test executable is required")
 
     with ExitStack() as stack:
-        databases = support.start_databases(stack)
+        databases = start_databases(stack)
         model = stack.enter_context(model_server())
         model.control = NativeFixture(stack, args.server.resolve(), model, databases)
         env = {**server_env(), "CHAT_LEASE_CONTROL_PORT": str(model.server_port)}
-        return subprocess.run(args.command, env=env, timeout=120).returncode
+        return gtest.run(args.command, env=env, timeout=120).returncode
 
 
 if __name__ == "__main__":

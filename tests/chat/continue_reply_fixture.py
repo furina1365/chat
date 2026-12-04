@@ -7,11 +7,11 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import subprocess
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
+from tests.support import gtest
 from tests.support import first_output as FIRST
 from tests.support import http as SUITE
 from tests.support.databases import HOST, start_databases
@@ -208,7 +208,7 @@ def main():
             "CHAT_TEST_MOUNTED_COOKIE": mounted.cookie,
             "CHAT_TEST_MODEL_PORT": str(model.server_port),
         }
-        return subprocess.run(args.command, env=env, timeout=150).returncode
+        return gtest.run(args.command, env=env, timeout=150).returncode
 
 
 if __name__ == "__main__":

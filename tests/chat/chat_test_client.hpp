@@ -34,8 +34,11 @@ inline std::uint16_t FixturePort(const char *key)
 class ChatStream
 {
 public:
-  ChatStream(std::uint16_t port, const std::string &cookie, const Json &request)
-      : connection_(port, 10), reader_(Send(cookie, request)) {}
+  ChatStream(std::uint16_t port, const std::string &cookie, const Json &request, int timeout_seconds = 10)
+      : connection_(port, timeout_seconds), reader_(Send(cookie, request)) {}
+
+  std::optional<SseFrame> NextFrame() { return reader_.Next(); }
+  void Reset() { connection_.Reset(); }
 
   std::optional<Event> Next()
   {
@@ -98,7 +101,16 @@ public:
   { return Checked(Request("GET", path, std::nullopt, Headers(), port_), status, path).Json(); }
 
   Json Post(const std::string &path, const Json &body, long status = 200) const
-  { return Checked(PostResponse(path, body), status, path).Json(); }
+  { return Checked(Submit(path, body, 5000L), status, path).Json(); }
+
+  Response Submit(const std::string &path, const Json &body, long timeout_ms = 15000L) const
+  {
+    auto headers = Headers();
+    headers.emplace_back("Content-Type: application/json");
+    headers.emplace_back("X-Chat-Request: 1");
+    const auto url = "http://127.0.0.1:" + std::to_string(port_) + path;
+    return RequestUrl("POST", url, body.dump(), headers, timeout_ms);
+  }
 
   void Login()
   {
@@ -111,8 +123,7 @@ public:
   void Login(const std::string &identifier, const std::string &password)
   {
     const std::string path = "/api/auth/login";
-    const auto response = Checked(PostResponse(path, {{"identifier", identifier}, {"password", password}}),
-                                  200, path);
+    const auto response = Checked(Submit(path, {{"identifier", identifier}, {"password", password}}, 5000L), 200, path);
     const auto cookie = response.Header("Set-Cookie");
     if (cookie.empty())
       throw std::runtime_error("chat fixture account received no login cookie");
@@ -125,7 +136,8 @@ public:
         .at("conversation").at("id").get<std::string>();
   }
 
-  ChatStream Stream(const Json &request) const { return ChatStream(port_, cookie_, request); }
+  ChatStream Stream(const Json &request, int timeout_seconds = 10) const
+  { return ChatStream(port_, cookie_, request, timeout_seconds); }
   std::vector<Event> Complete(const Json &request) const { return Stream(request).Collect(); }
 
   Json History(const std::string &conversation) const
@@ -154,14 +166,6 @@ private:
     if (cookie_.empty())
       return {};
     return {"Cookie: " + cookie_};
-  }
-
-  Response PostResponse(const std::string &path, const Json &body) const
-  {
-    auto headers = Headers();
-    headers.emplace_back("Content-Type: application/json");
-    headers.emplace_back("X-Chat-Request: 1");
-    return Request("POST", path, body.dump(), headers, port_);
   }
 
   static Response Checked(Response response, long status, const std::string &path)

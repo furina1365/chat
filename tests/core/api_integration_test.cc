@@ -292,4 +292,21 @@ TEST(IdleSessionHttp, RefreshesActiveSessionsAndOmitsExpiredDevices)
   ASSERT_EQ(devices.size(), 1U);
   EXPECT_NE(devices.at(0).at("id"), stale.Json().at("session_id"));
 }
+
+TEST(LoginWindowHttp, AllowsSignInOnceTheCaseInsensitiveWindowExpires)
+{
+  using namespace std::chrono_literals;
+  Session owner, caller;
+  ASSERT_EQ(Register(owner, "login_window_owner").status, 201);
+  ExpectError(Login(caller, "login_window_owner", "incorrect password"), 401, "invalid_credentials");
+  ExpectError(Login(caller, "LOGIN_WINDOW_OWNER", "incorrect password"), 401, "invalid_credentials");
+  const auto denied = Login(caller, "Login_Window_Owner");
+  ASSERT_EQ(denied.status, 429) << denied.body;
+  EXPECT_EQ(denied.Json().at("code"), "rate_limited");
+  const auto delay = std::stoi(denied.Header("Retry-After"));
+  ASSERT_GE(delay, 1);
+  ASSERT_LE(delay, 3);
+  std::this_thread::sleep_for(std::chrono::seconds(delay) + 100ms);
+  EXPECT_EQ(Login(caller, "login_window_owner").status, 200);
+}
 } // namespace

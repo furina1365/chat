@@ -6,9 +6,9 @@ from contextlib import ExitStack
 from http.server import ThreadingHTTPServer
 import os
 from pathlib import Path
-import subprocess
 import threading
 
+from tests.support import gtest
 from tests.support import credential, http, quota, registration
 from tests.support.databases import start_databases
 
@@ -67,7 +67,7 @@ def run_case(server, tests, databases, name, *, uses=2, enabled=True, single_wor
         with http.server_process(server, config, env=env) as (port, process, _):
             registration.chat_ready(port, process)
             try:
-                return subprocess.run(
+                return gtest.run(
                     [tests, f"--gtest_filter=UserLoginTurnstile.{name}"],
                     env={**env, "CHAT_TEST_PORT": str(port), "CHAT_TEST_LOGIN_PREFIX": prefix,
                          "CHAT_TEST_USER_PASSWORD": registration.PASSWORD},

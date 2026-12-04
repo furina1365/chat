@@ -8,10 +8,10 @@ import json
 import os
 from pathlib import Path
 import socket
-import subprocess
 import threading
 import time
 
+from tests.support import gtest
 from tests.support.databases import HOST, start_databases
 from tests.support.http import IDLE_SECONDS, MODEL_TIMEOUT_SECONDS, chat_server, model_config, server_tcp_socket
 
@@ -230,7 +230,7 @@ def main():
         failures = 0
         with ThreadPoolExecutor(max_workers=len(cases)) as pool:
             trials = [
-                pool.submit(subprocess.run,
+                pool.submit(gtest.run,
                             [args.binary.resolve(), f"--gtest_filter=SseIdle.{NATIVE_CASES[case]}"],
                             env=env, capture_output=True, text=True, timeout=100)
                 for case in cases

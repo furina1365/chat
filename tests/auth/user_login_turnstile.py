@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check ordinary login Turnstile in Chromium."""
 
+from tests.support.databases import start_databases
 from tests.support import http as SSE
 from tests.support import credential as CREDENTIAL
 from tests.support import registration as REGISTRATION
@@ -67,7 +68,7 @@ def main():
     if not args.browser:
         parser.error("pass --browser for browser verification")
     with ExitStack() as stack:
-        databases = SSE.start_databases(stack)
+        databases = start_databases(stack)
         for name, binary in binaries:
             assert subprocess.check_output([binary, "--network-backend"], text=True, timeout=5).strip() == name
             with QUOTA.model_server() as model, REGISTRATION.fixture(

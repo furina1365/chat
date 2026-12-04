@@ -6,6 +6,12 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
 namespace chat::test
 {
 inline std::string CookieValue(std::string_view cookie)
@@ -24,13 +30,16 @@ inline void ExpectAuthError(const Response &response, long status, const char *c
 class AuthClient
 {
 public:
-  Response Get(const std::string &path) const { return Request("GET", path, std::nullopt, Headers()); }
+  AuthClient() = default;
+  explicit AuthClient(std::uint16_t port) : port_(port) {}
+
+  Response Get(const std::string &path) const { return Request("GET", path, std::nullopt, Headers(), port_); }
   Response Post(const std::string &path, const nlohmann::json &body) const
   {
     auto headers = Headers();
     headers.emplace_back("X-Chat-Request: 1");
     headers.emplace_back("Content-Type: application/json");
-    return Request("POST", path, body.dump(), headers);
+    return Request("POST", path, body.dump(), headers, port_);
   }
 
   Response Login(const std::string &username, const std::string &password, const nlohmann::json &token = nullptr) const
@@ -62,5 +71,7 @@ public:
 private:
   std::vector<std::string> Headers() const
   { return cookie.empty() ? std::vector<std::string>{} : std::vector<std::string>{"Cookie: " + cookie}; }
+
+  std::optional<std::uint16_t> port_;
 };
 } // namespace chat::test

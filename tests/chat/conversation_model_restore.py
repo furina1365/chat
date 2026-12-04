@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the conversation model and reasoning-effort browser regressions."""
 
+from tests.support.databases import start_databases
 from tests.support import http as SSE
 from tests.chat.model_restore_fixture import PRIMARY_MODELS, make_models, upstream_server
 
@@ -173,7 +174,7 @@ def main():
         parser.error("provide at least one of --reactor and --proactor")
 
     with ExitStack() as stack:
-        databases = SSE.start_databases(stack)
+        databases = start_databases(stack)
         upstream = stack.enter_context(upstream_server(databases))
 
         for name, binary in binaries:

@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import threading
 
+from tests.support import gtest
 from tests.support.databases import HOST, start_databases
 from tests.support.http import chat_server, require
 
@@ -139,7 +140,8 @@ def main():
                                f"http://{HOST}:{chat.port}/", args.chromium]
                 else:
                     command = [*args.command, f"--gtest_filter=StreamSizeLimits.{test}"]
-                failures += subprocess.run(command, env=env, timeout=60).returncode != 0
+                run = subprocess.run if args.chromium else gtest.run
+                failures += run(command, env=env, timeout=60).returncode != 0
         return int(bool(failures))
 
 

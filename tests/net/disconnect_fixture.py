@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 
+from tests.support import gtest
 from tests.support.databases import HOST, start_databases
 from tests.support.http import chat_server, require, server_tcp_socket
 
@@ -218,7 +219,7 @@ def main():
                     "CHAT_TEST_COOKIE": chat.cookie,
                     "CHAT_TEST_CONTROL_PORT": str(model.server_port),
                 }
-                result = subprocess.run([args.binary.resolve(), f"--gtest_filter=Disconnect.{NATIVE_CASES[case]}"],
+                result = gtest.run([args.binary.resolve(), f"--gtest_filter=Disconnect.{NATIVE_CASES[case]}"],
                                         env=env, timeout=30)
                 failures += result.returncode != 0
         return int(failures > 0)
