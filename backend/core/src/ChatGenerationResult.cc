@@ -170,4 +170,41 @@ std::optional<notify::Event> ModelErrorEvent(const history::GenerationModel &mod
   event.http_path = "/api/chat";
   return event;
 }
+
+notify::Event HistoryErrorEvent(const history::GenerationModel &model, const char *event_code,
+                                const char *summary, const history::Error *error,
+                                notify::SourceLocation fallback_location) noexcept
+{
+  notify::Event event;
+  event.severity = notify::Severity::Critical;
+  event.event_code = event_code;
+  event.component = "chat";
+  event.location = error && !error->location.Empty() ? error->location : fallback_location;
+  event.summary = summary;
+  event.provider = model.provider;
+  event.model = model.model;
+  event.http_method = "POST";
+  event.http_path = "/api/chat";
+  if (error)
+  {
+    event.db_code = error->db_code;
+    event.sql_state = error->sql_state;
+  }
+  return event;
+}
+
+notify::Event CompletionSaveErrorEvent(const history::GenerationModel &model, const history::Error &completion_error,
+                                       const std::optional<history::Error> &progress_error,
+                                       notify::SourceLocation progress_location,
+                                       notify::SourceLocation completion_location) noexcept
+{
+  const auto *chosen = &completion_error;
+  if (completion_error.location.Empty() && progress_error && !progress_error->location.Empty())
+    chosen = &*progress_error;
+  const auto fallback = progress_error && !progress_location.Empty() ? progress_location : completion_location;
+  return HistoryErrorEvent(model, "reply_save_failed",
+                           progress_error ? "Failed to save chat reply progress and completion"
+                                          : "Failed to save final chat reply",
+                           chosen, fallback);
+}
 } // namespace chat::detail

@@ -279,6 +279,74 @@ TEST(ChatGenerationResult, UsesTheInterruptionMessageWhenNoErrorWasSaved)
             Json({{"code", "generation_failed"}, {"error", "生成已中断。"}}));
 }
 
+TEST(ChatGenerationResult, ReportsHistoryFailuresWithSafeStageAndFallbackLocation)
+{
+  const history::GenerationModel model{"provider", "model", ""};
+  const notify::SourceLocation fallback{"ChatRoutes.cc", 77, "Generate"};
+  const auto event = chat::detail::HistoryErrorEvent(model, "generation_lease_lost",
+                                                    "Generation lease lost before completion", nullptr, fallback);
+  EXPECT_EQ(event.event_code, "generation_lease_lost");
+  EXPECT_EQ(event.severity, notify::Severity::Critical);
+  EXPECT_EQ(event.component, "chat");
+  EXPECT_EQ(event.summary, "Generation lease lost before completion");
+  EXPECT_EQ(event.provider, "provider");
+  EXPECT_EQ(event.model, "model");
+  EXPECT_EQ(event.http_method, "POST");
+  EXPECT_EQ(event.http_path, "/api/chat");
+  EXPECT_STREQ(event.location.file, fallback.file);
+  EXPECT_EQ(event.location.line, fallback.line);
+  EXPECT_STREQ(event.location.function, fallback.function);
+  EXPECT_TRUE(event.db_code.empty());
+  EXPECT_TRUE(event.sql_state.empty());
+}
+
+TEST(ChatGenerationResult, ChoosesTheCompletionOrProgressSourceWhenBothWritesFail)
+{
+  const history::GenerationModel model{"provider", "model", ""};
+  const notify::SourceLocation progress_call{"ChatRoutes.cc", 19, "SaveProgress"};
+  const notify::SourceLocation completion_call{"ChatRoutes.cc", 42, "Finish"};
+  history::Error final_error{history::ErrorCode::Unavailable, "private final error",
+    {"FinalStore.cc", 61, "Commit"}, notify::ErrorOrigin::MySql, "outcome_unknown", "08007"};
+  std::optional<history::Error> progress_error = history::Error{history::ErrorCode::Unavailable, "private progress error",
+    {"ProgressStore.cc", 80, "Update"}, notify::ErrorOrigin::MySql, "timeout", "HYT00"};
+  const auto alert = [&](notify::SourceLocation progress_location) {
+    return chat::detail::CompletionSaveErrorEvent(model, final_error, progress_error, progress_location, completion_call);
+  };
+
+  const auto at_final_store = alert(progress_call);
+  EXPECT_EQ(at_final_store.event_code, "reply_save_failed");
+  EXPECT_EQ(at_final_store.summary, "Failed to save chat reply progress and completion");
+  EXPECT_STREQ(at_final_store.location.file, "FinalStore.cc");
+  EXPECT_EQ(at_final_store.location.line, 61);
+  EXPECT_EQ(at_final_store.db_code, "outcome_unknown");
+  EXPECT_EQ(at_final_store.sql_state, "08007");
+
+  final_error.location = {};
+  const auto at_progress_store = alert(progress_call);
+  EXPECT_STREQ(at_progress_store.location.file, "ProgressStore.cc");
+  EXPECT_EQ(at_progress_store.location.line, 80);
+  EXPECT_EQ(at_progress_store.db_code, "timeout");
+  EXPECT_EQ(at_progress_store.sql_state, "HYT00");
+
+  progress_error->location = {};
+  const auto at_progress_call = alert(progress_call);
+  EXPECT_STREQ(at_progress_call.location.function, progress_call.function);
+  EXPECT_EQ(at_progress_call.location.line, progress_call.line);
+  EXPECT_EQ(at_progress_call.db_code, "outcome_unknown");
+  EXPECT_EQ(at_progress_call.sql_state, "08007");
+
+  const auto both_without_source = alert({});
+  EXPECT_STREQ(both_without_source.location.function, completion_call.function);
+  EXPECT_EQ(both_without_source.location.line, completion_call.line);
+  EXPECT_EQ(both_without_source.summary, "Failed to save chat reply progress and completion");
+
+  progress_error.reset();
+  const auto only_completion = alert(progress_call);
+  EXPECT_STREQ(only_completion.location.function, completion_call.function);
+  EXPECT_EQ(only_completion.location.line, completion_call.line);
+  EXPECT_EQ(only_completion.summary, "Failed to save final chat reply");
+}
+
 TEST(ChatGenerationResult, ProvidesSafeModelAlertsAndSkipsExpectedFailures)
 {
   const history::GenerationModel model{"provider", "model", ""};

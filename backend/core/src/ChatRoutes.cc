@@ -149,22 +149,7 @@ void ReportChatHistoryFailure(notify::Service *notifications, const char *event_
                               const history::Error *error, notify::SourceLocation fallback_loc) noexcept
 {
   if (!notifications) return;
-  notify::Event event;
-  event.severity = notify::Severity::Critical;
-  event.event_code = event_code;
-  event.component = "chat";
-  event.location = (error && !error->location.Empty()) ? error->location : fallback_loc;
-  event.summary = summary;
-  event.provider = model.provider;
-  event.model = model.model;
-  event.http_method = "POST";
-  event.http_path = "/api/chat";
-  if (error)
-  {
-    event.db_code = error->db_code;
-    event.sql_state = error->sql_state;
-  }
-  notifications->Report(std::move(event));
+  notifications->Report(detail::HistoryErrorEvent(model, event_code, summary, error, fallback_loc));
 }
 
 void ReportReplySaveFailed(notify::Service *notifications, const history::GenerationModel &model,
@@ -378,13 +363,9 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
   auto saved = history.Finish(generation, completion);
   if (auto *error = std::get_if<history::Error>(&saved))
   {
-    const history::Error *chosen = !error->location.Empty() ? error
-                                   : (save_error && !save_error->location.Empty() ? &*save_error : error);
-    const notify::SourceLocation fallback = save_error && !save_fail_loc.Empty() ? save_fail_loc : CHAT_NOTIFY_LOC;
-    ReportReplySaveFailed(notifications, assistant.generation_model,
-                          save_error ? "Failed to save chat reply progress and completion"
-                                     : "Failed to save final chat reply",
-                          chosen, fallback);
+    if (notifications)
+      notifications->Report(detail::CompletionSaveErrorEvent(assistant.generation_model, *error,
+                                                             save_error, save_fail_loc, CHAT_NOTIFY_LOC));
     SendHistoryError(response, stream, *error);
     std::cerr << "Failed to save the final reply\n";
     return;

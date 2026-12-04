@@ -28,4 +28,11 @@ void ReplyWithGeneration(HttpResponse &response, history::ConversationId convers
 
 std::optional<notify::Event> ModelErrorEvent(const history::GenerationModel &model, const ai::Error &error,
                                            notify::SourceLocation fallback_location) noexcept;
+notify::Event HistoryErrorEvent(const history::GenerationModel &model, const char *event_code,
+                                const char *summary, const history::Error *error,
+                                notify::SourceLocation fallback_location) noexcept;
+notify::Event CompletionSaveErrorEvent(const history::GenerationModel &model, const history::Error &completion_error,
+                                       const std::optional<history::Error> &progress_error,
+                                       notify::SourceLocation progress_location,
+                                       notify::SourceLocation completion_location) noexcept;
 } // namespace chat::detail
