@@ -134,5 +134,7 @@ GCC 15.2 的两套覆盖构建各自只运行 CTest 的 `unit` 组，共 148 项
 
 - `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
+- URL 校验先由 libcurl 解析整个地址，再读取协议和主机。现有配置单测验证缺失协议、缺失主机和禁用协议的输入结果。读取已解析地址时 libcurl 返回失败的防御路径仍保留在原始统计中。
+- `ChatWorkers` 的构造异常清理需要线程创建失败。当前单测覆盖正常创建后的取消和关停，尚无进程级线程创建故障用例。
 - `core` 的生成错误转换、任务恢复和完整准入流程仍需逐分支核对。`auth` 中普通会话替换及重试的状态转换仍需核对。使用真实依赖的验收用例见上表。
 - #101 的逐行和可达业务分支验收尚未完成。
