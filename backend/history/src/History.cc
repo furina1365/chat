@@ -1,5 +1,5 @@
 #include "history/History.hpp"
-#include "Support.hpp"
+#include "GenerationState.hpp"
 #include "common/Crypto.hpp"
 #include <algorithm>
 #include <set>
@@ -110,20 +110,7 @@ struct History::Impl
       return std::nullopt;
     }
     auto answer = Read(connection, conversation, db::Number(request, 2));
-    if (!answer.generation_id.empty() && answer.generation_id != request_id)
-    {
-      // The same message was reopened. Reconstruct the earlier result from the
-      // append-only text and the boundary saved when it was reopened.
-      if (request[3])
-      {
-        answer.content.erase(db::Number(request, 3));
-        answer.reasoning.erase(db::Number(request, 4));
-        answer.finish_reason = db::Text(request, 5);
-        answer.state = MessageState::Completed;
-      }
-      else
-        answer.state = MessageState::Interrupted;
-    }
+    RestoreReplaySnapshot(answer, request_id, request);
     return Turn{Read(connection, conversation, db::Number(request, 1)), std::move(answer), false};
   }
   void Remember(db::MySql::Connection &connection, ConversationId conversation,
@@ -243,8 +230,7 @@ struct History::Impl
     db::Take(connection.Begin());
     auto row = Owner(connection, user, conversation, true);
     auto current = Read(connection, conversation, message);
-    if (OptionalId(row, 6) != message || current.generation_id != generation_id ||
-        current.state != MessageState::Generating || current.sequence != sequence)
+    if (!IsRestorableGeneration(row, current, generation, sequence))
       throw Error{ErrorCode::Conflict, "当前回复已变化，请刷新历史后继续生成。"};
 
     const auto updated_at = std::chrono::duration_cast<std::chrono::milliseconds>(original.updated_at.time_since_epoch());
@@ -282,8 +268,7 @@ struct History::Impl
     db::Take(connection.Begin());
     auto row = Owner(connection, user, conversation, true);
     auto current = Read(connection, conversation, message);
-    if (OptionalId(row, 6) != message || current.generation_id != generation_id ||
-        current.state != MessageState::Generating || current.sequence != 0)
+    if (!IsRestorableGeneration(row, current, generation, 0))
       throw Error{ErrorCode::Conflict, "当前回复已变化，请刷新对话。"};
 
     db::Take(connection.Execute(
@@ -305,28 +290,12 @@ struct History::Impl
     db::Take(connection.Begin());
     auto row = Owner(connection, user, conversation, true);
     auto value = Read(connection, conversation, message);
-    if (value.generation_id != generation_id)
-      throw Error{ErrorCode::Conflict, "回复已继续生成，请停止旧的生成任务。"};
-    if (value.role != Role::Assistant) throw Error{ErrorCode::InvalidRequest, "只能保存助手回复。"};
     auto now = db::NowMs();
-    if (value.state == MessageState::Generating &&
-        (!row[6] || db::Number(row, 6) != message || !row[7] || db::Number(row, 7) <= static_cast<std::uint64_t>(now)))
-      throw Error{ErrorCode::Conflict, "生成已过期，请刷新后重试。"};
-    if (value.state != MessageState::Generating || value.sequence >= progress.sequence)
+    if (!ShouldApplyProgress(row, value, generation, progress, completion, static_cast<std::uint64_t>(now)))
     {
-      if (!completion && value.state != MessageState::Generating)
-        throw Error{ErrorCode::Conflict, "回复已结束，请停止旧的生成任务。"};
-      if (completion && value.state != completion->state) throw Error{ErrorCode::Conflict, "回复已结束，不能覆盖。"};
-      if (completion && (value.content != progress.content || value.reasoning != progress.reasoning ||
-          value.finish_reason != completion->finish_reason || value.error != completion->error ||
-          value.reasoning_prefix_unsupported != completion->reasoning_prefix_unsupported))
-        throw Error{ErrorCode::Conflict, "回复已保存，请刷新确认。"};
       db::Take(connection.Commit());
       return;
     }
-    if (progress.content.compare(0, value.content.size(), value.content) != 0 ||
-        progress.reasoning.compare(0, value.reasoning.size(), value.reasoning) != 0)
-      throw Error{ErrorCode::Conflict, "已保存的回复不能覆盖。"};
     if (completion)
     {
       db::Take(connection.Execute(
@@ -358,7 +327,7 @@ struct History::Impl
     if (value.state != MessageState::Generating || value.generation_id != generation_id)
       throw Error{ErrorCode::Conflict, "回复已结束，请停止旧的生成任务。"};
     auto now = db::NowMs();
-    if (!row[6] || db::Number(row, 6) != message || !row[7] || db::Number(row, 7) <= static_cast<std::uint64_t>(now))
+    if (!HasGenerationLease(row, message, static_cast<std::uint64_t>(now)))
       throw Error{ErrorCode::Conflict, "生成已过期，请刷新后重试。"};
     db::Take(connection.Execute(
         "UPDATE conversations SET generation_deadline=? WHERE id=? AND active_message_id=?",

@@ -370,4 +370,54 @@ TEST_F(HistoryIntegration, RestoredContinuationReplaysTheOriginalReplyAndReusesI
   EXPECT_EQ(replay.assistant_message.reasoning, "Reason");
   EXPECT_EQ(replay.assistant_message.finish_reason, "length");
 }
+
+TEST_F(HistoryIntegration, RestoringAnUnadmittedRegenerationKeepsTheQuestionAndCurrentReply)
+{
+  const auto conversation = Value(history_->Create(user_, "Restore regeneration")).id;
+  const auto original = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  Value(history_->Finish(Ref(conversation, original), {1, MessageState::Completed, "Original", "", "stop", ""}));
+  const auto pending = Value(history_->Regenerate(user_, conversation, original.user_message.id, "regenerate", model_));
+  ASSERT_NE(pending.assistant_message.id, original.assistant_message.id);
+  EXPECT_EQ(Value(history_->Get(user_, conversation)).active_message_id, pending.assistant_message.id);
+  Value(history_->RestoreUnadmittedTurn(Ref(conversation, pending), pending));
+
+  const auto view = Value(history_->GetView(user_, conversation));
+  EXPECT_EQ(view.conversation.current_message_id, original.assistant_message.id);
+  EXPECT_FALSE(view.conversation.active_message_id);
+  ASSERT_EQ(view.messages.size(), 2u);
+  EXPECT_EQ(view.messages.front().id, original.user_message.id);
+  EXPECT_EQ(view.messages.back().content, "Original");
+
+  const auto retry = Value(history_->Regenerate(user_, conversation, original.user_message.id, "regenerate", model_));
+  EXPECT_TRUE(retry.created);
+  EXPECT_EQ(retry.user_message.id, original.user_message.id);
+  EXPECT_NE(retry.assistant_message.id, pending.assistant_message.id);
+}
+
+TEST_F(HistoryIntegration, RollingBackAnUnadmittedContinuationDoesNotConsumeTheRequestId)
+{
+  const auto conversation = Value(history_->Create(user_, "Unadmitted continuation")).id;
+  const auto original = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  const auto revision = Ref(conversation, original);
+  Value(history_->Finish(revision, {1, MessageState::Interrupted, "Prefix", "", "", ""}));
+  const auto accept_prefix = [](const Message &) { return true; };
+  const auto pending = Value(history_->Continue(user_, conversation, revision.message_id, revision.generation_id,
+                                               "continue", accept_prefix));
+  const auto generation = Ref(conversation, pending);
+  Value(history_->RestoreUnadmittedTurn(generation, pending));
+  ExpectSnapshot(revision, 1, MessageState::Interrupted, "Prefix", "");
+  EXPECT_FALSE(Value(history_->Get(user_, conversation)).active_message_id);
+
+  int admissions = 0;
+  const auto retry = Value(history_->Continue(user_, conversation, revision.message_id, revision.generation_id,
+                                             "continue", accept_prefix,
+      [&](const GenerationModel &, const std::string &, bool already_admitted) {
+        ++admissions;
+        EXPECT_FALSE(already_admitted);
+        return true;
+      }));
+  EXPECT_EQ(admissions, 1);
+  EXPECT_TRUE(retry.created);
+  EXPECT_EQ(retry.assistant_message.id, pending.assistant_message.id);
+}
 } // namespace
