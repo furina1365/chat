@@ -60,6 +60,7 @@ def main():
             port, process, _ = stack.enter_context(server_process(args.server.resolve(), config))
             wait_for_listener(port, process)
             env["CHAT_TEST_PORT"] = str(port)
+            env["CHAT_TEST_SERVER_PID"] = str(process.pid)
             if args.peer:
                 peer_port = server_config(databases, pool_size=2)["server"]["port"]
                 peer_config = {**config, "server": {**config["server"], "port": peer_port}}

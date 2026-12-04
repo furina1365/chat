@@ -1,15 +1,23 @@
-#include "../support/raw_http_client.hpp"
+#include "../support/streaming_http_client.hpp"
 
 #include <gtest/gtest.h>
 
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -96,6 +104,97 @@ TEST(HttpServer, HTTP04_RejectsInvalidHeadersAndIncompleteRequestsAtHalfClose)
     const auto rejected = Request(request, false, true);
     EXPECT_EQ(rejected.status, 400);
     EXPECT_NE(rejected.headers.find("\r\nConnection: close"), std::string::npos);
+  }
+}
+
+std::size_t OpenDescriptors(const std::filesystem::path &process)
+{
+  return std::distance(std::filesystem::directory_iterator(process / "fd"), std::filesystem::directory_iterator{});
+}
+
+struct Resources
+{
+  std::size_t threads = 0;
+  std::size_t resident_kib = 0;
+};
+
+Resources ReadResources(const std::filesystem::path &process)
+{
+  std::ifstream status(process / "status");
+  Resources resources;
+  for (std::string field; status >> field;)
+  {
+    if (field == "Threads:")
+      status >> resources.threads;
+    else if (field == "VmRSS:")
+      status >> resources.resident_kib;
+    status.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+  }
+  if (!resources.threads || !resources.resident_kib)
+    throw std::runtime_error("failed to read server thread and RSS counts");
+  return resources;
+}
+
+TEST(HttpServer, FAIL06_ReturnsToBaselineAfterRepeatedConnectionBursts)
+{
+  using namespace std::chrono_literals;
+  using chat::test::StreamingHttpConnection;
+  const auto *pid = std::getenv("CHAT_TEST_SERVER_PID");
+  ASSERT_NE(pid, nullptr);
+  const auto process = std::filesystem::path("/proc") / pid;
+  constexpr char hello[] = "GET /api/hello HTTP/1.1\r\nHost: localhost\r\n\r\n";
+  ASSERT_EQ(Request(hello).status, 200);
+  const auto baseline_fds = OpenDescriptors(process);
+  const auto baseline_threads = ReadResources(process).threads;
+  const auto wait_for_fds = [&](auto reached) {
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+      if (reached(OpenDescriptors(process)))
+        return true;
+      std::this_thread::sleep_for(10ms);
+    }
+    return false;
+  };
+  const std::string incomplete = "POST /api/echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 262144\r\n\r\nx";
+  const auto echo = incomplete + std::string(262143, 'x');
+  Resources warm;
+  for (int wave = 0; wave < 4; ++wave)
+  {
+    SCOPED_TRACE(wave);
+    std::vector<std::unique_ptr<StreamingHttpConnection>> peers;
+    for (int i = 0; i < 48; ++i)
+      peers.push_back(std::make_unique<StreamingHttpConnection>(TestPort(), 3, 4096));
+    ASSERT_TRUE(wait_for_fds([&](auto count) { return count >= baseline_fds + 40; }));
+    for (std::size_t i = 0; i < peers.size(); ++i)
+    {
+      auto &peer = *peers[i];
+      switch (i % 3)
+      {
+      case 0:
+        peer.Close();
+        break;
+      case 1:
+        peer.Send(incomplete);
+        peer.Reset();
+        break;
+      case 2:
+        peer.Send(echo);
+        ASSERT_EQ(peer.ReadHeaders().status, 200);
+        peer.Reset();
+        break;
+      }
+    }
+    ASSERT_TRUE(wait_for_fds([&](auto count) { return count <= baseline_fds + 1; }));
+    const auto resources = ReadResources(process);
+    EXPECT_EQ(resources.threads, baseline_threads);
+    if (wave == 0)
+      warm = resources;
+    else
+    {
+      EXPECT_LE(resources.resident_kib, warm.resident_kib + 8192U);
+    }
+    EXPECT_EQ(Request(hello).status, 200);
   }
 }
 } // namespace
