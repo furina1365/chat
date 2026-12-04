@@ -1,0 +1,102 @@
+#include "core/src/ChatWorkers.hpp"
+#include "support/http_response_test_peer.hpp"
+
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <future>
+#include <stdexcept>
+
+namespace
+{
+using chat::detail::ChatWorkers;
+using namespace std::chrono_literals;
+
+TEST(ChatWorkers, ReservesCapacityWhileAuthorizationRuns)
+{
+  ChatWorkers workers(0, 1);
+  std::promise<void> entered, release;
+  auto authorization_ready = entered.get_future();
+  auto unblock = release.get_future();
+  auto submit = std::async(std::launch::async, [&] {
+    return workers.Submit([] {}, [&] {
+      entered.set_value();
+      if (unblock.wait_for(10s) != std::future_status::ready)
+        throw std::runtime_error("authorization stayed blocked");
+    });
+  });
+  EXPECT_EQ(authorization_ready.wait_for(5s), std::future_status::ready);
+  bool extra_authorized = false;
+  EXPECT_FALSE(workers.Submit([] {}, [&] { extra_authorized = true; }));
+  EXPECT_FALSE(extra_authorized);
+  release.set_value();
+  EXPECT_TRUE(submit.get());
+  EXPECT_FALSE(workers.Submit([] {}));
+}
+
+TEST(ChatWorkers, ReleasesFailedReservationsAndStartsTheStreamBeforeRunningTheJob)
+{
+  ChatWorkers workers(1, 1);
+  EXPECT_THROW(workers.Submit([] { ADD_FAILURE() << "unauthorized job executed"; }, [] {
+    throw std::runtime_error("authorization failed");
+  }), std::runtime_error);
+
+  const auto response = std::make_shared<HttpResponse>();
+  HttpResponseTestPeer::SetWake(*response);
+  std::promise<std::string> observed;
+  auto result = observed.get_future();
+  ASSERT_TRUE(workers.Submit([&] { observed.set_value(HttpResponseTestPeer::Output(*response)); },
+                             [] {}, response, true));
+  EXPECT_EQ(result.wait_for(5s), std::future_status::ready);
+  workers.Stop();
+  ASSERT_EQ(result.wait_for(0s), std::future_status::ready);
+  EXPECT_EQ(result.get().find("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n"), 0U);
+  EXPECT_FALSE(workers.Submit([] {}));
+}
+
+TEST(ChatWorkers, CompletesCancelledQueuedJobsWhileTheModelWorkerIsOccupied)
+{
+  ChatWorkers workers(1, 1, true);
+  const auto response = std::make_shared<HttpResponse>();
+  std::promise<void> running, release, cleaned, next;
+  auto started = running.get_future();
+  auto unblock = release.get_future();
+  auto cancelled = cleaned.get_future();
+  auto accepted = next.get_future();
+  ASSERT_TRUE(workers.Submit([&] {
+    running.set_value();
+    EXPECT_EQ(unblock.wait_for(10s), std::future_status::ready);
+  }));
+  EXPECT_EQ(started.wait_for(5s), std::future_status::ready);
+  EXPECT_TRUE(workers.Submit([&] {
+    EXPECT_TRUE(response->cancelToken()->load());
+    cleaned.set_value();
+  }, {}, response));
+  EXPECT_FALSE(workers.Submit([] {}));
+  HttpResponseTestPeer::Cancel(*response);
+  EXPECT_EQ(cancelled.wait_for(5s), std::future_status::ready);
+  EXPECT_TRUE(workers.Submit([&] { next.set_value(); }));
+  release.set_value();
+  EXPECT_EQ(accepted.wait_for(5s), std::future_status::ready);
+  workers.Stop();
+}
+
+TEST(ChatWorkers, MarksStreamSetupFailuresCancelledAndCancelsTrackedTokensOnShutdown)
+{
+  ChatWorkers workers(0, 1, true);
+  const auto response = std::make_shared<HttpResponse>();
+  HttpResponseTestPeer::SetWake(*response, [] { throw std::runtime_error("could not wake the writer"); });
+  const auto tracked = std::make_shared<std::atomic<bool>>(false);
+  workers.Track(std::make_shared<std::atomic<bool>>(false));
+  workers.Track(tracked);
+  std::promise<void> handled;
+  auto result = handled.get_future();
+  ASSERT_TRUE(workers.Submit([&] {
+    EXPECT_TRUE(response->cancelToken()->load());
+    handled.set_value();
+  }, {}, response, true));
+  EXPECT_EQ(result.wait_for(5s), std::future_status::ready);
+  workers.Stop();
+  EXPECT_TRUE(tracked->load());
+}
+} // namespace
