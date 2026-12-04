@@ -41,6 +41,16 @@ Response Login(Session &session, const std::string &name, const std::string &sec
   return response;
 }
 
+db::MySqlConfig FixtureMySql()
+{
+  const auto *path = std::getenv("CHAT_TEST_CONFIG");
+  if (!path) throw std::runtime_error("CHAT_TEST_CONFIG is required for SQL fixtures");
+  auto config = LoadServerConfig(path).mysql;
+  if (config.database.rfind("chatregression_", 0) != 0)
+    throw std::runtime_error("SQL fixtures require an isolated regression database");
+  return config;
+}
+
 class AdminHttp : public testing::Test
 {
 protected:
@@ -91,11 +101,7 @@ TEST_F(AdminHttp, KeepsUserSessionsSeparateAndRevokesTheAdminSessionOnLogout)
 
 TEST_F(AdminHttp, PaginatesSearchResultsByDescendingIdAndValidatesSearchInput)
 {
-  const auto *config_path = std::getenv("CHAT_TEST_CONFIG");
-  ASSERT_NE(config_path, nullptr);
-  const auto config = LoadServerConfig(config_path);
-  ASSERT_EQ(config.mysql.database.find("chatregression_"), 0U);
-  db::MySql mysql(config.mysql);
+  db::MySql mysql(FixtureMySql());
   auto connection = db::Take(mysql.Acquire());
   db::Take(connection.Begin());
   for (int index = 0; index < 52; ++index)
@@ -241,6 +247,38 @@ TEST(AccountHttp, ForbidsAdministratorLoginWithoutAConfiguredPassword)
   EXPECT_TRUE(response.Header("Set-Cookie").empty());
 }
 
+TEST(AccountHttp, RenamingAnAccountUpdatesLoginWithoutRevokingDevices)
+{
+  Session owner, second, independent;
+  const auto registered = Register(owner, "profile_previous");
+  ASSERT_EQ(registered.status, 201);
+  const auto login = Login(second, "profile_previous");
+  ASSERT_EQ(login.status, 200);
+  ASSERT_EQ(Register(independent, "profile_occupied").status, 201);
+
+  const std::string update = "/api/auth/username";
+  constexpr auto me = "/api/auth/me";
+  ExpectError(owner.Post(update, {{"username", "9invalid"}}), 400, "invalid_request");
+  ExpectError(owner.Post(update, {{"username", "PROFILE_OCCUPIED"}}), 409, "conflict");
+  EXPECT_EQ(owner.Get(me).Json().at("user"), registered.Json().at("user"));
+
+  const auto renamed = owner.Post(update, {{"username", "PROFILE_RENAMED"}});
+  ASSERT_EQ(renamed.status, 200) << renamed.body;
+  const auto renamed_user = renamed.Json().at("user");
+  EXPECT_EQ(renamed_user.at("username"), "profile_renamed");
+  EXPECT_EQ(renamed_user.at("id"), registered.Json().at("user").at("id"));
+  const auto original_session = owner.Get(me).Json();
+  const auto second_session = second.Get(me).Json();
+  EXPECT_EQ(original_session.at("user"), renamed_user);
+  EXPECT_EQ(original_session.at("session_id"), registered.Json().at("session_id"));
+  EXPECT_EQ(second_session.at("user"), renamed_user);
+  EXPECT_EQ(second_session.at("session_id"), login.Json().at("session_id"));
+  EXPECT_EQ(independent.Get(me).Json().at("user").at("username"), "profile_occupied");
+  Session new_device;
+  ExpectError(Login(new_device, "profile_previous"), 401, "invalid_credentials");
+  EXPECT_EQ(Login(new_device, "profile_renamed").status, 200);
+}
+
 TEST(AccountHttp, RevokesOnlyTheRequestedAccountAndDevices)
 {
   Session owner, other_device, outside;
@@ -354,6 +392,61 @@ TEST(ChatHttp, ConversationRequestsRespectOwnershipAndInputBoundaries)
   EXPECT_EQ(owner.Get("/api/conversation?id=" + id).Json().at("conversation").at("title"), "renamed title");
   ASSERT_EQ(owner.Post("/api/conversation/delete", {{"conversation_id", id}}).status, 200);
   ExpectError(owner.Get("/api/conversation?id=" + id), 404, "not_found");
+}
+
+TEST(ChatHttp, ListsOnlyOwnedConversationsAndUsesTheIdToBreakCursorTies)
+{
+  Session owner, outsider;
+  ASSERT_EQ(Register(owner, "cursor_list_owner").status, 201);
+  ASSERT_EQ(Register(outsider, "cursor_list_outsider").status, 201);
+
+  const std::string list = "/api/conversations";
+  const auto create = [&](const Session &client, const char *title) {
+    const auto response = client.Post(list, {{"title", title}});
+    EXPECT_EQ(response.status, 201) << response.body;
+    return response.Json().at("conversation").at("id").get<std::string>();
+  };
+  const auto first = create(owner, "timestamp tie first");
+  const auto second = create(owner, "timestamp tie second");
+  const auto old = create(owner, "older conversation");
+  create(outsider, "excluded conversation");
+
+  db::MySql mysql(FixtureMySql());
+  auto connection = db::Take(mysql.Acquire());
+  constexpr std::int64_t tie_timestamp = 1710000000000LL;
+  const auto set_time = [&](const std::string &id, std::int64_t time) {
+    db::Take(connection.Execute("UPDATE conversations SET updated_at=? WHERE id=?",
+                               {time, static_cast<std::uint64_t>(std::stoull(id))}));
+  };
+  set_time(first, tie_timestamp);
+  set_time(second, tie_timestamp);
+  set_time(old, tie_timestamp - 1);
+
+  const auto ids = std::vector<std::string>{second, first, old};
+  auto path = list + "?limit=1";
+  for (std::size_t index = 0; index < ids.size(); ++index)
+  {
+    const auto response = owner.Get(path);
+    ASSERT_EQ(response.status, 200) << response.body;
+    const auto page = response.Json();
+    ASSERT_EQ(page.at("items").size(), 1U);
+    const auto &item = page.at("items").front();
+    EXPECT_EQ(item.at("id"), ids[index]);
+    const auto &next = page.at("next");
+    if (index + 1 == ids.size())
+    {
+      EXPECT_TRUE(next.is_null());
+      break;
+    }
+    ASSERT_TRUE(next.is_object());
+    EXPECT_EQ(next.at("before_id"), ids[index]);
+    EXPECT_EQ(next.at("before_updated_at"), std::to_string(tie_timestamp));
+    path = list + "?limit=1&before_updated_at=" + next.at("before_updated_at").get<std::string>() +
+        "&before_id=" + next.at("before_id").get<std::string>();
+  }
+
+  ExpectError(owner.Get(list + "?before_id=" + first), 400, "invalid_request");
+  ExpectError(owner.Get(list + "?before_updated_at=" + std::to_string(tie_timestamp)), 400, "invalid_request");
 }
 
 TEST(ChatHttp, RejectsChatActionAndFieldBoundariesBeforeGeneration)
