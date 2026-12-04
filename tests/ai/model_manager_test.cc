@@ -8,6 +8,9 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace
 {
@@ -119,6 +122,8 @@ TEST_F(ModelManagerTest, RejectsUnreadableMalformedOversizedOrInvalidModelLists)
   ExpectRejected("not valid JSON");
   Write("{}");
   ExpectRejected("not valid JSON");
+  Write(R"({"models":[{"temperature":1e400}]})");
+  ExpectRejected("not valid JSON");
   Write(std::string(1024 * 1024 + 1, ' '));
   ExpectRejected("too large");
   WriteModels(Json::object());
@@ -134,6 +139,34 @@ TEST_F(ModelManagerTest, RejectsUnreadableMalformedOversizedOrInvalidModelLists)
   ExpectRejected("entry must be an object");
   WriteModels(Json::array({ValidModel(), ValidModel()}));
   ExpectRejected("Duplicate model provider/model");
+}
+
+TEST_F(ModelManagerTest, LoadsTheLargestSupportedFileAndModelList)
+{
+  auto entries = Json::array();
+  for (int i = 0; i < 128; ++i)
+  {
+    auto model = ValidModel();
+    model["model"] = "model-" + std::to_string(i);
+    entries.push_back(std::move(model));
+  }
+  auto contents = Json{{"models", std::move(entries)}}.dump();
+  contents.resize(1024 * 1024, ' ');
+  Write(contents);
+
+  const ModelManager models(config_);
+  EXPECT_EQ(models.List().size(), 128u);
+  EXPECT_NE(models.Find("deepseek", "model-127"), nullptr);
+}
+
+TEST_F(ModelManagerTest, RejectsAConfigurationFileThatCannotBeSized)
+{
+  ASSERT_EQ(mkfifo(config_.c_str(), 0600), 0) << std::strerror(errno);
+  // Keep the pipe open for writing so the configuration reader can open it immediately.
+  const int pipe = open(config_.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+  ASSERT_NE(pipe, -1) << std::strerror(errno);
+  ExpectRejected("too large");
+  EXPECT_EQ(close(pipe), 0);
 }
 
 TEST_F(ModelManagerTest, RejectsMissingBlankNonStringAndControlCharacterFields)
@@ -160,6 +193,8 @@ TEST_F(ModelManagerTest, RestrictsUpstreamAddressesAndApis)
 {
   const std::pair<const char *, const char *> cases[] = {
       {"/v1", "Invalid model base_url"},
+      {"////", "Invalid model base_url"},
+      {"https://", "Invalid model base_url"},
       {"i am not a URL", "Invalid model base_url"},
       {"ftp://example.test/v1", "only supports HTTP/HTTPS"},
       {"https://user@example.test/v1", "must not contain"},

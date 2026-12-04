@@ -344,6 +344,8 @@ TEST_F(ServerConfigTest, ValidatesNotificationBoundsAndWebhookUrls)
       {R"({"notifications":{"channels":{"critical":{"secret":"a\u007fb"}}}})", "secret must not contain control characters"},
       {R"({"notifications":{"channels":{"critical":{"webhook_url":"https://example.invalid/a\nb"}}}})", "must not contain control characters"},
       {R"({"notifications":{"channels":{"critical":{"webhook_url":"invalid URL"}}}})", "must be a valid HTTP(S) URL"},
+      {R"({"notifications":{"channels":{"critical":{"webhook_url":"//example.invalid"}}}})", "must be a valid HTTP(S) URL"},
+      {R"({"notifications":{"channels":{"critical":{"webhook_url":"https://"}}}})", "must be a valid HTTP(S) URL"},
       {R"({"notifications":{"channels":{"critical":{"webhook_url":"ftp://example.invalid"}}}})", "only supports http and https URLs"},
       {R"({"notifications":{"channels":{"critical":{"webhook_url":"https://obscured-secret@example.invalid"}}}})", "must not contain embedded credentials or a fragment"},
       {R"({"notifications":{"channels":{"critical":{"webhook_url":"https://example.invalid#obscured-secret"}}}})", "must not contain embedded credentials or a fragment"},
