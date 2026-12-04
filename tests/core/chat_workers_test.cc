@@ -6,11 +6,51 @@
 #include <chrono>
 #include <future>
 #include <stdexcept>
+#include <system_error>
+
+namespace chat::detail
+{
+struct ChatWorkersTestPeer
+{
+  static ChatWorkers Start(const ChatWorkers::StartThread &start_thread)
+  { return ChatWorkers(2, 1, true, start_thread); }
+};
+}
 
 namespace
 {
 using chat::detail::ChatWorkers;
+using chat::detail::ChatWorkersTestPeer;
 using namespace std::chrono_literals;
+
+TEST(ChatWorkers, JoinsAlreadyStartedWorkersIfThreadCreationFails)
+{
+  const auto unavailable = std::make_error_code(std::errc::resource_unavailable_try_again);
+  for (int failure = 0; failure < 3; ++failure)
+  {
+    SCOPED_TRACE(failure);
+    int attempted = 0;
+    std::atomic<int> exited{0};
+    try
+    {
+      auto workers = ChatWorkersTestPeer::Start([&](std::function<void()> run) {
+        if (attempted++ == failure)
+          throw std::system_error(unavailable, "test thread creation");
+        return std::thread([run = std::move(run), &exited] {
+          run();
+          ++exited;
+        });
+      });
+      ADD_FAILURE() << "worker construction succeeded after a failed thread creation";
+    }
+    catch (const std::system_error &error)
+    {
+      EXPECT_EQ(error.code(), unavailable);
+    }
+    EXPECT_EQ(attempted, failure + 1);
+    EXPECT_EQ(exited.load(), failure);
+  }
+}
 
 TEST(ChatWorkers, ReservesCapacityWhileAuthorizationRuns)
 {

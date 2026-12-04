@@ -19,14 +19,26 @@ namespace chat::detail
 class ChatWorkers
 {
 public:
-  explicit ChatWorkers(int count, std::size_t capacity, bool finish_cancelled = false) : capacity_(capacity)
+  explicit ChatWorkers(int count, std::size_t capacity, bool finish_cancelled = false)
+      : ChatWorkers(count, capacity, finish_cancelled,
+                    [](auto run) { return std::thread(std::move(run)); })
+  {}
+  ~ChatWorkers() { Stop(); }
+
+private:
+  friend struct ChatWorkersTestPeer;
+  using StartThread = std::function<std::thread(std::function<void()>)>;
+
+  ChatWorkers(int count, std::size_t capacity, bool finish_cancelled, const StartThread &start_thread)
+      : capacity_(capacity)
   {
+    threads_.reserve(static_cast<std::size_t>(std::max(0, count)) + (finish_cancelled ? 1 : 0));
     try
     {
       for (int i = 0; i < count; ++i)
-        threads_.emplace_back([this] { Work(); });
+        threads_.push_back(start_thread([this] { Work(); }));
       if (finish_cancelled)
-        threads_.emplace_back([this] { FinishCancelled(); });
+        threads_.push_back(start_thread([this] { FinishCancelled(); }));
     }
     catch (...)
     {
@@ -34,8 +46,8 @@ public:
       throw;
     }
   }
-  ~ChatWorkers() { Stop(); }
 
+public:
   bool Submit(std::function<void()> run, const std::function<void()> &authorize = {},
               const std::shared_ptr<HttpResponse> &response = {}, bool stream = false)
   {
