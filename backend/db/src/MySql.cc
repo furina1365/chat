@@ -23,7 +23,11 @@ void InitThread()
   };
   thread_local Thread thread;
 }
-bool Lost(unsigned int code) { return code == 2006 || code == 2013 || code == 2055; }
+bool PreExecLost(unsigned int code) { return code == 4031; }
+bool Lost(unsigned int code)
+{
+  return code == 1053 || code == 1927 || code == 2006 || code == 2013 || code == 2055 || PreExecLost(code);
+}
 Error MakeMySqlError(ErrorCode code, std::string message, notify::SourceLocation location,
                      unsigned int native_code = 0, std::string sql_state = {})
 {
@@ -32,9 +36,10 @@ Error MakeMySqlError(ErrorCode code, std::string message, notify::SourceLocation
 Error SqlError(const soci::mysql_soci_error &error, bool write, notify::SourceLocation location)
 {
   auto code = static_cast<unsigned int>(error.get_backend_error_code());
-  auto type = Lost(code) ? (write ? ErrorCode::OutcomeUnknown : ErrorCode::Unavailable)
-                        : code == 1062 ? ErrorCode::Conflict
-                        : code == 1205 || code == 3024 ? ErrorCode::Timeout : ErrorCode::Query;
+  auto type = PreExecLost(code) ? ErrorCode::Unavailable
+              : Lost(code) ? (write ? ErrorCode::OutcomeUnknown : ErrorCode::Unavailable)
+              : code == 1062 ? ErrorCode::Conflict
+              : code == 1205 || code == 3024 ? ErrorCode::Timeout : ErrorCode::Query;
   return MakeMySqlError(type, "MySQL 操作失败", location, code);
 }
 std::string QuoteOption(const std::string &value)
@@ -145,7 +150,11 @@ struct MySql::Impl
             {
               throw MakeMySqlError(ErrorCode::Unavailable, "MySQL 连接不可用", CHAT_NOTIFY_LOC);
             }
-          }, [](soci::session *session) { InitThread(); delete session; }) {}
+          },
+          [](soci::session *session) { InitThread(); delete session; },
+          std::chrono::duration_cast<std::chrono::milliseconds>(config.idle_timeout),
+          std::chrono::seconds{1},
+          [](soci::session *session) { InitThread(); return session->is_connected(); }) {}
 };
 
 struct MySql::Connection::Impl
