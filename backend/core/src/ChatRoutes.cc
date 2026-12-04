@@ -1,4 +1,5 @@
 #include "ChatRoutes.hpp"
+#include "ChatReplay.hpp"
 #include "HttpSupport.hpp"
 #include "ai/ModelManager.hpp"
 #include "auth/Auth.hpp"
@@ -357,8 +358,6 @@ void SettleUsage(const quota::Ledger &quota, const history::GenerationRef &gener
                  reply ? reply->usage : error->usage);
 }
 
-Json Meta(history::ConversationId conversation, const history::Turn &turn)
-{ return {{"conversation_id", std::to_string(conversation)}, {"user_message_id", std::to_string(turn.user_message.id)}, {"assistant_message_id", std::to_string(turn.assistant_message.id)}}; }
 history::Status FinishUnstarted(history::History &history, const history::GenerationRef &generation,
                                 const history::Message &message,
                                 history::MessageState state, const std::string &error)
@@ -562,7 +561,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
       return;
     }
     lease->Touch();
-    if (stream) response->SendEvent("meta", Meta(conversation, turn).dump());
+    if (stream) response->SendEvent("meta", detail::TurnMetadata(conversation, turn).dump());
     auto sink = [&](const std::string &text, bool reasoning) {
       (reasoning ? completion.reasoning : completion.content) += text;
       if (response->cancelToken()->load() || model_cancel->load()) return false;
@@ -727,7 +726,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
                               ? error_code : "generation_failed", message);
     return;
   }
-  auto body = Meta(conversation, turn);
+  auto body = detail::TurnMetadata(conversation, turn);
   body["finish_reason"] = completion.finish_reason;
   body["truncated"] = completion.finish_reason == "length";
   if (stream) response->SendEvent("done", body.dump(), true);
@@ -926,38 +925,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
       }
       if (turn.assistant_message.state != history::MessageState::Completed)
       { detail::ReplyError(response, "409 Conflict", "conflict", "该请求已处理或正在生成，请刷新历史后重试。"); return; }
-      auto meta = Meta(conversation, turn);
-      if (continuing) meta["snapshot"] = true;
-      auto reply = meta;
-      reply["finish_reason"] = turn.assistant_message.finish_reason;
-      reply["truncated"] = turn.assistant_message.finish_reason == "length";
-      if (stream)
-      {
-        response->StartStream();
-        response->SendEvent("meta", meta.dump());
-        auto replay = [&](const char *event, const std::string &text) {
-          for (std::size_t start = 0; start < text.size();)
-          {
-            auto end = std::min(start + 16384, text.size());
-            while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) --end;
-            if (!response->SendEvent(event, Json{{"text", text.substr(start, end - start)}}.dump())) return false;
-            start = end;
-          }
-          return true;
-        };
-        if (!replay("delta", turn.assistant_message.content) || !replay("reasoning_delta", turn.assistant_message.reasoning))
-        {
-          response->SendEvent("error", "{\"code\":\"slow_client\",\"error\":\"回复接收过慢，请通过历史接口查看。\"}", true);
-          return;
-        }
-        response->SendEvent("done", reply.dump(), true);
-      }
-      else
-      {
-        reply["reply"] = turn.assistant_message.content;
-        reply["reasoning"] = turn.assistant_message.reasoning;
-        response->Reply("200 OK", reply.dump());
-      }
+      detail::ReplyWithSavedTurn(*response, conversation, turn, continuing, stream);
       return;
     }
     const auto &assistant = turn.assistant_message;
