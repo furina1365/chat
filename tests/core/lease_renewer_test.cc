@@ -180,4 +180,32 @@ TEST(LeaseRenewer, RemovesDisconnectedCommittedWorkWithoutCallingStorage)
   EXPECT_FALSE(removed->LostError());
   EXPECT_FALSE(renewer->RequestStop(first.user_id, first.conversation_id, first.generation_id));
 }
+
+TEST(LeaseRenewer, AcceptsNewWorkAfterRemovingTheOnlyDisconnectedGeneration)
+{
+  std::promise<history::MessageId> renewed;
+  auto done = renewed.get_future();
+  std::atomic<int> calls{0};
+  auto renewer = std::make_shared<LeaseRenewer>(300ms, [&](const auto &generation) -> Status {
+    if (calls.fetch_add(1) == 0) renewed.set_value(generation.message_id);
+    return Error{ErrorCode::Conflict, "generation finished during renewal"};
+  });
+  const auto disconnected = std::make_shared<std::atomic<bool>>(true);
+  const auto removed = LeaseRenewer::Track(renewer, first, disconnected, false);
+  const auto deadline = std::chrono::steady_clock::now() + wait_limit;
+  bool still_tracked = true;
+  while (still_tracked && std::chrono::steady_clock::now() < deadline)
+  {
+    still_tracked = renewer->RequestStop(first.user_id, first.conversation_id, first.generation_id);
+    if (still_tracked) std::this_thread::sleep_for(5ms);
+  }
+  ASSERT_FALSE(still_tracked);
+  EXPECT_EQ(calls.load(), 0);
+  EXPECT_FALSE(removed->LostError());
+
+  const auto active = LeaseRenewer::Track(renewer, second, {}, false);
+  ASSERT_EQ(done.wait_for(wait_limit), std::future_status::ready);
+  EXPECT_EQ(done.get(), second.message_id);
+  EXPECT_EQ(calls.load(), 1);
+}
 } // namespace

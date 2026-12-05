@@ -175,11 +175,13 @@ TEST(HistoryResults, PreservesDependencyMetadataUnlessTheFailureIsAConflict)
     db::ErrorCode input;
     ErrorCode output;
     const char *db_code;
+    const char *message;
   } errors[] = {
-      {db::ErrorCode::Conflict, ErrorCode::Conflict, ""},
-      {db::ErrorCode::Timeout, ErrorCode::Timeout, "timeout(2013)"},
-      {db::ErrorCode::OutcomeUnknown, ErrorCode::OutcomeUnknown, "outcome_unknown(2013)"},
-      {db::ErrorCode::Unavailable, ErrorCode::Unavailable, "unavailable(2013)"},
+      {db::ErrorCode::Conflict, ErrorCode::Conflict, "", "历史服务暂不可用，请稍后重试。"},
+      {db::ErrorCode::Timeout, ErrorCode::Timeout, "timeout(2013)", "历史服务暂不可用，请稍后重试。"},
+      {db::ErrorCode::OutcomeUnknown, ErrorCode::OutcomeUnknown,
+       "outcome_unknown(2013)", "保存结果尚未确认，请刷新历史确认。"},
+      {db::ErrorCode::Unavailable, ErrorCode::Unavailable, "unavailable(2013)", "历史服务暂不可用，请稍后重试。"},
   };
   for (const auto &outcome : errors)
   {
@@ -188,7 +190,7 @@ TEST(HistoryResults, PreservesDependencyMetadataUnlessTheFailureIsAConflict)
     });
     const auto &error = std::get<Error>(result);
     EXPECT_EQ(error.code, outcome.output);
-    EXPECT_NE(error.message, "driver detail");
+    EXPECT_EQ(error.message, outcome.message);
     EXPECT_EQ(error.db_code, outcome.db_code);
     if (outcome.output == ErrorCode::Conflict)
     {

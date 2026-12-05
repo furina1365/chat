@@ -66,7 +66,7 @@
 | AI-01–02 | 新增 `unit.SseParserTest.*`，覆盖拆包、换行、UTF-8、BOM、多行与注释 | |
 | AI-03–05 | 新增 `integration.protocol.*`；`integration.chat.first_output`、`integration.chat.stream_limits`、`integration.net.sse_idle` | |
 | HTTP-01–04 | 新增 `unit.HttpParser.*`、`integration.http.transport`；`integration.http.sse_framing` | |
-| HTTP-05 | `unit.HttpParser.LeavesTheNextRequestForParsingAfterReset` 与 `integration.http.keepalive` 验证流水线、两端缓冲背压、连接关闭条件及同连接复用；`integration.http.keepalive_idle` 验证空闲回收 | |
+| HTTP-05 | `unit.HttpParser.LeavesTheNextRequestForParsingAfterReset` 与 `integration.http.keepalive` 验证流水线、两端缓冲背压、连接关闭条件及同连接复用。响应恰好填满 64 KiB 发送缓冲后，验证同连接上的下一条请求仍能应答。`integration.http.keepalive_idle` 验证空闲回收 | |
 | SEC-01–03 | 新增 `integration.core.api` 验证请求保护、预检、JSON 字段和 no-store；`browser.proxy_origin` 使用已登录浏览器验证允许来源的带 Cookie 请求 | |
 | SEC-04–05 | 新增 `integration.core.api` 验证配置文件不可读；`integration.notify.*` 验证脱敏 | 存储、静态文件路径与字段边界的其余场景 |
 | SEC-06 | 新增 `integration.core.api` 验证同源提示、显式允许来源与跨源拒绝 | `browser.proxy_origin` 验证真实 Nginx 上的 HTTP、HTTPS、Host 重写及跨源拒绝 |
@@ -116,7 +116,7 @@
 | HTTP | `HttpParser`、`HttpRouter`、`HttpResponse` 验证 HTTP 解析和分发、固定长度回复、SSE 分块、队列限额、心跳和取消。 |
 | 路由与响应 | `ApiInput`、`ApiOutput`、`ApiSessionToken`、`ApiRequestPolicy`、`ApiErrors` 验证请求字段和头部、Cookie、跨源策略、业务状态映射、错误脱敏和通知分类。`ChatGenerationResult` 验证生成完成和失败、保存错误优先级、取消、终止事件，以及进度与终态均写入失败时通知采用的错误来源。`ChatRequest` 和 `ChatRequestModels` 验证动作、模型参数、上下文长度和续写资格。`ChatQuota` 验证额度优先级、恢复时间查询失败、Redis 不可用的安全响应和站点额度通知。`ChatReplay` 验证历史回复的 JSON 与 SSE 输出、UTF-8 分块、续写快照与发送队列已满。`ChatWorkers` 验证任务预留、授权失败归还名额、流式初始化、队列取消、关停以及线程创建失败后回收已启动的线程。 |
 | 页面与启动诊断 | `FrontendTest` 验证页面与文件路由、内容类型和 404 区分。`AdminPayload` 验证搜索解码、账户状态和时间戳。`StartupFailure` 验证通知采用的启动摘要。 |
-| 进度与续租 | `ChatProgress`、`ChatLeasePolicy`、`LeaseRenewer` 验证首次保存、时间与字节阈值、临时错误重试、租约失效取消、保存进度延后续租、提前剔除已断开的任务与线程退出。 |
+| 进度与续租 | `ChatProgress`、`ChatLeasePolicy`、`LeaseRenewer` 验证首次保存、时间与字节阈值、临时错误重试、租约失效取消、保存进度延后续租、提前剔除已断开的任务、清空任务后重新续租与线程退出。 |
 | 历史 | `HistoryRequestId`、`HistoryMessage`、`HistoryValidation`、`HistoryStorage`、`HistoryAdmission`、`HistoryResults` 验证请求 ID、消息与分页边界、行映射、准入回调和错误转换。`GenerationStateTest` 和 `GenerationReplay` 验证租约边界、旧快照拒绝覆盖、终态幂等、续写资格、回滚条件和原快照恢复。 |
 | 数据库 | `ConnectionPool` 使用内存连接验证借出、归还、超时、空闲淘汰、探测失败与创建失败。`DatabaseResult`、`DatabaseError`、`MySqlArguments`、`MySqlErrors`、`RedisResults`、`RedisPool` 验证 SQL 占位、客户端选项、嵌套回包及驱动错误。非法 MySQL 连接超时值在建立连接前报告不可用。 |
 | 网络 | `Buffer`、`NetworkCodec`、`InetAddress`、`TimerQueue`、`LoopTasks`、`LoopThreads` 验证缓冲、地址、定时器、异步任务顺序、容量及线程退出。`SocketTest` 验证描述符所有权、阻塞与非阻塞回环连接、连接被拒绝及读写描述符标志失败。`SocketDeathTest` 在独立子进程验证描述符耗尽、端口复用选项不可用时继续监听，以及非阻塞设置、监听和连接失败时的处理。`TcpServerTest` 验证拒绝负数工作线程和端口冲突。`RuntimeDeathTest` 验证无法修改描述符上限时，进程仍忽略 SIGPIPE 并处理退出信号。 |
@@ -125,7 +125,7 @@
 
 ## 单测覆盖记录
 
-GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 245 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 246 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
@@ -133,14 +133,14 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 | ai | 736/900 (81.8%) | 1297/1688 (76.8%) | 736/900 (81.8%) | 1297/1688 (76.8%) |
 | auth | 218/804 (27.1%) | 414/1841 (22.5%) | 218/812 (26.8%) | 414/1856 (22.3%) |
 | common | 57/60 (95.0%) | 47/61 (77.0%) | 57/60 (95.0%) | 47/64 (73.4%) |
-| core | 857/1490 (57.5%) | 1131/3098 (36.5%) | 857/1490 (57.5%) | 1132/3098 (36.5%) |
+| core | 858/1490 (57.6%) | 1133/3098 (36.6%) | 858/1490 (57.6%) | 1133/3098 (36.6%) |
 | db | 190/393 (48.3%) | 226/477 (47.4%) | 190/393 (48.3%) | 226/477 (47.4%) |
 | history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/498 (21.3%) | 237/1121 (21.1%) |
 | http | 243/413 (58.8%) | 211/443 (47.6%) | 243/413 (58.8%) | 211/443 (47.6%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
 | net | 486/856 (56.8%) | 313/580 (54.0%) | 486/825 (58.9%) | 313/632 (49.5%) |
 | notify | 440/519 (84.8%) | 563/720 (78.2%) | 440/519 (84.8%) | 563/720 (78.2%) |
-| quota | 107/112 (95.5%) | 137/158 (86.7%) | 107/112 (95.5%) | 136/158 (86.1%) |
+| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 136/158 (86.1%) |
 
 [集成用例覆盖归属命令](testing.md#集成用例覆盖归属)逐项运行 Proactor 集成入口，为单测未命中的源码行列出命中的集成用例，并汇总两类测试均未命中的行。
 
@@ -149,6 +149,7 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `FrontendTest.ServesOnlyRecognizedAssetsAndNumericConversationPaths` 逐项验证静态资源表中的 URL、响应类型和内容。GCC 将部分静态初始化的计数归到构造表达式，表内多行仍显示未命中。
 - `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
+- `HttpConnection::Drain` 在写入前把本次字节数限制为发送缓冲剩余空间，`Buffer::append` 使用同一容量条件判断是否拒绝写入。`HttpKeepAlive.ResumesThePipelineWhenOneResponseExactlyFillsTheSendBuffer` 执行满缓冲暂停分支，并验证发送缓冲降至低水位后继续应答。
 - `TcpServerBase::Dispatch` 在所有工作线程和连接容器准备完毕后才可能运行。它从 `LoopThreadPool::GetNextIndex` 取得索引，正常运行和退出期间工作线程列表大小保持不变。`TcpServerIntegration.RunsItsMainLoopAndDispatchesConnectionsOnAWorker` 验证实际交接，启动失败用例覆盖未能准备工作线程时的退出路径。
 - Proactor 的 `Receive` 每次提交时按输入缓冲的剩余容量限制读入字节数。HTTP 业务只消费已有输入，未完成读操作的返回值受提交长度约束。输入满载、延迟消费及恢复读取由 `ConnectionLifecycle.ResumesReadingAfterTheInputBufferFills` 验证。
 - `InetAddress::GetIp` 只在识别到 IPv4 或 IPv6 时调用 `inet_ntop`，并提供 `INET6_ADDRSTRLEN` 字节的缓冲区。合法地址因此满足该调用的地址族和缓冲区要求，两个失败返回仍计入原始覆盖率。[Linux 手册 inet_ntop(3)](https://man7.org/linux/man-pages/man3/inet_ntop.3.html)

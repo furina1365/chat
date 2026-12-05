@@ -565,6 +565,7 @@ TEST(ApiOutput, UsesStringIdentifiersAndPreservesOnlyPublicMetadata)
   EXPECT_EQ(answer.at("provider"), "provider");
   EXPECT_EQ(answer.at("reasoning_effort"), "max");
   EXPECT_EQ(answer.at("versions"), Json({{"index", 2}, {"total", 3}, {"previous_id", "42"}, {"next_id", "44"}}));
+  EXPECT_EQ(answer.at("interrupted"), true);
   EXPECT_EQ(answer.at("truncated"), true);
   EXPECT_FALSE(answer.contains("generation_id"));
   reply.state = history::MessageState::Generating;
@@ -575,7 +576,19 @@ TEST(ApiOutput, UsesStringIdentifiersAndPreservesOnlyPublicMetadata)
   EXPECT_TRUE(Message(reply).at("versions").at("previous_id").is_null());
   reply.state = history::MessageState::Failed;
   reply.generation_model.model.clear();
+  reply.error = "upstream reply failed";
   EXPECT_EQ(Message(reply).at("state"), "failed");
   EXPECT_FALSE(Message(reply).contains("provider"));
+  EXPECT_EQ(Message(reply).at("interrupted"), true);
+  EXPECT_EQ(Message(reply).at("error"), "upstream reply failed");
+
+  reply.state = history::MessageState::Completed;
+  reply.finish_reason = "stop";
+  reply.error.clear();
+  const auto complete = Message(reply);
+  EXPECT_EQ(complete.at("state"), "completed");
+  EXPECT_EQ(complete.at("interrupted"), false);
+  EXPECT_EQ(complete.at("truncated"), false);
+  EXPECT_EQ(complete.at("error"), "");
 }
 } // namespace

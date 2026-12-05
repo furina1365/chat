@@ -1,3 +1,4 @@
+#include "net/Buffer.hpp"
 #include "net/src/common/Runtime.hpp"
 #include "support/streaming_http_client.hpp"
 
@@ -164,6 +165,23 @@ TEST_F(HttpKeepAlive, ResumesPipeliningAfterInputAndOutputBackpressure)
     EXPECT_TRUE(response.body == std::to_string(index) + payload) << response.body.size();
   }
   sender.get();
+}
+
+TEST_F(HttpKeepAlive, ResumesThePipelineWhenOneResponseExactlyFillsTheSendBuffer)
+{
+  constexpr std::string_view header = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                                      "Content-Length: 00000\r\n\r\n";
+  const std::string payload(Buffer::kDefaultMaxBytes - header.size(), 'p');
+  StreamingHttpConnection peer(port_, 10, 4096);
+  peer.Send(Post("/api/echo", payload) + Get());
+
+  const auto echo = peer.ReadFixedResponse();
+  ExpectReusable(echo, 200);
+  EXPECT_EQ(echo.headers.size() + std::string_view("\r\n").size() + echo.body.size(), Buffer::kDefaultMaxBytes);
+  EXPECT_TRUE(echo.body == payload) << echo.body.size();
+  const auto next = peer.ReadFixedResponse();
+  ExpectReusable(next, 200);
+  EXPECT_EQ(next.body, hello_body);
 }
 
 TEST_F(HttpKeepAlive, ExplicitCloseDiscardsTheTrailingPipeline)

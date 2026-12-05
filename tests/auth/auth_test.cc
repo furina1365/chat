@@ -135,18 +135,40 @@ TEST(AuthResults, PreservesApplicationErrorsAndTranslatesDependencyOutcomes)
   })).code, ErrorCode::Internal);
 
   using db::ErrorCode;
-  const auto table = {
-      std::pair{ErrorCode::Conflict, auth::ErrorCode::Conflict},
-      std::pair{ErrorCode::OutcomeUnknown, auth::ErrorCode::OutcomeUnknown},
-      std::pair{ErrorCode::Timeout, auth::ErrorCode::Timeout},
-      std::pair{ErrorCode::Unavailable, auth::ErrorCode::Unavailable},
-  };
-  for (const auto &[input, outcome] : table)
+  const auto location = CHAT_NOTIFY_LOC;
+  const struct
   {
-    auto result = Guard<int>([&]() -> int {
-      throw db::Error{input, "database detail"};
+    ErrorCode input;
+    auth::ErrorCode output;
+    const char *message;
+    const char *db_code;
+  } cases[] = {
+      {ErrorCode::Conflict, auth::ErrorCode::Conflict, "用户名或邮箱已被使用。", ""},
+      {ErrorCode::OutcomeUnknown, auth::ErrorCode::OutcomeUnknown,
+       "操作结果尚未确认，请重新登录或刷新后确认。", "outcome_unknown(2013)"},
+      {ErrorCode::Timeout, auth::ErrorCode::Timeout, "服务暂不可用，请稍后重试。", "timeout(2013)"},
+      {ErrorCode::Unavailable, auth::ErrorCode::Unavailable, "服务暂不可用，请稍后重试。", "unavailable(2013)"},
+  };
+  for (const auto &[input, output, message, db_code] : cases)
+  {
+    const auto result = Guard<int>([&]() -> int {
+      throw db::Error{input, "database detail", 2013, "HY000", location, notify::ErrorOrigin::MySql};
     });
-    EXPECT_EQ(std::get<Error>(result).code, outcome);
+    const auto &dependency_error = std::get<Error>(result);
+    EXPECT_EQ(dependency_error.code, output);
+    EXPECT_EQ(dependency_error.message, message);
+    EXPECT_EQ(dependency_error.db_code, db_code);
+    if (output == auth::ErrorCode::Conflict)
+    {
+      EXPECT_TRUE(dependency_error.location.Empty());
+      EXPECT_TRUE(dependency_error.sql_state.empty());
+    }
+    else
+    {
+      EXPECT_EQ(dependency_error.location.line, location.line);
+      EXPECT_EQ(dependency_error.origin, notify::ErrorOrigin::MySql);
+      EXPECT_EQ(dependency_error.sql_state, "HY000");
+    }
   }
 }
 
