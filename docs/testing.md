@@ -259,10 +259,11 @@ python3 scripts/test-server-safe-defaults.py \
 
 | 编号 | 优先级 | 操作与输入 | 预期结果 |
 | --- | --- | --- | --- |
-| HTTP-01 | P1 | `/api/hello`、`/api/echo`；合法请求逐字节发送；一个连接发送两条流水线请求 | hello 为 200 文本，echo 原样返回；半包正确解析；每个连接只处理一条请求并关闭 |
-| HTTP-02 | P1 | POST 缺少 Content-Length、声明体长超过 256 KiB、重复 Content-Length、Transfer-Encoding、HTTP/1.0、Upgrade | 分别核对 411、413；其余畸形或不支持请求为 400 |
-| HTTP-03 | P1 | 请求体 256 KiB 与多 1 字节；请求行及头部累计 16384 字节与多 1 字节，另加末尾 CRLFCRLF | 使用 echo 隔离业务限制：体边界合法、超限 413；头边界合法、超限 431 |
-| HTTP-04 | P1 | 非法请求头、头部/请求体不完整时半关闭写端 | 返回 400，不继续等待无法补齐的内容 |
+| HTTP-01 | P1 | `/api/hello`、`/api/echo`；合法请求逐字节发送；同一连接连续串行请求及两条流水线请求 | hello 为 200 文本，echo 原样返回；半包正确解析；省略 `Connection` 头并复用连接顺序返回两条响应 |
+| HTTP-02 | P1 | POST 缺少 Content-Length、声明体长超过 256 KiB、重复 Content-Length、Transfer-Encoding、HTTP/1.0、Upgrade | 分别核对 411、413；其余畸形或不支持请求为 400，且响应携带 `Connection: close` 并关闭连接 |
+| HTTP-03 | P1 | 请求体 256 KiB 与多 1 字节；请求行及头部累计 16384 字节与多 1 字节，另加末尾 CRLFCRLF | 使用 echo 隔离业务限制：体边界合法可继续复用、超限 413 关闭；头边界合法可继续复用、超限 431 关闭 |
+| HTTP-04 | P1 | 非法请求头、头部/请求体不完整时半关闭写端；空闲长连接半关闭写端 | 不完整报文半关闭返回 400 并关闭；空闲连接 0 字节半关闭静默关闭而不返回 400 |
+| HTTP-05 | P1 | 请求携带 `Connection: close`；流水线请求后跟随 `Connection: close` 或大静态资源响应触发背压；CORS `204` 预检复用；业务错误后复用；SSE 响应 `Connection: close` | 显式 `Connection: close` 返回对应头并断连且不解析后续流水线；大响应背压释放后继续复用；`204` 无 `Content-Length` 可复用；SSE 仍返回 `Connection: close` 并关闭 |
 | SEC-01 | P0 | 受保护业务 POST 缺少 X-Chat-Request 或使用错误 Content-Type；携带未允许 Origin | 403，分别为 csrf_rejected、origin_rejected；业务不执行 |
 | SEC-02 | P1 | 允许来源发 OPTIONS 和带 Cookie 请求；拒绝来源预检 | 允许预检 204，含对应 Origin、凭据、方法及头部；拒绝来源 403 |
 | SEC-06 | P0 | Chromium 经 Nginx 访问 HTTP localhost 和 HTTPS 域名；代理将 Host 改写成上游地址；另用外站和同站子域发起跨源请求 | 同源注册、登录、Cookie、模型列表、建会话、SSE 聊天与刷新恢复成功；外站和同站子域的预检均为 403；页面脚本无法伪造 Sec-Fetch-Site |
@@ -529,6 +530,15 @@ python3 scripts/test-webhook-notifications-summary.py \
 ```
 
 四组脚本分别核对飞书卡片 HMAC-SHA256 签名、编译期版本 Tag 与相对仓库源码位置、严格隐私脱敏以及 Reactor / Proactor 双后端一致行为。[核心通知测试](../scripts/test-webhook-notifications.py) / [基础设施通知测试](../scripts/test-webhook-notifications-infra.py) / [聊天通知测试](../scripts/test-webhook-notifications-chat.py) / [汇总与耐压测试](../scripts/test-webhook-notifications-summary.py)
+
+### 9.13 HTTP Keep-Alive 与流水线回归
+
+```bash
+python3 scripts/test-http-keepalive.py \
+  --reactor build-reactor/server --proactor build-proactor/server
+```
+
+在隔离数据库、模拟模型上游与双后端上验证：同连接多轮请求复用（省略 `Connection` 头）、单字节拆包解析、HTTP/1.1 流水线顺序响应（含异步业务接口与大响应写背压场景）、`Connection: close` 显式关闭与截断后续流水线、空闲连接收到 FIN 静默关闭、半包 FIN 返回 400 关闭、解析错误（400/411/413/431）强制关闭、业务错误后继续复用、CORS `204` 无 `Content-Length` 复用、SSE 仍返回 `Connection: close` 并断连，以及长连接空闲超时回收。[Keep-Alive 回归脚本](../scripts/test-http-keepalive.py)
 
 ## 10. 执行记录模板
 

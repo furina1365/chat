@@ -11,17 +11,37 @@ HttpParser::HttpParser()
   settings_.on_headers_complete = OnHeadersComplete;
   settings_.on_body = OnBody;
   settings_.on_message_complete = OnMessageComplete;
+  Reset();
+}
+
+void HttpParser::Reset()
+{
+  request_.method.clear();
+  request_.path.clear();
+  request_.body.clear();
+  request_.headers.clear();
+  header_name_.clear();
+  header_value_.clear();
+  header_bytes_ = 0;
+  headers_done_ = false;
+  complete_ = false;
+  has_bytes_ = false;
+  keep_alive_ = false;
+  error_status_ = 0;
+  error_message_ = "";
   llhttp_init(&parser_, HTTP_REQUEST, &settings_);
   parser_.data = this;
 }
 
-HttpParser::Status HttpParser::Feed(std::string_view data)
+HttpParser::Status HttpParser::Feed(std::string_view data, std::size_t &consumed)
 {
+  consumed = 0;
   if (status() != Status::NeedMore)
     return status();
   if (data.empty())
     return Status::NeedMore;
 
+  has_bytes_ = true;
   if (!headers_done_)
   {
     auto count = std::min(data.size(), kMaxHeader - header_bytes_);
@@ -31,12 +51,14 @@ HttpParser::Status HttpParser::Feed(std::string_view data)
       // 在头部末尾暂停，精确统计原始字节（含空白），不把 body 算进请求头。
       auto used = static_cast<std::size_t>(llhttp_get_error_pos(&parser_) - data.data());
       header_bytes_ += used;
+      consumed += used;
       data.remove_prefix(used);
       llhttp_resume(&parser_);
     }
     else
     {
       header_bytes_ += count;
+      consumed += count;
       if (error != HPE_OK && !error_status_)
         Fail(400, "HTTP 请求格式无效。");
       else if (!error_status_ && header_bytes_ == kMaxHeader)
@@ -46,8 +68,15 @@ HttpParser::Status HttpParser::Feed(std::string_view data)
   }
 
   auto error = llhttp_execute(&parser_, data.data(), data.size());
-  if (error != HPE_OK && !(error == HPE_PAUSED && complete_) && !error_status_)
+  if (error == HPE_PAUSED && complete_)
+  {
+    consumed += static_cast<std::size_t>(llhttp_get_error_pos(&parser_) - data.data());
+    return status();
+  }
+  if (error != HPE_OK && !error_status_)
     Fail(400, "HTTP 请求格式无效。");
+  else if (!error_status_)
+    consumed += data.size();
   return status();
 }
 
@@ -121,8 +150,10 @@ int HttpParser::OnBody(llhttp_t *parser, const char *data, std::size_t size)
 
 int HttpParser::OnMessageComplete(llhttp_t *parser)
 {
-  static_cast<HttpParser *>(parser->data)->complete_ = true;
-  // 当前服务每个连接只处理一个请求，不继续解析流水线中的下一条。
+  auto &self = *static_cast<HttpParser *>(parser->data);
+  self.keep_alive_ = llhttp_should_keep_alive(parser) != 0;
+  self.complete_ = true;
+  // 暂停在当前报文末尾，保留缓冲区中后续流水线请求字节待上层串行消费。
   return HPE_PAUSED;
 }
 

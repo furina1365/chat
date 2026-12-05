@@ -16,8 +16,11 @@ public:
   HttpParser(const HttpParser &) = delete;
   HttpParser &operator=(const HttpParser &) = delete;
 
-  Status Feed(std::string_view data);
+  void Reset();
+  Status Feed(std::string_view data, std::size_t &consumed);
   Status Finish();
+  bool empty() const { return !has_bytes_; }
+  bool shouldKeepAlive() const { return keep_alive_; }
   const HttpRequest &request() const { return request_; }
   int errorStatus() const { return error_status_; }
   const char *errorMessage() const { return error_message_; }
@@ -39,7 +42,7 @@ private:
   HttpRequest request_;
   std::string header_name_, header_value_;
   std::size_t header_bytes_ = 0;
-  bool headers_done_ = false, complete_ = false;
+  bool headers_done_ = false, complete_ = false, has_bytes_ = false, keep_alive_ = false;
   int error_status_ = 0;
   const char *error_message_ = "";
 };

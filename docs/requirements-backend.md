@@ -321,10 +321,10 @@
 - 依据：`backend/core/src/HttpSupport.hpp` 的 `Prepare`；`backend/core/Chat.cc` 的 `RunChatServer`（OPTIONS 回退处理）。
 - 来源：明确写在代码里的
 
-### R50 单次连接和 SSE 格式
+### R50 HTTP/1.1 长连接复用与 SSE 格式
 
-- 保证：每个 HTTP 连接只处理一个请求且响应声明关闭连接，SSE 使用 chunked 编码、命名事件和单行 JSON 数据，并在流未结束时周期性发送注释心跳。
-- 依据：`backend/http/src/HttpParser.cc` 的 `HttpParser::OnMessageComplete`；`backend/http/src/HttpResponse.cc` 的 `HttpResponse::Reply`、`StartStream`、`SendEvent`、`Heartbeat`；`backend/http/src/Http.cc` 的 `HttpConnection::Tick`（约每秒触发）。
+- 保证：普通 HTTP/1.1 响应默认支持 Keep-Alive 长连接复用（省略 `Connection` 头，并对同一连接上的流水线请求按顺序串行响应；禁止业务层设置 `Connection`/`Content-Length`/`Transfer-Encoding` 帧头）；当请求携带 `Connection: close`、发生 HTTP 解析/帧错误（`400`/`411`/`413`/`431`）或进入 SSE 流式响应时显式返回 `Connection: close` 并在写出后关闭连接。空闲长连接收到对端 FIN 时静默关闭，不完整请求收到 FIN 返回 `400` 并关闭，完整请求后半关闭在写出响应后关闭。SSE 使用 chunked 编码、命名事件和单行 JSON 数据，并在流未结束时周期性发送注释心跳。
+- 依据：`backend/http/src/HttpParser.cc` 的 `HttpParser::Feed`、`Reset`、`OnMessageComplete`；`backend/http/src/HttpResponse.cc` 的 `HttpResponse::SetHeader`、`Reply`、`StartStream`、`SendEvent`、`Heartbeat`；`backend/http/src/Http.cc` 的 `HttpConnection::HandleBusiness`、`Drain`、`Tick`（仅在流式期间约每秒触发）。
 - 来源：明确写在代码里的
 
 ### R51 上游 SSE 分片兼容
