@@ -3,6 +3,7 @@
 #include "ai/src/protocols/ResponsesClient.hpp"
 #include "common/AssistantText.hpp"
 #include "support/curl_allocation_fault.hpp"
+#include "support/curl_call_fault.hpp"
 
 #include <gtest/gtest.h>
 
@@ -115,6 +116,20 @@ TEST(ModelClientTest, RejectsMalformedBaseUrlsBeforeSendingAContinuation)
     ChatCompletionsClient client(config, "test-key");
     ExpectRejected(client.Generate(request, nullptr), ErrorCode::InvalidRequest);
   }
+}
+
+TEST(ModelClientTest, RejectsContinuationWhenCurlCannotAssembleTheFinalAddress)
+{
+  const auto config = LocalConfig(Api::OpenAICompletions, "deepseek", "deepseek-v4-flash");
+  const ChatCompletionsClient client(config, "test-key");
+  auto request = Prompt();
+  request.prefix = AssistantPrefix{"saved body", ""};
+
+  chat::test::CurlCallFault fault(CURLUPART_URL);
+  const auto result = client.Generate(request, nullptr);
+  ASSERT_NO_FATAL_FAILURE(ExpectRejected(result, ErrorCode::InvalidRequest));
+  EXPECT_TRUE(fault.Triggered());
+  EXPECT_EQ(std::get<Error>(result).message, "消息格式无效。");
 }
 
 class FailingRequestClient final : public ModelClient

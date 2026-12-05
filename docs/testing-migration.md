@@ -109,10 +109,10 @@
 
 | 模块 | 行为与 GoogleTest 套件 |
 | --- | --- |
-| 配置 | `ServerConfigTest` 校验服务器和依赖配置，`ModelManagerTest` 校验模型和协议配置。 |
+| 配置 | `ServerConfigTest` 校验服务器和依赖配置，`ModelManagerTest` 校验模型和协议配置。两组单测均验证 libcurl 解析 URL 后读取协议失败的诊断，通知配置还验证读取主机失败。 |
 | 模型 | `SseParserTest` 校验解析缓冲和事件边界。`ChatCompletionsProtocol`、`MessagesProtocol`、`ResponsesProtocol` 直接验证 JSON 序列化、回复解析、结束状态和用量合并。`ModelClientTest` 验证上游调用前拒绝的输入，以及协议构造抛出异常时返回脱敏的内部错误。`ModelClientDeathTest` 通过 libcurl 分配回调验证请求句柄、认证头和传输句柄分配失败，并检查上游调用标记。`ModelHttpError` 验证上游状态码、上下文上限和不支持思考续写的分类。 |
 | 鉴权 | `AuthInput`、`AuthPassword`、`AuthResults`、`AuthUser`、`AuthMailer` 验证鉴权配置、密码、标识、游标、验证码、存储字段及错误。`AuthRateLimit` 验证允许最后一次操作、超过上限后的重试提示、登录 TTL 未知和 Redis 返回非整数时的错误。`AuthPasswordDeathTest` 验证 OpenSSL 无法提供 scrypt 时密码派生会报错。`Siteverify` 验证挑战长度、来源、动作和上游响应分类。`ChatGrant` 验证 Redis 短期凭证和准入状态。`AuthSession` 验证普通会话参数、替换结果和原样重试。 |
-| 公共组件 | `CryptoDeathTest` 验证 OpenSSL 无法计算摘要或生成随机字节时返回错误。 |
+| 公共组件 | `CryptoDeathTest` 验证 OpenSSL 无法计算摘要或生成随机字节时返回错误。`CurlRuntimeDeathTest` 验证 libcurl 初始化失败后可以重试。 |
 | HTTP | `HttpParser`、`HttpRouter`、`HttpResponse` 验证 HTTP 解析和分发、固定长度回复、SSE 分块、队列限额、心跳和取消。 |
 | 路由与响应 | `ApiInput`、`ApiOutput`、`ApiSessionToken`、`ApiRequestPolicy`、`ApiErrors` 验证请求字段和头部、Cookie、跨源策略、业务状态映射、错误脱敏和通知分类。`ChatGenerationResult` 验证生成完成和失败、保存错误优先级、取消、终止事件，以及进度与终态均写入失败时通知采用的错误来源。`ChatRequest` 和 `ChatRequestModels` 验证动作、模型参数、上下文长度和续写资格。`ChatQuota` 验证额度优先级、恢复时间查询失败、Redis 不可用的安全响应和站点额度通知。`ChatReplay` 验证历史回复的 JSON 与 SSE 输出、UTF-8 分块、续写快照与发送队列已满。`ChatWorkers` 验证任务预留、授权失败归还名额、流式初始化、队列取消、关停以及线程创建失败后回收已启动的线程。 |
 | 页面与启动诊断 | `FrontendTest` 验证页面与文件路由、内容类型和 404 区分。`AdminPayload` 验证搜索解码、账户状态和时间戳。`StartupFailure` 验证通知采用的启动摘要。 |
@@ -125,14 +125,14 @@
 
 ## 单测覆盖记录
 
-GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 249 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 253 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
-| ServerConfig | 272/274 (99.3%) | 522/542 (96.3%) | 272/274 (99.3%) | 522/542 (96.3%) |
-| ai | 736/900 (81.8%) | 1297/1688 (76.8%) | 736/900 (81.8%) | 1297/1688 (76.8%) |
+| ServerConfig | 274/274 (100.0%) | 529/542 (97.6%) | 274/274 (100.0%) | 529/542 (97.6%) |
+| ai | 749/900 (83.2%) | 1321/1688 (78.3%) | 749/900 (83.2%) | 1321/1688 (78.3%) |
 | auth | 230/806 (28.5%) | 437/1843 (23.7%) | 230/814 (28.3%) | 437/1858 (23.5%) |
-| common | 57/60 (95.0%) | 47/61 (77.0%) | 57/60 (95.0%) | 47/64 (73.4%) |
+| common | 58/60 (96.7%) | 50/61 (82.0%) | 58/60 (96.7%) | 50/64 (78.1%) |
 | core | 858/1490 (57.6%) | 1133/3098 (36.6%) | 858/1490 (57.6%) | 1133/3098 (36.6%) |
 | db | 190/393 (48.3%) | 226/477 (47.4%) | 190/393 (48.3%) | 226/477 (47.4%) |
 | history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/498 (21.3%) | 237/1121 (21.1%) |
@@ -140,7 +140,7 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
 | net | 486/856 (56.8%) | 313/580 (54.0%) | 486/825 (58.9%) | 313/632 (49.5%) |
 | notify | 440/519 (84.8%) | 563/720 (78.2%) | 440/519 (84.8%) | 563/720 (78.2%) |
-| quota | 107/112 (95.5%) | 137/158 (86.7%) | 107/112 (95.5%) | 136/158 (86.1%) |
+| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 136/158 (86.1%) |
 
 [集成用例覆盖归属命令](testing.md#集成用例覆盖归属)逐项运行 Proactor 集成入口，为单测未命中的源码行列出命中的集成用例，并汇总两类测试均未命中的行。
 
@@ -153,6 +153,6 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `TcpServerBase::Dispatch` 在所有工作线程和连接容器准备完毕后才可能运行。它从 `LoopThreadPool::GetNextIndex` 取得索引，正常运行和退出期间工作线程列表大小保持不变。`TcpServerIntegration.RunsItsMainLoopAndDispatchesConnectionsOnAWorker` 验证实际交接，启动失败用例覆盖未能准备工作线程时的退出路径。
 - Proactor 的 `Receive` 每次提交时按输入缓冲的剩余容量限制读入字节数。HTTP 业务只消费已有输入，未完成读操作的返回值受提交长度约束。输入满载、延迟消费及恢复读取由 `ConnectionLifecycle.ResumesReadingAfterTheInputBufferFills` 验证。
 - `InetAddress::GetIp` 只在识别到 IPv4 或 IPv6 时调用 `inet_ntop`，并提供 `INET6_ADDRSTRLEN` 字节的缓冲区。合法地址因此满足该调用的地址族和缓冲区要求，两个失败返回仍计入原始覆盖率。[Linux 手册 inet_ntop(3)](https://man7.org/linux/man-pages/man3/inet_ntop.3.html)
-- URL 校验先由 libcurl 解析整个地址，再读取协议和主机。现有配置单测验证缺失协议、缺失主机和禁用协议的输入结果。读取已解析地址时 libcurl 返回失败的防御路径仍保留在原始统计中。
+- `ServerConfigTest.RejectsAWebhookWhenCurlCannotReadItsSchemeOrHost` 和 `ModelManagerTest.RejectsAnUpstreamWhenCurlCannotReadItsScheme` 将 libcurl 读取 URL 字段的失败限定在单测程序中，检查配置诊断及后续有效配置能否正常加载。`ModelClientTest.RejectsContinuationWhenCurlCannotAssembleTheFinalAddress` 验证续写地址组装失败在发起上游请求前结束。
 - Redis 会话续期、列表读取和设备撤销的命令错误已有 `integration.notify.infra`。其余运行时失败和可独立测试业务分支仍需逐项核对。
 - #101 的逐行和可达业务分支验收尚未完成。

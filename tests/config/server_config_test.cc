@@ -1,4 +1,5 @@
 #include "ServerConfig.hpp"
+#include "support/curl_call_fault.hpp"
 
 #include <gtest/gtest.h>
 
@@ -356,5 +357,21 @@ TEST_F(ServerConfigTest, ValidatesNotificationBoundsAndWebhookUrls)
   for (const auto &[text, hint] : cases)
     ExpectRejected(text, hint, "obscured-secret");
   ExpectRejected(R"({"notifications":{"instance":")" + std::string(129, 'x') + R"("}})", "notifications.instance");
+}
+
+TEST_F(ServerConfigTest, RejectsAWebhookWhenCurlCannotReadItsSchemeOrHost)
+{
+  constexpr auto config = R"({"notifications":{"channels":{"critical":{"webhook_url":"https://example.invalid/private-path"}}}})";
+  for (const auto &[part, diagnostic] : {
+      std::pair{CURLUPART_SCHEME, "is missing a URL scheme"},
+      std::pair{CURLUPART_HOST, "must include a host"}})
+  {
+    SCOPED_TRACE(diagnostic);
+    const std::string message = std::string("notifications.channels.critical.webhook_url ") + diagnostic;
+    chat::test::CurlCallFault fault(part);
+    ExpectRejected(config, message, "private-path");
+    EXPECT_TRUE(fault.Triggered());
+  }
+  EXPECT_TRUE(Read(config).notifications.channels.critical.Enabled());
 }
 } // namespace

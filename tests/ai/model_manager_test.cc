@@ -1,4 +1,5 @@
 #include "ai/ModelManager.hpp"
+#include "support/curl_call_fault.hpp"
 
 #include <gtest/gtest.h>
 
@@ -215,6 +216,15 @@ TEST_F(ModelManagerTest, RestrictsUpstreamAddressesAndApis)
   model["api"] = "unknown";
   WriteModels(Json::array({model}));
   ExpectRejected("Unknown model API");
+}
+
+TEST_F(ModelManagerTest, RejectsAnUpstreamWhenCurlCannotReadItsScheme)
+{
+  WriteModels(Json::array({ValidModel()}));
+  chat::test::CurlCallFault fault(CURLUPART_SCHEME);
+  ExpectRejected("Model base_url is missing a scheme");
+  EXPECT_TRUE(fault.Triggered());
+  EXPECT_NO_THROW(ModelManager{config_});
 }
 
 TEST_F(ModelManagerTest, RequiresPositiveBoundedIntegerLimits)

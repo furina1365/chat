@@ -2,6 +2,7 @@
 #include "common/BuildInfo.hpp"
 #include "common/Crypto.hpp"
 #include "common/Curl.hpp"
+#include "support/curl_call_fault.hpp"
 
 #include <gtest/gtest.h>
 
@@ -98,6 +99,30 @@ TEST(CurlRuntime, AllowsRepeatedInitializationAndCreatingAnEasyHandle)
   Curl handle(curl_easy_init(), curl_easy_cleanup);
   ASSERT_NE(handle, nullptr);
   EXPECT_EQ(curl_easy_setopt(handle.get(), CURLOPT_URL, "http://127.0.0.1/"), CURLE_OK);
+}
+
+TEST(CurlRuntimeDeathTest, ReportsInitializationFailureAndAllowsRetry)
+{
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT({
+    chat::test::CurlCallFault fault(std::nullopt);
+    try
+    {
+      transport::InitCurl();
+    }
+    catch (const std::runtime_error &error)
+    {
+      if (!fault.Triggered() || std::string_view(error.what()) != "Failed to initialize libcurl")
+        std::exit(1);
+      transport::InitCurl();
+      auto *handle = curl_easy_init();
+      if (!handle)
+        std::exit(1);
+      curl_easy_cleanup(handle);
+      std::exit(0);
+    }
+    std::exit(1);
+  }, ::testing::ExitedWithCode(0), "");
 }
 
 TEST(BuildInfo, FormatsTheConfiguredTagAndOptionalCommit)
