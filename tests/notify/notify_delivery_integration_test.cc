@@ -87,6 +87,8 @@ TEST(NotifyDeliveryTest, DistinguishesHttpAndApplicationDeliveryErrors)
       {{R"([])"}, false},
       {{"malformed"}, false},
       {{std::string(4096, 'x')}, false},
+      {{R"({"code":0})" + std::string(20 * 1024, ' ')}, true},
+      {{R"({"message":")" + std::string(20 * 1024, 'x') + R"(","code":0})"}, false},
   };
   for (const auto &sample : cases)
   {
@@ -102,6 +104,48 @@ TEST(NotifyDeliveryTest, DistinguishesHttpAndApplicationDeliveryErrors)
     EXPECT_EQ(payload.at("card").at("header").at("title").at("content"), "[WARNING] service_event");
     EXPECT_NE(CardText(payload).find("Service error occurred"), std::string::npos);
   }
+}
+
+TEST(NotifyDeliveryTest, CancelledAndUnencodableAlertsDoNotReachTheWebhook)
+{
+  LoopbackHttp receiver({R"({"code":0})"});
+  const auto channel = MakeChannel(ConfiguredChannel(receiver), 1500ms, "warning");
+  ASSERT_NE(channel, nullptr);
+
+  AlertEnvelope cancelled;
+  cancelled.event.event_code = "cancelled";
+  EXPECT_FALSE(channel->SendAlert(cancelled, std::atomic<bool>{true}));
+
+  AlertEnvelope malformed;
+  malformed.event.event_code = "invalid_utf8";
+  malformed.event.summary = std::string(1, static_cast<char>(0xff));
+  EXPECT_FALSE(channel->SendAlert(malformed, std::atomic<bool>{false}));
+
+  AlertEnvelope valid;
+  valid.event.event_code = "ready";
+  EXPECT_TRUE(channel->SendAlert(valid, std::atomic<bool>{false}));
+  const auto request = Json::parse(receiver.Request().body);
+  EXPECT_EQ(request.at("card").at("header").at("title").at("content"), "[WARNING] ready");
+}
+
+TEST(NotifyDeliveryTest, ReportsTheTransportFailureWhenThePeerClosesWithoutAResponse)
+{
+  LoopbackHttp receiver(LoopbackHttp::RawResponse{}, "");
+  const auto channel = MakeChannel(ConfiguredChannel(receiver), 1500ms, "warning");
+  ASSERT_NE(channel, nullptr);
+  EXPECT_FALSE(channel->SendAlert({}, std::atomic<bool>{false}));
+  EXPECT_EQ(receiver.Request().headers.find("POST /hook HTTP/1.1\r\n"), 0u);
+}
+
+TEST(NotifyDeliveryTest, CancellationDuringDeliveryOverridesASuccessfulReply)
+{
+  std::atomic<bool> cancel{false};
+  LoopbackHttp receiver({R"({"code":0})"}, [&] { cancel.store(true); });
+  const auto channel = MakeChannel(ConfiguredChannel(receiver), 1500ms, "warning");
+  ASSERT_NE(channel, nullptr);
+  EXPECT_FALSE(channel->SendAlert({}, cancel));
+  EXPECT_TRUE(cancel.load());
+  EXPECT_EQ(receiver.Request().headers.find("POST /hook HTTP/1.1\r\n"), 0u);
 }
 
 TEST(NotifyDeliveryTest, SynchronouslyReportsStartupFailureWithDefaultSummary)

@@ -92,15 +92,15 @@
 | `auth`、`core` | `integration.auth.admin_accounts` 验证管理会话隔离、用户搜索与分页、账号停用与恢复、改名及全设备退出。 |
 | `auth` | `integration.auth.login_window`、`integration.auth.session_expiry`、`integration.auth.account_switch` 验证 Redis 限流、续期、过期和原子会话切换。会话切换用例还验证首次写入生效但响应丢失时，Redis 脚本重放返回同一到期时间，以及重试无法确认首次结果时的显式恢复。 |
 | `auth` | `integration.auth.registration`、`integration.auth.admin_login`、`integration.auth.login`、`integration.auth.credential` 连接模拟 Siteverify 和真实 Redis，验证单次核销、短期许可、扣次和账号绑定。 |
-| `auth`、`notify` | `integration.auth.email`、`integration.auth.email_tls` 运行 SMTP 测试服务器，验证投递、TLS 信任、绑定与验证码到期。 |
-| `db` | `integration.history.progress` 下的 `StorageIntegration` 验证实际 SQL 绑定、禁止反斜杠转义时拒绝绑定、事务回滚、结果大小、Redis 二进制参数和连接池复用。主动关闭测试连接验证提交结果未知、回滚失败及连接池替换。 |
+| `auth`、`notify` | `integration.auth.email`、`integration.auth.email_tls` 运行 SMTP 测试服务器，验证身份认证、发件人名称编码、投递、TLS 信任、绑定与验证码到期。 |
+| `db` | `integration.history.progress` 下的 `StorageIntegration` 验证实际 SQL 绑定、SQL 模式限制、事务回滚和结果大小。主动关闭测试连接验证开始事务、提交及回滚时的断连处理和连接池恢复。Redis 用例验证二进制参数、启动超时、收到不支持的响应类型后恢复执行，以及移动连接时归还旧租约。 |
 | `db`、`auth`、`core` | `integration.db.mysql_idle` 在独立 MySQL 8.4 上验证服务端关闭空闲连接后的事务、查询和写入恢复、连接池主动淘汰，以及服务端杀掉连接后最多一次 HTTP 503。 |
 | `history` | `integration.history.progress` 下的 `HistoryIntegration` 直接写入真实 MySQL，验证序列、版本、回放、过期拒绝及撤销准入后的重试。包含重新生成撤销后保留原问题与原回复、未准入的续写撤销后复用请求标识、停在原问题时只允许重试、续写拒绝错误的父消息，以及拒绝切换到形成环的回复链。 |
 | `history`、`core` | `integration.history.generation_lease` 验证长时间无输出、断开取消、跨进程接管与进程关停后保留已提交进度。 |
 | `quota` | `integration.quota.ledger` 在 Redis 执行滚动窗口 Lua，验证两级额度去重、清理、恢复时间和写入失败重试。各协议额度用例验证从模拟模型用量到额度再到 API 拒绝。 |
 | `core`、`history`、`notify` | `integration.notify.chat` 用隔离 MySQL 测试库的约束验证首段进度写入、生成途中写入、额度拒绝后的终态写入、续写状态恢复失败、排队取消后的终态写入失败，以及进度和终态同时写入失败。断言 SSE、通知、上游行为和最终历史。 |
 | `auth`、`quota`、`notify` | `integration.notify.infra` 使用命令级 Redis ACL 验证续期与设备列表读取失败、撤销失败及部分生效、退出全部设备失败，以及已通过鉴权后的额度读取失败。SMTP 拒收密码重置确认邮件时，验证密码重置仍然生效、旧会话失效，以及通知脱敏。 |
-| `notify` | `integration.delivery.*` 验证实际 HTTP 投递及失败响应。`integration.notify.*` 检查生产进程内触发、依赖故障、投递超时、周期汇总及最终历史失败。 |
+| `notify` | `integration.delivery.*` 验证实际 HTTP 投递、响应体大小边界、远端提前断开、投递前和投递途中取消，以及无法编码的告警。`integration.notify.*` 检查生产进程内触发、依赖故障、投递超时、周期汇总及最终历史失败。 |
 | 浏览器 | `browser.*` 验证真实 DOM、Cookie、Nginx 预检、网络中断、存储及响应渲染。 |
 
 ## 可独立运行的单测入口
@@ -117,26 +117,26 @@
 | 历史 | `HistoryRequestId`、`HistoryMessage`、`HistoryValidation`、`HistoryStorage`、`HistoryAdmission`、`HistoryResults` 验证请求 ID、消息与分页边界、行映射、准入回调和错误转换。`GenerationStateTest` 和 `GenerationReplay` 验证租约边界、旧快照拒绝覆盖、终态幂等、续写资格、回滚条件和原快照恢复。 |
 | 数据库 | `ConnectionPool` 使用内存连接验证借出、归还、超时、空闲淘汰、探测失败与创建失败。`DatabaseResult`、`DatabaseError`、`MySqlArguments`、`MySqlErrors`、`RedisResults`、`RedisPool` 验证 SQL 占位、客户端选项、嵌套回包及驱动错误。 |
 | 网络 | `Buffer`、`NetworkCodec`、`InetAddress`、`TimerQueue`、`LoopTasks`、`LoopThreads` 验证缓冲、地址、定时器、异步任务顺序、容量及线程退出。`SocketTest` 验证描述符所有权、阻塞与非阻塞回环连接、连接被拒绝及读写描述符标志失败。`SocketDeathTest` 在独立子进程验证描述符耗尽、端口复用选项不可用时继续监听，以及非阻塞设置、监听和连接失败时的处理。`TcpServerTest` 验证拒绝负数工作线程和端口冲突。 |
-| 通知 | `NotificationTypesTest` 验证路径、URL、时间和级别。`NotificationServiceTest` 验证通道、冷却、队列限额、汇总分组和缺少模型或路由字段时的脱敏。`FeishuPayload` 验证卡片内容、签名和响应码。 |
+| 通知 | `NotificationTypesTest` 验证路径、URL、时间和级别。`NotificationTypesDeathTest` 验证读取主机名失败后的实例名回退。`NotificationServiceTest` 验证通道、冷却、队列限额、汇总分组、缺少模型或路由字段时的脱敏，以及慢投递后的汇总间隔。`FeishuPayload` 和 `FeishuPayloadDeathTest` 验证卡片内容、签名与签名失败、响应码。`NotificationDeliveryDeathTest` 验证日志流损坏时投递失败仍可正常返回。 |
 | 额度 | `QuotaUsage` 验证 Redis 返回计数格式、额度和恢复时间。`QuotaLedger` 验证额度命令参数、并发结算失败、按原参数重试、重试期间拒绝读取与丢弃过期读取结果。 |
 
 ## 单测覆盖记录
 
-GCC 15.2 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 231 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 236 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
 | ServerConfig | 272/274 (99.3%) | 522/542 (96.3%) | 272/274 (99.3%) | 522/542 (96.3%) |
 | ai | 690/900 (76.7%) | 1249/1688 (74.0%) | 690/900 (76.7%) | 1249/1688 (74.0%) |
 | auth | 217/804 (27.0%) | 412/1841 (22.4%) | 217/812 (26.7%) | 412/1856 (22.2%) |
-| common | 56/60 (93.3%) | 43/61 (70.5%) | 56/60 (93.3%) | 43/64 (67.2%) |
-| core | 857/1490 (57.5%) | 1131/3098 (36.5%) | 857/1490 (57.5%) | 1131/3098 (36.5%) |
-| db | 161/393 (41.0%) | 192/477 (40.3%) | 161/393 (41.0%) | 192/477 (40.3%) |
+| common | 57/60 (95.0%) | 45/61 (73.8%) | 57/60 (95.0%) | 45/64 (70.3%) |
+| core | 857/1490 (57.5%) | 1132/3098 (36.5%) | 857/1490 (57.5%) | 1132/3098 (36.5%) |
+| db | 161/393 (41.0%) | 192/477 (40.3%) | 158/393 (40.2%) | 191/477 (40.0%) |
 | history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/498 (21.3%) | 237/1121 (21.1%) |
-| http | 183/289 (63.3%) | 172/302 (57.0%) | 183/289 (63.3%) | 172/302 (57.0%) |
+| http | 183/289 (63.3%) | 171/296 (57.8%) | 183/289 (63.3%) | 172/302 (57.0%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
-| net | 476/856 (55.6%) | 311/580 (53.6%) | 476/824 (57.8%) | 311/632 (49.2%) |
-| notify | 390/519 (75.1%) | 510/720 (70.8%) | 390/519 (75.1%) | 510/720 (70.8%) |
+| net | 476/856 (55.6%) | 311/580 (53.6%) | 476/825 (57.7%) | 311/632 (49.2%) |
+| notify | 435/519 (83.8%) | 551/720 (76.5%) | 435/519 (83.8%) | 551/720 (76.5%) |
 | quota | 107/112 (95.5%) | 137/158 (86.7%) | 107/112 (95.5%) | 137/158 (86.7%) |
 
 ### 剩余核对

@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <future>
 #include <stdexcept>
 #include <string>
@@ -38,13 +39,13 @@ class LoopbackHttp
 public:
   struct RawResponse {};
 
-  explicit LoopbackHttp(const HttpReply &reply)
+  explicit LoopbackHttp(const HttpReply &reply, std::function<void()> before_response = {})
       : LoopbackHttp(RawResponse{}, "HTTP/1.1 " + std::to_string(reply.status) + " OK\r\n"
                      "Content-Type: " + reply.content_type + "\r\n"
                      "Content-Length: " + std::to_string(reply.body.size()) + "\r\n"
-                     "Connection: close\r\n\r\n" + reply.body) {}
+                     "Connection: close\r\n\r\n" + reply.body, std::move(before_response)) {}
 
-  LoopbackHttp(RawResponse, std::string wire_response)
+  LoopbackHttp(RawResponse, std::string wire_response, std::function<void()> before_response = {})
   {
     if (listener_.get() < 0)
       throw std::runtime_error("could not create loopback socket");
@@ -60,10 +61,11 @@ public:
 
     port_ = ntohs(address.sin_port);
     request_ = received_.get_future();
-    worker_ = std::thread([this, wire_response = std::move(wire_response)] {
+    worker_ = std::thread([this, wire_response = std::move(wire_response),
+                          before_response = std::move(before_response)] {
       try
       {
-        Serve(wire_response);
+        Serve(wire_response, before_response);
       }
       catch (...)
       {
@@ -151,7 +153,7 @@ private:
     return {std::move(headers), bytes.substr(start, length)};
   }
 
-  void Serve(std::string_view response)
+  void Serve(std::string_view response, const std::function<void()> &before_response)
   {
     pollfd descriptor{listener_.get(), POLLIN, 0};
     if (poll(&descriptor, 1, 4000) <= 0)
@@ -165,6 +167,8 @@ private:
       throw std::runtime_error("could not configure loopback request deadline");
 
     auto request = ReadRequest(peer.get());
+    if (before_response)
+      before_response();
     while (!response.empty())
     {
       const auto sent = send(peer.get(), response.data(), response.size(), MSG_NOSIGNAL);

@@ -1,5 +1,6 @@
 """Capture test mail on a local, isolated TLS SMTP endpoint."""
 
+from base64 import b64encode
 from contextlib import contextmanager
 from email import message_from_bytes
 from itertools import takewhile
@@ -15,9 +16,30 @@ from tests.support.registration import fixture
 
 class SmtpInbox(socketserver.StreamRequestHandler):
     def handle(self):
+        authenticated = self.server.auth_plain is None
         self.wfile.write(b"220 chat SMTP fixture\r\n")
         while line := self.rfile.readline():
-            command = line.partition(b" ")[0].strip().upper()
+            command, _, arguments = line.strip().partition(b" ")
+            command = command.upper()
+            if self.server.auth_plain is not None:
+                if command == b"EHLO":
+                    self.wfile.write(b"250-chat SMTP fixture\r\n250 AUTH PLAIN\r\n")
+                    continue
+                if command == b"AUTH":
+                    mechanism, _, token = arguments.partition(b" ")
+                    if mechanism.upper() != b"PLAIN":
+                        self.wfile.write(b"504 Unsupported fixture authentication\r\n")
+                        continue
+                    if not token:
+                        self.wfile.write(b"334 \r\n")
+                        token = self.rfile.readline().strip()
+                    authenticated = token == self.server.auth_plain
+                    response = b"235 Authenticated\r\n" if authenticated else b"535 Authentication failed\r\n"
+                    self.wfile.write(response)
+                    continue
+                if command == b"MAIL" and not authenticated:
+                    self.wfile.write(b"530 Authentication required\r\n")
+                    continue
             if command == b"DATA":
                 self.wfile.write(b"354 Send message\r\n")
                 lines = iter(self.rfile.readline, b"")
@@ -40,7 +62,7 @@ class SmtpInbox(socketserver.StreamRequestHandler):
 
 
 @contextmanager
-def tls_inbox(root):
+def tls_inbox(root, credentials=None):
     certificate = root / "certificate.pem"
     key = root / "key.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
@@ -54,6 +76,8 @@ def tls_inbox(root):
         server.messages = root / "inbox"
         server.messages.mkdir()
         server.rejected_subject = None
+        server.auth_plain = None if credentials is None else b64encode(
+            b"\0" + credentials[0].encode() + b"\0" + credentials[1].encode())
         server.certificate = certificate
         with fixture(server) as inbox:
             yield inbox

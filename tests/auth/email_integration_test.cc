@@ -75,6 +75,23 @@ std::string WrongCode(std::string code)
   return code;
 }
 
+TEST(EmailHttp, UsesSmtpAuthenticationAndEncodesTheSenderDisplayName)
+{
+  Session user;
+  constexpr auto recipient = "sender-display@example.test";
+  const auto registered = user.Post("/api/auth/register",
+      {{"username", "smtp_display_name"}, {"password", password}, {"email", recipient}});
+  ASSERT_EQ(registered.status, 201) << registered.body;
+  ASSERT_EQ(registered.Json().at("email_delivery"), "sent");
+
+  const char *root = std::getenv("CHAT_TEST_SMTP_INBOX");
+  ASSERT_NE(root, nullptr);
+  std::ifstream file(std::filesystem::path(root) / recipient);
+  std::string from;
+  ASSERT_TRUE(std::getline(file, from));
+  EXPECT_EQ(from, "From: =?UTF-8?B?6IGK5aSp5Yqp5omL?= <sender@example.test>\r");
+}
+
 TEST(EmailHttp, BindsChangesAndUnbindsOnlyAfterCurrentSessionVerification)
 {
   Session owner, other;

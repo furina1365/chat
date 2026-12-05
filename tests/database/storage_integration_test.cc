@@ -1,6 +1,7 @@
 #include "ServerConfig.hpp"
 #include "db/MySql.hpp"
 #include "db/Redis.hpp"
+#include "net/src/common/Socket.hpp"
 
 #include <gtest/gtest.h>
 
@@ -175,6 +176,74 @@ TEST_F(StorageIntegration, MySqlDiscardsTheConnectionWhenRollbackFails)
   EXPECT_EQ(Value(replacement.Query("SELECT 1")).values.at(0).at(0), "1");
 }
 
+TEST_F(StorageIntegration, MySqlReportsDisconnectBeforeBeginAndReplacesTheConnection)
+{
+  config_.mysql.pool_size = 1;
+  db::MySql mysql(config_.mysql), control(config_.mysql);
+  auto controller = Value(control.Acquire());
+  std::uint64_t disconnected = 0;
+  {
+    auto connection = Value(mysql.Acquire());
+    disconnected = ConnectionId(connection);
+    DisconnectSession(controller, disconnected);
+    const auto failure = connection.Begin();
+    ExpectError(failure, ErrorCode::Unavailable);
+    const auto *error = std::get_if<db::Error>(&failure);
+    ASSERT_NE(error, nullptr);
+    EXPECT_GT(error->native_code, 0u);
+    EXPECT_EQ(error->origin, notify::ErrorOrigin::MySql);
+    ExpectError(connection.Commit(), ErrorCode::InvalidArgument);
+  }
+  auto replacement = Value(mysql.Acquire());
+  EXPECT_NE(ConnectionId(replacement), disconnected);
+  Value(replacement.Begin());
+  Value(replacement.Commit());
+}
+
+TEST_F(StorageIntegration, MySqlReplacesADisconnectedLeaseReturnedWithAnOpenTransaction)
+{
+  config_.mysql.pool_size = 1;
+  db::MySql mysql(config_.mysql), control(config_.mysql);
+  auto controller = Value(control.Acquire());
+  Value(controller.Execute("CREATE TABLE fixture_implicit_rollback(id INT PRIMARY KEY) ENGINE=InnoDB"));
+  std::uint64_t disconnected = 0;
+  {
+    auto connection = Value(mysql.Acquire());
+    disconnected = ConnectionId(connection);
+    Value(connection.Begin());
+    Value(connection.Execute("INSERT INTO fixture_implicit_rollback(id) VALUES (1)"));
+    DisconnectSession(controller, disconnected);
+  }
+
+  auto replacement = Value(mysql.Acquire());
+  EXPECT_NE(ConnectionId(replacement), disconnected);
+  EXPECT_TRUE(Value(replacement.Query("SELECT id FROM fixture_implicit_rollback")).values.empty());
+}
+
+TEST_F(StorageIntegration, MySqlMovingALeaseRollsBackTheOverwrittenTransaction)
+{
+  config_.mysql.pool_size = 2;
+  db::MySql mysql(config_.mysql);
+  auto target = Value(mysql.Acquire());
+  auto source = Value(mysql.Acquire());
+  const auto replaced = ConnectionId(target);
+  const auto kept = ConnectionId(source);
+  ASSERT_NE(replaced, kept);
+  Value(target.Execute("CREATE TABLE fixture_move_lease(id INT PRIMARY KEY) ENGINE=InnoDB"));
+  Value(target.Begin());
+  Value(target.Execute("INSERT INTO fixture_move_lease(id) VALUES (1)"));
+  Value(source.Begin());
+  Value(source.Execute("INSERT INTO fixture_move_lease(id) VALUES (2)"));
+
+  target = std::move(source);
+  EXPECT_EQ(ConnectionId(target), kept);
+  Value(target.Commit());
+  auto returned = Value(mysql.Acquire());
+  EXPECT_EQ(ConnectionId(returned), replaced);
+  EXPECT_EQ(Value(returned.Query("SELECT id FROM fixture_move_lease ORDER BY id")).values,
+            (std::vector<std::vector<std::optional<std::string>>>{{"2"}}));
+}
+
 TEST_F(StorageIntegration, MySqlRejectsParameterBindingWhileBackslashEscapesAreDisabled)
 {
   db::MySql mysql(config_.mysql);
@@ -239,5 +308,56 @@ TEST_F(StorageIntegration, RedisReturnsPoolExhaustionThenReusesReleasedConnectio
   }
   auto available = Value(redis.Acquire());
   EXPECT_EQ(Value(available.Command({"PING"})).text, "PONG");
+}
+
+TEST_F(StorageIntegration, RedisMapsAnUnsupportedResp3ReplyAndKeepsTheConnectionUsable)
+{
+  db::Redis redis(config_.redis);
+  auto connection = Value(redis.Acquire());
+  ExpectError(connection.Command({"HELLO", "3"}), ErrorCode::Internal);
+  EXPECT_EQ(Value(connection.Command({"PING"})).text, "PONG");
+  EXPECT_EQ(Value(connection.Command({"HELLO", "2"})).type, RedisReply::Type::Array);
+}
+
+TEST_F(StorageIntegration, RedisMoveAssignmentReturnsTheOverwrittenLeaseToItsOwnPool)
+{
+  config_.redis.pool_size = 1;
+  config_.redis.acquire_timeout = 20ms;
+  db::Redis first(config_.redis), second(config_.redis);
+  {
+    auto target = Value(first.Acquire());
+    auto source = Value(second.Acquire());
+    target = std::move(source);
+    ExpectError(second.Acquire(), ErrorCode::PoolExhausted);
+    EXPECT_EQ(Value(target.Command({"PING"})).text, "PONG");
+    auto returned = Value(first.Acquire());
+    EXPECT_EQ(Value(returned.Command({"PING"})).text, "PONG");
+  }
+  auto returned = Value(second.Acquire());
+  EXPECT_EQ(Value(returned.Command({"PING"})).text, "PONG");
+}
+
+TEST_F(StorageIntegration, RedisStartupReportsATimedOutPing)
+{
+  const auto listener = Socket::CreateListen(InetAddress(0, "127.0.0.1"));
+  ASSERT_GE(listener.fd(), 0);
+  sockaddr_in bound{};
+  socklen_t length = sizeof(bound);
+  ASSERT_EQ(getsockname(listener.fd(), reinterpret_cast<sockaddr *>(&bound), &length), 0);
+  db::RedisConfig silent_endpoint;
+  silent_endpoint.port = ntohs(bound.sin_port);
+  silent_endpoint.io_timeout = 150ms;
+
+  try
+  {
+    db::Redis redis(silent_endpoint);
+    ADD_FAILURE() << "An endpoint without a PING reply must fail startup";
+  }
+  catch (const db::Error &error)
+  {
+    EXPECT_EQ(error.code, ErrorCode::Timeout);
+    EXPECT_EQ(error.origin, notify::ErrorOrigin::Redis);
+    EXPECT_FALSE(error.location.Empty());
+  }
 }
 } // namespace

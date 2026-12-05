@@ -2,11 +2,20 @@
 #include "notify/Notify.hpp"
 #include "notify/src/FeishuPayload.hpp"
 #include "support/notification_test_peer.hpp"
+#include "support/syscall_fault.hpp"
 
 #include <gtest/gtest.h>
+#include <openssl/evp.h>
 
+#include <cstdlib>
 #include <ctime>
+#include <iostream>
 #include <map>
+#include <stdexcept>
+#include <string_view>
+#include <sys/syscall.h>
+#include <thread>
+#include <unistd.h>
 
 namespace
 {
@@ -67,6 +76,18 @@ TEST(NotificationTypesTest, PrefersConfiguredNameAndLabelsBothSeverities)
   EXPECT_EQ(automatic.substr(automatic.size() - 6), ":65535");
   EXPECT_STREQ(SeverityLabel(Severity::Critical), "CRITICAL");
   EXPECT_STREQ(SeverityLabel(Severity::Warning), "WARNING");
+}
+
+TEST(NotificationTypesDeathTest, FallsBackToTheConfiguredHostWhenHostnameLookupFails)
+{
+  EXPECT_EXIT({
+    if (!chat::test::DenySyscall(__NR_uname)) std::_Exit(2);
+    char hostname[256]{};
+    if (gethostname(hostname, sizeof(hostname)) == 0 || errno != EPERM) std::_Exit(2);
+    const bool used_fallback = ResolveInstanceName("", "127.0.0.1", 8080) == "127.0.0.1:8080" &&
+        ResolveInstanceName("", "", 8080) == "localhost:8080";
+    std::exit(used_fallback ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "");
 }
 
 TEST(FeishuPayload, FormatsAlertMetadataAndBoundsInlineText)
@@ -156,6 +177,25 @@ TEST(FeishuPayload, SignsWithTheTimestampAndAcceptsBothResponseCodeFields)
   EXPECT_FALSE(detail::ExtractFeishuApiCode(Json{{"irrelevant", 0}}));
 }
 
+#if defined(OPENSSL_VERSION_MAJOR) && OPENSSL_VERSION_MAJOR >= 3
+TEST(FeishuPayloadDeathTest, FailsSigningWhenOpenSslCannotProvideTheAlgorithm)
+{
+  EXPECT_EXIT({
+    if (EVP_set_default_properties(nullptr, "provider=missing_chat_test_provider") != 1)
+      std::_Exit(2);
+    try
+    {
+      detail::ComputeFeishuSignature("1709215810", "fixture-secret");
+    }
+    catch (const std::runtime_error &error)
+    {
+      std::exit(std::string_view(error.what()) == "Feishu HMAC-SHA256 computation failed" ? 0 : 1);
+    }
+    std::exit(1);
+  }, ::testing::ExitedWithCode(0), "");
+}
+#endif
+
 TEST(NotificationServiceTest, RunsWithoutAWorkerWhenAllChannelsAreDisabled)
 {
   Config config;
@@ -168,6 +208,23 @@ TEST(NotificationServiceTest, RunsWithoutAWorkerWhenAllChannelsAreDisabled)
   service.Report(Event{});
   service.Stop();
   service.Stop();
+}
+
+TEST(NotificationDeliveryDeathTest, LoggingFailureDoesNotAbortAFailedDelivery)
+{
+  EXPECT_EXIT({
+    ChannelConfig config;
+    config.webhook_url = "http://";
+    const auto channel = MakeChannel(config, std::chrono::milliseconds(200), "warning");
+    if (!channel) std::_Exit(2);
+    std::cerr.setstate(std::ios::badbit);
+    try { std::cerr.exceptions(std::ios::badbit); }
+    catch (const std::ios_base::failure &) {}
+    const bool delivered = channel->SendAlert({}, std::atomic<bool>{false});
+    std::cerr.exceptions(std::ios::goodbit);
+    std::cerr.clear();
+    std::exit(delivered ? 1 : 0);
+  }, ::testing::ExitedWithCode(0), "");
 }
 
 TEST(NotificationServiceTest, SupportsIndependentChannelsAndIdempotentShutdown)
@@ -376,5 +433,31 @@ TEST(NotificationServiceTest, AccountsForSummaryDeliveryFailureInTheNextWindow)
   ASSERT_EQ(out->summaries.size(), 2U);
   EXPECT_EQ(out->summaries[0].delivery_failed_count, 0U);
   EXPECT_EQ(out->summaries[1].delivery_failed_count, 1U);
+}
+
+TEST(NotificationServiceTest, DoesNotSendAnotherSummaryImmediatelyAfterSlowDelivery)
+{
+  using namespace std::chrono_literals;
+  class SlowSummary final : public RecordingChannel
+  {
+    bool SendSummary(const SummaryEnvelope &summary, const std::atomic<bool> &cancel) override
+    {
+      if (summaries.empty())
+        std::this_thread::sleep_for(1100ms);
+      return RecordingChannel::SendSummary(summary, cancel);
+    }
+  };
+
+  Config config;
+  config.summary_interval = 1s;
+  config.summary_send_when_empty = true;
+  Service service(config, "localhost", 8080);
+  auto summary = std::make_unique<SlowSummary>();
+  auto *out = summary.get();
+  ServiceTestPeer::UseChannels(service, nullptr, nullptr, std::move(summary));
+  ServiceTestPeer::AdvanceSummary(service);
+  ASSERT_EQ(out->summaries.size(), 1u);
+  ServiceTestPeer::FlushIfDue(service);
+  EXPECT_EQ(out->summaries.size(), 1u);
 }
 } // namespace

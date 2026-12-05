@@ -6,7 +6,9 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstdlib>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -54,6 +56,25 @@ TEST(Crypto, ReturnsRequestedRandomByteCountsAsHex)
   EXPECT_EQ(crypto::Random(1).size(), 2U);
   EXPECT_EQ(crypto::Random(0), "");
 }
+
+#if defined(OPENSSL_VERSION_MAJOR) && OPENSSL_VERSION_MAJOR >= 3
+TEST(CryptoDeathTest, ReportsADigestFailureWhenOpenSslCannotProvideSha256)
+{
+  EXPECT_EXIT({
+    if (EVP_set_default_properties(nullptr, "provider=missing_chat_test_provider") != 1)
+      std::_Exit(2);
+    try
+    {
+      crypto::Hash("fixture input");
+    }
+    catch (const std::runtime_error &error)
+    {
+      std::exit(std::string_view(error.what()) == "Digest computation failed" ? 0 : 1);
+    }
+    std::exit(1);
+  }, ::testing::ExitedWithCode(0), "");
+}
+#endif
 
 TEST(CurlRuntime, AllowsRepeatedInitializationAndCreatingAnEasyHandle)
 {
