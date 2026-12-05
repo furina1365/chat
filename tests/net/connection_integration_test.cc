@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <iterator>
 #include <poll.h>
+#include <stdexcept>
 #include <sys/eventfd.h>
 #include <string_view>
 #include <sys/socket.h>
@@ -151,6 +152,33 @@ TEST(LoopStartupDeathTest, ReleasesTheKernelResourcesWhenWakeupDescriptorCreatio
 }
 
 #if CHAT_NET_PROACTOR
+TEST(UringFaultDeathTest, ReportsKernelFailuresForSubmissionAndWaiting)
+{
+  EXPECT_EXIT({
+    net::proactor::Uring submit_ring;
+    net::proactor::Uring wait_ring;
+    if (!submit_ring.Init() || !wait_ring.Init()) std::_Exit(2);
+    if (!chat::test::DenySyscall(__NR_io_uring_enter)) std::_Exit(2);
+    if (!submit_ring.Submit([](io_uring_sqe *entry, net::proactor::Operation &) {
+          io_uring_prep_nop(entry);
+        }, {})) std::_Exit(2);
+
+    bool submit_failed = false;
+    bool wait_failed = false;
+    try { submit_ring.Flush(); }
+    catch (const std::runtime_error &error)
+    {
+      submit_failed = std::string_view(error.what()).rfind("io_uring_submit:", 0) == 0;
+    }
+    try { wait_ring.Wait(50); }
+    catch (const std::runtime_error &error)
+    {
+      wait_failed = std::string_view(error.what()).rfind("io_uring_wait:", 0) == 0;
+    }
+    std::exit(submit_failed && wait_failed ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "");
+}
+
 TEST(UringCapacity, ReservesRoomForCancellationWhenTheIoLimitIsReached)
 {
   int descriptors[2];

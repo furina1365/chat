@@ -83,6 +83,7 @@
 | --- | --- |
 | `http`、`net` | `integration.http.transport` 使用套接字验证请求分块、EOF、半关闭和连接回收。 |
 | `net` | `integration.net.ConnectionLifecycle.*` 使用真实 epoll 或 io_uring 和本地套接字验证对端半关闭后先发完输出再回收连接、对端停止读取后的发送失败，以及重复停止时取消和回收待处理操作。`integration.net.LoopStartupDeathTest.*` 验证事件循环创建唤醒描述符失败后释放内核资源。`integration.net.UringCapacity.*` 在 Proactor 达到 IO 操作上限后验证还能取消请求并接收新操作。 |
+| `net` | `integration.net.UringFaultDeathTest.*` 在隔离子进程拒绝内核的 `io_uring_enter`，分别验证提交和等待错误。 |
 | `http`、`net`、`core` | `integration.net.sse_idle` 验证内核发送队列、背压和停滞超时。 `integration.net.disconnect` 通过 FIN、RST 和浏览器式流取消触发上游释放及工作队列恢复。 |
 | `main`、`net` | `integration.config.startup` 检查命令行错误、地址绑定、端口占用、启动依赖及 io_uring 初始化。单独验证后台管理和续写迁移缺失时，进程提示执行对应 SQL。`integration.http.safe_defaults` 检查测试路由开关和进程报告的网络后端。 |
 | `ai` | `integration.protocol.*` 使用回环上游验证 libcurl HTTP 状态、超时、传输回调和协议收尾。验证续写保留网关路径，并在消费者抛异常时停止交付新内容、保留上游已报告的用量。`integration.ai.context_limit` 和 `integration.ai.thinking_effort` 检查真实 HTTP 请求流转到上游及失败历史。 |
@@ -142,6 +143,7 @@ GCC 15.2 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 231 
 
 - `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
+- `InetAddress::GetIp` 只在识别到 IPv4 或 IPv6 时调用 `inet_ntop`，并提供 `INET6_ADDRSTRLEN` 字节的缓冲区。合法地址因此满足该调用的地址族和缓冲区要求，两个失败返回仍计入原始覆盖率。[Linux 手册 inet_ntop(3)](https://man7.org/linux/man-pages/man3/inet_ntop.3.html)
 - URL 校验先由 libcurl 解析整个地址，再读取协议和主机。现有配置单测验证缺失协议、缺失主机和禁用协议的输入结果。读取已解析地址时 libcurl 返回失败的防御路径仍保留在原始统计中。
 - Redis 会话续期、列表读取和设备撤销的命令错误已有 `integration.notify.infra`。其余运行时失败和可独立测试业务分支仍需逐项核对。
 - #101 的逐行和可达业务分支验收尚未完成。
