@@ -108,20 +108,38 @@ link_libraries(${NET_LIBRARIES})
 file(GLOB_RECURSE SERVER_SOURCES CONFIGURE_DEPENDS backend/*.cc)
 file(GLOB_RECURSE NET_SOURCES CONFIGURE_DEPENDS backend/net/src/*.cc)
 list(FILTER SERVER_SOURCES EXCLUDE REGEX "/net/src/")
+list(REMOVE_ITEM SERVER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/backend/main.cc")
 add_library(chat_net STATIC ${NET_SOURCES})
 add_library(llhttp STATIC backend/llhttp/src/api.c backend/llhttp/src/http.c backend/llhttp/src/llhttp.c)
 target_include_directories(llhttp PUBLIC backend/llhttp/include)
 target_compile_options(llhttp PRIVATE -Wno-unused-parameter)
-add_executable(server ${SERVER_SOURCES})
-target_link_libraries(server chat_net curl llhttp SOCI::MySQL redis++::redis++_static OpenSSL::Crypto)
-target_compile_definitions(server PRIVATE
+add_library(chat_backend STATIC ${SERVER_SOURCES})
+target_link_libraries(chat_backend PUBLIC chat_net curl llhttp SOCI::MySQL redis++::redis++_static OpenSSL::Crypto)
+target_compile_definitions(chat_backend PUBLIC
   CHAT_BUILD_TAG="${CHAT_BUILD_TAG_VALUE}"
   CHAT_BUILD_COMMIT="${CHAT_BUILD_COMMIT_VALUE}"
   CHAT_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
 )
+option(CHAT_BUILD_TESTS "Build and register the chat tests" OFF)
 option(CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT "Allow loopback Siteverify in local regression binaries" OFF)
 if(CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT)
-  target_compile_definitions(server PRIVATE CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT)
+  target_compile_definitions(chat_backend PRIVATE CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT)
+endif()
+add_executable(server backend/main.cc)
+target_link_libraries(server PRIVATE chat_backend)
+
+option(CHAT_TEST_COVERAGE "Instrument project C++ code for test coverage (GCC)" OFF)
+if(CHAT_BUILD_TESTS)
+  enable_testing()
+  if(CHAT_TEST_COVERAGE)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+      message(FATAL_ERROR "CHAT_TEST_COVERAGE requires GCC")
+    endif()
+    target_compile_options(chat_net PRIVATE --coverage -O0 -g1 -fprofile-abs-path)
+    target_compile_options(chat_backend PUBLIC --coverage -O0 -g1 -fprofile-abs-path)
+    target_link_options(chat_backend INTERFACE --coverage)
+  endif()
+  add_subdirectory(tests)
 endif()
 
 # 在构建目录中用 make reactor / make proactor 切换后端并编译。

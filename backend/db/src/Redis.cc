@@ -1,4 +1,5 @@
 #include "db/Redis.hpp"
+#include "RedisSupport.hpp"
 #include "Support.hpp"
 #include <sw/redis++/redis++.h>
 #include <sw/redis++/command_args.h>
@@ -11,7 +12,9 @@ Error MakeRedisError(ErrorCode code, std::string message, notify::SourceLocation
 {
   return Error{code, std::move(message), 0, {}, location, notify::ErrorOrigin::Redis};
 }
-RedisReply Convert(const redisReply &reply)
+}
+
+RedisReply detail::ConvertRedisReply(const redisReply &reply)
 {
   RedisReply value;
   switch (reply.type)
@@ -22,13 +25,13 @@ RedisReply Convert(const redisReply &reply)
     case REDIS_REPLY_STATUS: value.type = RedisReply::Type::String; value.text.assign(reply.str, reply.len); break;
     case REDIS_REPLY_ARRAY:
       value.type = RedisReply::Type::Array;
-      for (std::size_t i = 0; i < reply.elements; ++i) value.elements.push_back(Convert(*reply.element[i]));
+      for (std::size_t i = 0; i < reply.elements; ++i) value.elements.push_back(ConvertRedisReply(*reply.element[i]));
       break;
     default: throw std::runtime_error("Redis 返回了错误或不支持的结果");
   }
   return value;
 }
-}
+
 struct Redis::Impl
 {
   sw::redis::ConnectionPoolSPtr pool;
@@ -111,7 +114,7 @@ Result<RedisReply> Redis::Connection::Command(const std::vector<std::string> &ar
     for (const auto &arg : args) command.append(arg);
     impl_->lease.connection().send(command);
     auto reply = impl_->lease.connection().recv();
-    return Convert(*reply);
+    return detail::ConvertRedisReply(*reply);
   }
   catch (const sw::redis::ReplyError &) { return MakeRedisError(ErrorCode::Query, "Redis 命令执行失败", CHAT_NOTIFY_LOC); }
   catch (const sw::redis::Error &)

@@ -1,0 +1,499 @@
+#include "ServerConfig.hpp"
+#include "common/Crypto.hpp"
+#include "db/MySql.hpp"
+#include "history/History.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <memory>
+#include <stdexcept>
+#include <variant>
+
+namespace
+{
+using namespace history;
+
+template <typename T, typename Error>
+T Value(std::variant<T, Error> result)
+{
+  if (const auto *error = std::get_if<Error>(&result))
+    throw std::runtime_error(error->message);
+  return std::get<T>(std::move(result));
+}
+
+template <typename T>
+void ExpectError(const Result<T> &result, ErrorCode code)
+{
+  const auto *error = std::get_if<Error>(&result);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, code) << error->message;
+}
+
+class HistoryIntegration : public testing::Test
+{
+protected:
+  void SetUp() override
+  {
+    const char *path = std::getenv("CHAT_TEST_CONFIG");
+    ASSERT_TRUE(path && *path) << "Run the History CTest entry to prepare an isolated MySQL schema.";
+    try
+    {
+      const auto config = LoadServerConfig(path);
+      ASSERT_EQ(config.mysql.database.find("chatregression_"), 0u);
+      mysql_ = std::make_unique<db::MySql>(config.mysql);
+      history_ = std::make_unique<History>(*mysql_);
+      user_ = NewUser();
+    }
+    catch (const db::Error &error)
+    {
+      FAIL() << error.message << " (" << db::FormatDbCode(error) << ')';
+    }
+  }
+
+  void TearDown() override
+  {
+    for (UserId user : users_)
+      Sql("DELETE FROM users WHERE id=?", {user});
+  }
+
+  UserId NewUser()
+  {
+    const auto user = Sql("INSERT INTO users(username,password_hash,created_at,updated_at) VALUES(?,?,0,0)",
+                          {"history_" + crypto::Random(8), "history-fixture"}).insert_id;
+    users_.push_back(user);
+    return user;
+  }
+
+  db::WriteResult Sql(const std::string &query, const db::SqlParams &params)
+  {
+    auto connection = Value(mysql_->Acquire());
+    return Value(connection.Execute(query, params));
+  }
+
+  GenerationRef Ref(ConversationId conversation, const Turn &turn) const
+  {
+    return {user_, conversation, turn.assistant_message.id, turn.assistant_message.generation_id};
+  }
+
+  void ExpectSnapshot(const GenerationRef &generation, std::uint64_t sequence, MessageState state,
+                      const std::string &content, const std::string &reasoning)
+  {
+    const auto page = Value(history_->ListMessages(generation.user_id, generation.conversation_id));
+    const auto message = std::find_if(page.items.begin(), page.items.end(), [&](const Message &item) {
+      return item.id == generation.message_id;
+    });
+    ASSERT_NE(message, page.items.end());
+    EXPECT_EQ(message->sequence, sequence);
+    EXPECT_EQ(message->state, state);
+    EXPECT_EQ(message->content, content);
+    EXPECT_EQ(message->reasoning, reasoning);
+    EXPECT_EQ(message->generation_id, generation.generation_id);
+  }
+
+  std::unique_ptr<db::MySql> mysql_;
+  std::unique_ptr<History> history_;
+  std::vector<UserId> users_;
+  UserId user_ = 0;
+  const GenerationModel model_{"fixture", "test-model", "high"};
+};
+
+TEST_F(HistoryIntegration, RejectsNonPositiveGenerationLeaseDurations)
+{
+  using std::chrono::milliseconds;
+  EXPECT_THROW(History(*mysql_, milliseconds(-1)), std::invalid_argument);
+  EXPECT_THROW(History(*mysql_, milliseconds(0)), std::invalid_argument);
+  const History with_short_lease(*mysql_, milliseconds(1));
+  EXPECT_EQ(with_short_lease.lease(), milliseconds(1));
+}
+
+TEST_F(HistoryIntegration, OlderProgressCannotReplaceNewerSnapshotOrReopenFinishedReply)
+{
+  const auto conversation = Value(history_->Create(user_, "Out of order progress")).id;
+  const auto turn = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  const auto generation = Ref(conversation, turn);
+
+  Value(history_->SaveProgress(generation, {2, "two", "thought"}));
+  Value(history_->SaveProgress(generation, {1, "old", "discarded"}));
+  ExpectSnapshot(generation, 2, MessageState::Generating, "two", "thought");
+
+  Value(history_->SaveProgress(generation, {3, "two three", "thought added"}));
+  Value(history_->SaveProgress(generation, {2, "two", "thought"}));
+  ExpectError(history_->SaveProgress(generation, {4, "rewritten", "thought added"}), ErrorCode::Conflict);
+  ExpectError(history_->SaveProgress(generation, {4, "two three", "rewritten"}), ErrorCode::Conflict);
+  ExpectSnapshot(generation, 3, MessageState::Generating, "two three", "thought added");
+
+  const Completion finished{4, MessageState::Completed, "two three done", "thought added", "stop", ""};
+  Value(history_->Finish(generation, finished));
+  Value(history_->Finish(generation, finished));
+  ExpectError(history_->SaveProgress(generation, {2, "two", "thought"}), ErrorCode::Conflict);
+  ExpectError(history_->SaveProgress(generation, {5, "two three done stale", "thought added"}), ErrorCode::Conflict);
+  ExpectError(history_->Finish(generation, {5, MessageState::Interrupted, "two three done", "thought added", "", ""}),
+              ErrorCode::Conflict);
+  ExpectError(history_->Finish(generation, {5, MessageState::Completed, "other", "thought added", "stop", ""}),
+              ErrorCode::Conflict);
+  ExpectError(history_->RenewLease(generation), ErrorCode::Conflict);
+  ExpectSnapshot(generation, 4, MessageState::Completed, "two three done", "thought added");
+  const auto view = Value(history_->GetView(user_, conversation));
+  EXPECT_EQ(view.conversation.current_message_id, generation.message_id);
+  EXPECT_EQ(view.conversation.active_message_id, std::nullopt);
+  ASSERT_EQ(view.messages.size(), 2u);
+  EXPECT_EQ(view.messages.back().finish_reason, "stop");
+}
+
+TEST_F(HistoryIntegration, ExpiredTaskCannotWriteOrOverwriteContinuationOnTheSameReply)
+{
+  const auto conversation = Value(history_->Create(user_, "Expired generation")).id;
+  const auto original = Ref(conversation, Value(history_->BeginTurn(user_, conversation, "original", "Question", model_)));
+  Value(history_->SaveProgress(original, {1, "prefix", "thinking"}));
+  Value(history_->RenewLease(original));
+
+  // Move only this fixture's lease past its deadline without waiting on wall time.
+  ASSERT_EQ(Sql("UPDATE conversations SET generation_deadline=1 WHERE id=?", {conversation}).affected_rows, 1u);
+  ExpectError(history_->SaveProgress(original, {2, "prefix stale", "thinking"}), ErrorCode::Conflict);
+  ExpectError(history_->Finish(original, {2, MessageState::Completed, "prefix stale", "thinking", "stop", ""}),
+              ErrorCode::Conflict);
+  ExpectError(history_->RenewLease(original), ErrorCode::Conflict);
+  ExpectSnapshot(original, 1, MessageState::Generating, "prefix", "thinking");
+
+  const auto continuation = Value(history_->Continue(user_, conversation, original.message_id,
+                                                    original.generation_id, "continuation", [](const Message &) { return true; }));
+  const auto replacement = Ref(conversation, continuation);
+  ASSERT_EQ(replacement.message_id, original.message_id);
+  ASSERT_NE(replacement.generation_id, original.generation_id);
+  EXPECT_EQ(Value(history_->Get(user_, conversation)).active_message_id, original.message_id);
+  ExpectSnapshot(replacement, 0, MessageState::Generating, "prefix", "thinking");
+
+  Value(history_->SaveProgress(replacement, {1, "prefix new", "thinking new"}));
+  ExpectError(history_->SaveProgress(original, {50, "prefix stale", "thinking"}), ErrorCode::Conflict);
+  ExpectError(history_->Finish(original, {51, MessageState::Completed, "prefix stale", "thinking", "stop", ""}),
+              ErrorCode::Conflict);
+  ExpectError(history_->RenewLease(original), ErrorCode::Conflict);
+  ExpectSnapshot(replacement, 1, MessageState::Generating, "prefix new", "thinking new");
+
+  Value(history_->Finish(replacement, {2, MessageState::Completed, "prefix new done", "thinking new", "stop", ""}));
+  ExpectSnapshot(replacement, 2, MessageState::Completed, "prefix new done", "thinking new");
+  EXPECT_EQ(Value(history_->Get(user_, conversation)).active_message_id, std::nullopt);
+}
+
+TEST_F(HistoryIntegration, ConversationsAndMessagesArePaginatedAndOnlyVisibleToTheirOwner)
+{
+  const auto other_user = NewUser();
+  ExpectError(history_->Create(user_, ""), ErrorCode::InvalidRequest);
+  ExpectError(history_->Create(user_, std::string(257, 'x')), ErrorCode::InvalidRequest);
+  const auto first = Value(history_->Create(user_, std::string(256, 'x'))).id;
+  const auto second = Value(history_->Create(user_, "Second chat")).id;
+  const auto unrelated = Value(history_->Create(other_user, "Other user")).id;
+
+  auto chats = Value(history_->List(user_, 1));
+  ASSERT_EQ(chats.items.size(), 1u);
+  EXPECT_EQ(chats.items.front().id, second);
+  ASSERT_TRUE(chats.next);
+  chats = Value(history_->List(user_, 1, chats.next));
+  ASSERT_EQ(chats.items.size(), 1u);
+  EXPECT_EQ(chats.items.front().id, first);
+  EXPECT_FALSE(chats.next);
+  ExpectError(history_->List(user_, 0), ErrorCode::InvalidRequest);
+  ExpectError(history_->List(user_, 101), ErrorCode::InvalidRequest);
+
+  Value(history_->Rename(user_, first, "New title"));
+  EXPECT_EQ(Value(history_->Get(user_, first)).title, "New title");
+  ExpectError(history_->Rename(user_, first, ""), ErrorCode::InvalidRequest);
+  ExpectError(history_->GetView(user_, unrelated), ErrorCode::NotFound);
+  ExpectError(history_->Rename(other_user, first, "Forbidden"), ErrorCode::NotFound);
+  ExpectError(history_->ListMessages(other_user, first), ErrorCode::NotFound);
+  ExpectError(history_->Remove(other_user, first), ErrorCode::NotFound);
+  ExpectError(history_->BeginTurn(other_user, first, "forbidden", "Question", model_), ErrorCode::NotFound);
+
+  const auto turn = Value(history_->BeginTurn(user_, first, "first", "Question", model_));
+  const auto generation = Ref(first, turn);
+  auto page = Value(history_->ListMessages(user_, first, 1));
+  ASSERT_EQ(page.items.size(), 1u);
+  EXPECT_EQ(page.items.front().id, generation.message_id);
+  ASSERT_TRUE(page.next_before);
+  page = Value(history_->ListMessages(user_, first, 1, page.next_before));
+  ASSERT_EQ(page.items.size(), 1u);
+  EXPECT_EQ(page.items.front().id, turn.user_message.id);
+  EXPECT_FALSE(page.next_before);
+  ExpectError(history_->ListMessages(user_, first, 501), ErrorCode::InvalidRequest);
+  ExpectError(history_->Context(user_, first, generation.message_id, 1), ErrorCode::InvalidRequest);
+  ExpectError(history_->Context(other_user, first, generation.message_id), ErrorCode::NotFound);
+  const auto context = Value(history_->Context(user_, first, generation.message_id, 2));
+  ASSERT_EQ(context.size(), 2u);
+  EXPECT_EQ(context.front().content, "Question");
+  EXPECT_EQ(context.back().role, Role::Assistant);
+
+  Value(history_->Remove(user_, first));
+  ExpectError(history_->Get(user_, first), ErrorCode::NotFound);
+  ExpectError(history_->Context(user_, first, generation.message_id), ErrorCode::NotFound);
+  auto side_rows = Value(mysql_->Acquire());
+  EXPECT_EQ(Value(side_rows.Query("SELECT COUNT(*) FROM messages WHERE conversation_id=?", {first}))
+                .values.at(0).at(0), "0");
+  EXPECT_EQ(Value(side_rows.Query("SELECT COUNT(*) FROM turn_requests WHERE conversation_id=?", {first}))
+                .values.at(0).at(0), "0");
+  EXPECT_EQ(Value(history_->List(user_)).items.size(), 1u);
+}
+
+TEST_F(HistoryIntegration, ReplayedTurnKeepsMessageIdsAndConflictingInputsAreRejected)
+{
+  const auto conversation = Value(history_->Create(user_, "Turn replay")).id;
+  ExpectError(history_->BeginTurn(user_, conversation, "", "Question", model_), ErrorCode::InvalidRequest);
+  ExpectError(history_->BeginTurn(user_, conversation, "bad id", "Question", model_), ErrorCode::InvalidRequest);
+  ExpectError(history_->BeginTurn(user_, conversation, "request", " \t\r\n", model_), ErrorCode::InvalidRequest);
+  ExpectError(history_->BeginTurn(user_, conversation, "request", std::string(80001, 'x'), model_),
+              ErrorCode::InvalidRequest);
+  ExpectError(history_->BeginTurn(user_, conversation, "request", "Question", model_,
+                                  [](const GenerationModel &, const std::string &, bool) { return false; }),
+              ErrorCode::AdmissionRejected);
+  EXPECT_TRUE(Value(history_->GetView(user_, conversation)).messages.empty());
+
+  const std::string request(80, 'x');
+  const std::string question(80000, 'x');
+  const auto turn = Value(history_->BeginTurn(user_, conversation, request, question, model_));
+  ASSERT_TRUE(turn.created);
+  EXPECT_EQ(turn.user_message.content, question);
+  EXPECT_EQ(turn.assistant_message.generation_model.provider, model_.provider);
+  EXPECT_EQ(turn.assistant_message.generation_model.model, model_.model);
+  EXPECT_EQ(turn.assistant_message.generation_model.reasoning_effort, model_.reasoning_effort);
+  const auto replayed = Value(history_->BeginTurn(user_, conversation, request, question, model_));
+  EXPECT_FALSE(replayed.created);
+  EXPECT_EQ(replayed.user_message.id, turn.user_message.id);
+  EXPECT_EQ(replayed.assistant_message.id, turn.assistant_message.id);
+  ExpectError(history_->BeginTurn(user_, conversation, request, "Changed", model_), ErrorCode::Conflict);
+  ExpectError(history_->BeginTurn(user_, conversation, "concurrent", "Second question", model_), ErrorCode::Conflict);
+
+  const auto generation = Ref(conversation, turn);
+  ExpectError(history_->Finish(generation, {1, MessageState::Generating, "", "", "", ""}), ErrorCode::InvalidRequest);
+  ExpectError(history_->SaveProgress(generation, {1, std::string(4 * 1024 * 1024, 'x'), "extra"}),
+              ErrorCode::InvalidRequest);
+  Value(history_->Finish(generation, {1, MessageState::Completed, "Saved answer", "Saved thought", "stop", ""}));
+  const auto finished_replay = Value(history_->BeginTurn(user_, conversation, request, question, model_));
+  EXPECT_FALSE(finished_replay.created);
+  EXPECT_EQ(finished_replay.assistant_message.id, generation.message_id);
+  EXPECT_EQ(finished_replay.assistant_message.state, MessageState::Completed);
+  EXPECT_EQ(finished_replay.assistant_message.content, "Saved answer");
+  EXPECT_EQ(finished_replay.assistant_message.reasoning, "Saved thought");
+}
+
+TEST_F(HistoryIntegration, ReplyVersionsShareAQuestionAndSwitchToTheirOwnTurns)
+{
+  const auto conversation = Value(history_->Create(user_, "Reply versions")).id;
+  const auto first = Value(history_->BeginTurn(user_, conversation, "first", "Question", model_));
+  const auto original = Ref(conversation, first);
+  Value(history_->Finish(original, {1, MessageState::Completed, "Original", "", "stop", ""}));
+  ExpectError(history_->Regenerate(user_, conversation, first.assistant_message.id, "assistant-id", model_),
+              ErrorCode::InvalidRequest);
+
+  const auto regenerated = Value(history_->Regenerate(user_, conversation, first.user_message.id, "regenerate", model_));
+  const auto replacement = Ref(conversation, regenerated);
+  EXPECT_EQ(regenerated.user_message.id, first.user_message.id);
+  EXPECT_NE(replacement.message_id, original.message_id);
+  auto current = Value(history_->Get(user_, conversation));
+  EXPECT_EQ(current.current_message_id, original.message_id);
+  EXPECT_EQ(current.active_message_id, replacement.message_id);
+  ExpectError(history_->SelectReply(user_, conversation, original.message_id), ErrorCode::Conflict);
+
+  Value(history_->Finish(replacement, {1, MessageState::Interrupted, "Partial", "", "", "Stopped"}));
+  current = Value(history_->Get(user_, conversation));
+  EXPECT_EQ(current.current_message_id, original.message_id);
+  EXPECT_EQ(current.active_message_id, std::nullopt);
+  ExpectError(history_->SelectReply(user_, conversation, first.user_message.id), ErrorCode::InvalidRequest);
+
+  const auto selected = Value(history_->SelectReply(user_, conversation, replacement.message_id));
+  EXPECT_EQ(selected.conversation.current_message_id, replacement.message_id);
+  ASSERT_EQ(selected.messages.size(), 2u);
+  ASSERT_TRUE(selected.messages.back().versions);
+  EXPECT_EQ(selected.messages.back().versions->index, 2u);
+  EXPECT_EQ(selected.messages.back().versions->total, 2u);
+  EXPECT_EQ(selected.messages.back().versions->previous_id, original.message_id);
+  EXPECT_FALSE(selected.messages.back().versions->next_id);
+
+  const auto followup = Value(history_->BeginTurn(user_, conversation, "follow-up", "Follow-up", model_));
+  const auto followup_generation = Ref(conversation, followup);
+  Value(history_->Finish(followup_generation, {1, MessageState::Completed, "Follow-up answer", "", "stop", ""}));
+  const auto original_branch = Value(history_->SelectReply(user_, conversation, original.message_id));
+  EXPECT_EQ(original_branch.conversation.current_message_id, original.message_id);
+  ASSERT_EQ(original_branch.messages.size(), 2u);
+  ASSERT_TRUE(original_branch.messages.back().versions);
+  EXPECT_EQ(original_branch.messages.back().versions->next_id, replacement.message_id);
+  const auto replacement_branch = Value(history_->SelectReply(user_, conversation, replacement.message_id));
+  EXPECT_EQ(replacement_branch.conversation.current_message_id, followup_generation.message_id);
+  ASSERT_EQ(replacement_branch.messages.size(), 4u);
+  EXPECT_EQ(replacement_branch.messages.back().content, "Follow-up answer");
+}
+
+TEST_F(HistoryIntegration, AConversationEndingInAQuestionMustRetryThatQuestion)
+{
+  const auto conversation = Value(history_->Create(user_, "Previous question")).id;
+  const auto turn = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  Value(history_->Finish(Ref(conversation, turn), {1, MessageState::Failed, "", "", "", "Upstream failed"}));
+  ASSERT_EQ(Sql("UPDATE conversations SET current_message_id=? WHERE id=?",
+                {turn.user_message.id, conversation}).affected_rows, 1u);
+
+  ExpectError(history_->BeginTurn(user_, conversation, "next", "New question", model_), ErrorCode::Conflict);
+  const auto pending = Value(history_->GetView(user_, conversation));
+  ASSERT_EQ(pending.messages.size(), 1u);
+  EXPECT_EQ(pending.messages.front().id, turn.user_message.id);
+  EXPECT_EQ(pending.conversation.active_message_id, std::nullopt);
+
+  const auto retry = Value(history_->Regenerate(user_, conversation, turn.user_message.id, "retry", model_));
+  EXPECT_EQ(retry.user_message.id, turn.user_message.id);
+  Value(history_->Finish(Ref(conversation, retry), {1, MessageState::Completed, "Recovered", "", "stop", ""}));
+  EXPECT_EQ(Value(history_->Get(user_, conversation)).current_message_id, retry.assistant_message.id);
+}
+
+TEST_F(HistoryIntegration, ContinuationRequiresItsParentToBeAUserQuestion)
+{
+  const auto conversation = Value(history_->Create(user_, "Invalid continuation parent")).id;
+  const auto turn = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  const auto original = Ref(conversation, turn);
+  Value(history_->Finish(original, {1, MessageState::Interrupted, "partial", "", "", "Stopped"}));
+  ASSERT_EQ(Sql("UPDATE messages SET role='assistant' WHERE conversation_id=? AND id=?",
+                {conversation, turn.user_message.id}).affected_rows, 1u);
+
+  const auto resume = [&] {
+    return history_->Continue(user_, conversation, original.message_id, original.generation_id, "resume",
+                              [](const Message &) { return true; });
+  };
+  ExpectError(resume(), ErrorCode::InvalidRequest);
+  ExpectSnapshot(original, 1, MessageState::Interrupted, "partial", "");
+  EXPECT_EQ(Value(history_->Get(user_, conversation)).active_message_id, std::nullopt);
+
+  ASSERT_EQ(Sql("UPDATE messages SET role='user' WHERE conversation_id=? AND id=?",
+                {conversation, turn.user_message.id}).affected_rows, 1u);
+  const auto renewed = Ref(conversation, Value(resume()));
+  EXPECT_EQ(renewed.message_id, original.message_id);
+  EXPECT_EQ(renewed.generation_id, "resume");
+  Value(history_->Finish(renewed, {1, MessageState::Completed, "partial answer", "", "stop", ""}));
+}
+
+TEST_F(HistoryIntegration, AReplyWithACyclicDescendantChainCannotBecomeCurrent)
+{
+  const auto conversation = Value(history_->Create(user_, "Cyclic reply versions")).id;
+  const auto first = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  const auto original = Ref(conversation, first);
+  Value(history_->Finish(original, {1, MessageState::Completed, "Original", "", "stop", ""}));
+  const auto followup = Ref(conversation, Value(history_->BeginTurn(user_, conversation, "next", "Next", model_)));
+  Value(history_->Finish(followup, {1, MessageState::Completed, "Next answer", "", "stop", ""}));
+  const auto replacement = Ref(conversation,
+      Value(history_->Regenerate(user_, conversation, first.user_message.id, "alternate", model_)));
+  Value(history_->Finish(replacement, {1, MessageState::Completed, "Alternate", "", "stop", ""}));
+  Value(history_->SelectReply(user_, conversation, replacement.message_id));
+  ASSERT_EQ(Sql("UPDATE messages SET parent_id=? WHERE conversation_id=? AND id=?",
+                {followup.message_id, conversation, original.message_id}).affected_rows, 1u);
+
+  ExpectError(history_->SelectReply(user_, conversation, original.message_id), ErrorCode::InvalidRequest);
+  const auto view = Value(history_->GetView(user_, conversation));
+  EXPECT_EQ(view.conversation.current_message_id, replacement.message_id);
+  ASSERT_EQ(view.messages.size(), 2u);
+  EXPECT_EQ(view.messages.back().content, "Alternate");
+}
+
+TEST_F(HistoryIntegration, UnadmittedTurnCanBeRestoredAndRetriedWithTheSameRequest)
+{
+  const auto conversation = Value(history_->Create(user_, "Restore original turn")).id;
+  const auto turn = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  const auto generation = Ref(conversation, turn);
+  Value(history_->RestoreUnadmittedTurn(generation, turn));
+  const auto empty = Value(history_->GetView(user_, conversation));
+  EXPECT_TRUE(empty.messages.empty());
+  EXPECT_FALSE(empty.conversation.current_message_id);
+  EXPECT_FALSE(empty.conversation.active_message_id);
+
+  const auto retried = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  ASSERT_TRUE(retried.created);
+  EXPECT_NE(retried.user_message.id, turn.user_message.id);
+  EXPECT_NE(retried.assistant_message.id, turn.assistant_message.id);
+  const auto retry_generation = Ref(conversation, retried);
+  Value(history_->SaveProgress(retry_generation, {1, "Partial", ""}));
+  ExpectError(history_->RestoreUnadmittedTurn(retry_generation, retried), ErrorCode::Conflict);
+  ExpectSnapshot(retry_generation, 1, MessageState::Generating, "Partial", "");
+}
+
+TEST_F(HistoryIntegration, RestoredContinuationReplaysTheOriginalReplyAndReusesItsMessage)
+{
+  const auto accept_prefix = [](const Message &) { return true; };
+  const auto conversation = Value(history_->Create(user_, "Restore continuation")).id;
+  const auto original = Ref(conversation, Value(history_->BeginTurn(user_, conversation, "original", "Question", model_)));
+  Value(history_->Finish(original, {1, MessageState::Completed, "Prefix", "Reason", "length", ""}));
+  ExpectError(history_->Continue(user_, conversation, original.message_id, "wrong-revision", "continue", accept_prefix),
+              ErrorCode::Conflict);
+  ExpectError(history_->Continue(user_, conversation, original.message_id, original.generation_id, "continue",
+                                 [](const Message &) { return false; }), ErrorCode::InvalidRequest);
+  const auto continuation = Value(history_->Continue(user_, conversation, original.message_id, original.generation_id,
+                                                     "continue", accept_prefix));
+  const auto generation = Ref(conversation, continuation);
+  ExpectError(history_->RestoreUnstartedContinuation(generation, continuation, 1), ErrorCode::Conflict);
+  Value(history_->RestoreUnstartedContinuation(generation, continuation, 0, true));
+  ExpectSnapshot(original, 1, MessageState::Completed, "Prefix", "Reason");
+  EXPECT_FALSE(Value(history_->Get(user_, conversation)).active_message_id);
+
+  const auto retry = Value(history_->Continue(user_, conversation, original.message_id, original.generation_id,
+                                             "continue", accept_prefix,
+      [](const GenerationModel &, const std::string &, bool already_admitted) {
+        EXPECT_TRUE(already_admitted);
+        return true;
+      }));
+  EXPECT_TRUE(retry.created);
+  const auto retry_generation = Ref(conversation, retry);
+  Value(history_->Finish(retry_generation, {1, MessageState::Completed, "Prefix suffix", "Reason more", "stop", ""}));
+  ExpectSnapshot(retry_generation, 1, MessageState::Completed, "Prefix suffix", "Reason more");
+  const auto replay = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  EXPECT_FALSE(replay.created);
+  EXPECT_EQ(replay.assistant_message.id, original.message_id);
+  EXPECT_EQ(replay.assistant_message.content, "Prefix");
+  EXPECT_EQ(replay.assistant_message.reasoning, "Reason");
+  EXPECT_EQ(replay.assistant_message.finish_reason, "length");
+}
+
+TEST_F(HistoryIntegration, RestoringAnUnadmittedRegenerationKeepsTheQuestionAndCurrentReply)
+{
+  const auto conversation = Value(history_->Create(user_, "Restore regeneration")).id;
+  const auto original = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  Value(history_->Finish(Ref(conversation, original), {1, MessageState::Completed, "Original", "", "stop", ""}));
+  const auto pending = Value(history_->Regenerate(user_, conversation, original.user_message.id, "regenerate", model_));
+  ASSERT_NE(pending.assistant_message.id, original.assistant_message.id);
+  EXPECT_EQ(Value(history_->Get(user_, conversation)).active_message_id, pending.assistant_message.id);
+  Value(history_->RestoreUnadmittedTurn(Ref(conversation, pending), pending));
+
+  const auto view = Value(history_->GetView(user_, conversation));
+  EXPECT_EQ(view.conversation.current_message_id, original.assistant_message.id);
+  EXPECT_FALSE(view.conversation.active_message_id);
+  ASSERT_EQ(view.messages.size(), 2u);
+  EXPECT_EQ(view.messages.front().id, original.user_message.id);
+  EXPECT_EQ(view.messages.back().content, "Original");
+
+  const auto retry = Value(history_->Regenerate(user_, conversation, original.user_message.id, "regenerate", model_));
+  EXPECT_TRUE(retry.created);
+  EXPECT_EQ(retry.user_message.id, original.user_message.id);
+  EXPECT_NE(retry.assistant_message.id, pending.assistant_message.id);
+}
+
+TEST_F(HistoryIntegration, RollingBackAnUnadmittedContinuationDoesNotConsumeTheRequestId)
+{
+  const auto conversation = Value(history_->Create(user_, "Unadmitted continuation")).id;
+  const auto original = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  const auto revision = Ref(conversation, original);
+  Value(history_->Finish(revision, {1, MessageState::Interrupted, "Prefix", "", "", ""}));
+  const auto accept_prefix = [](const Message &) { return true; };
+  const auto pending = Value(history_->Continue(user_, conversation, revision.message_id, revision.generation_id,
+                                               "continue", accept_prefix));
+  const auto generation = Ref(conversation, pending);
+  Value(history_->RestoreUnadmittedTurn(generation, pending));
+  ExpectSnapshot(revision, 1, MessageState::Interrupted, "Prefix", "");
+  EXPECT_FALSE(Value(history_->Get(user_, conversation)).active_message_id);
+
+  int admissions = 0;
+  const auto retry = Value(history_->Continue(user_, conversation, revision.message_id, revision.generation_id,
+                                             "continue", accept_prefix,
+      [&](const GenerationModel &, const std::string &, bool already_admitted) {
+        ++admissions;
+        EXPECT_FALSE(already_admitted);
+        return true;
+      }));
+  EXPECT_EQ(admissions, 1);
+  EXPECT_TRUE(retry.created);
+  EXPECT_EQ(retry.assistant_message.id, pending.assistant_message.id);
+}
+} // namespace

@@ -29,7 +29,6 @@ node_modules/
 
 # Local test directories and binaries
 /test/
-/tests/
 /checks/
 /.scratch/
 __pycache__/

@@ -1,4 +1,5 @@
 #pragma once
+#include "auth/Config.hpp"
 #include "auth/Types.hpp"
 #include "common/Crypto.hpp"
 #include "db/src/Support.hpp"
@@ -13,6 +14,49 @@
 
 namespace auth::detail
 {
+  inline void ValidateConfig(const Config &config)
+  {
+    if (!config.min_password_length || config.max_password_length < config.min_password_length || config.max_password_length > 128)
+      throw std::invalid_argument("Invalid password length configuration");
+    if (config.password_verification_timeout.count() <= 0 || config.password_verification_timeout.count() > 3600)
+      throw std::invalid_argument("Invalid password verification timeout configuration");
+    if (config.session_namespace.empty() || config.session_idle_timeout.count() <= 0)
+      throw std::invalid_argument("Invalid session configuration");
+    if (config.code_timeout.count() <= 0 || config.resend_interval.count() <= 0 || !config.max_code_attempts)
+      throw std::invalid_argument("Invalid verification code configuration");
+  }
+  inline void ValidatePassword(const std::string &password, const Config &config)
+  {
+    const auto count = std::count_if(password.begin(), password.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; });
+    if (password.size() > 512 || count < static_cast<long>(config.min_password_length) ||
+        count > static_cast<long>(config.max_password_length))
+      throw Error{ErrorCode::InvalidRequest, "密码长度须为 " + std::to_string(config.min_password_length) +
+                  "–" + std::to_string(config.max_password_length) + " 个字符。"};
+  }
+  inline bool ValidSessionId(const std::string &id)
+  {
+    return id.size() == 64 && id.find_first_not_of("0123456789abcdef") == id.npos;
+  }
+  inline std::string SessionUserAgent(const std::string &input)
+  {
+    auto value = input.substr(0, 512);
+    for (char &c : value)
+      if (static_cast<unsigned char>(c) < 32 || c == 127)
+        c = ' ';
+    return value;
+  }
+  inline void ValidateSessionCursor(const std::string &cursor)
+  {
+    if (cursor.empty() || cursor.size() > 20 || cursor.find_first_not_of("0123456789") != cursor.npos ||
+        (cursor.size() == 20 && cursor > "18446744073709551615"))
+      throw Error{ErrorCode::InvalidRequest, "设备列表游标无效。"};
+  }
+  inline void ValidateEmailCode(const std::string &code)
+  {
+    if (code.size() != 6 || code.find_first_not_of("0123456789") != code.npos)
+      throw Error{ErrorCode::InvalidCode, "验证码无效或已过期，请重新申请。"};
+  }
+
   template <class T, class F>
   Result<T> Guard(F action)
   {
@@ -108,15 +152,29 @@ namespace auth::detail
             TimePoint(std::chrono::milliseconds(db::Number(row, 3))),
             TimePoint(std::chrono::milliseconds(db::Number(row, 4))), db::Number(row, 6) != 0};
   }
-  inline void RateLimit(db::Redis &redis, const std::string &key, std::size_t maximum, std::chrono::seconds interval)
+  inline void CheckOperationLimit(const db::RedisReply &reply, std::size_t maximum)
   {
-    static const std::string script =
-        "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n";
-    auto reply = db::Command(redis, {"EVAL", script, "1", key, std::to_string(interval.count())});
     if (reply.type != db::RedisReply::Type::Integer)
       throw std::runtime_error("无效限流结果");
     if (reply.integer > static_cast<std::int64_t>(maximum))
       throw Error{ErrorCode::RateLimited, "操作过于频繁，请稍后重试。", std::chrono::seconds{60}};
+  }
+
+  inline void RateLimit(db::Redis &redis, const std::string &key, std::size_t maximum, std::chrono::seconds interval)
+  {
+    static const std::string script =
+        "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n";
+    CheckOperationLimit(db::Command(redis, {"EVAL", script, "1", key, std::to_string(interval.count())}), maximum);
+  }
+
+  inline void CheckLoginLimit(const db::RedisReply &reply)
+  {
+    if (reply.type != db::RedisReply::Type::Integer) throw std::runtime_error("无效限流结果");
+    if (reply.integer == 0) return;
+    if (reply.integer < 0) throw Error{ErrorCode::RateLimited, "操作过于频繁，请稍后重试。"};
+    const auto seconds = std::chrono::seconds{reply.integer};
+    throw Error{ErrorCode::RateLimited,
+                "操作过于频繁，请在 " + std::to_string(seconds.count()) + " 秒后重试。", seconds};
   }
 
   inline void LimitLogin(db::Redis &redis, const std::string &global_key, const std::string &identifier_key,
@@ -148,13 +206,7 @@ namespace auth::detail
       if global_wait < 0 or wait < 0 then return -1 end
       return math.ceil(math.max(1, global_wait, wait) / 1000)
     )";
-    const auto reply = db::Command(redis, {"EVAL", script, "2", global_key, identifier_key,
-        std::to_string(interval.count()), std::to_string(maximum), std::to_string(global_maximum)});
-    if (reply.type != db::RedisReply::Type::Integer) throw std::runtime_error("无效限流结果");
-    if (reply.integer == 0) return;
-    if (reply.integer < 0) throw Error{ErrorCode::RateLimited, "操作过于频繁，请稍后重试。"};
-    const auto seconds = std::chrono::seconds{reply.integer};
-    throw Error{ErrorCode::RateLimited,
-                "操作过于频繁，请在 " + std::to_string(seconds.count()) + " 秒后重试。", seconds};
+    CheckLoginLimit(db::Command(redis, {"EVAL", script, "2", global_key, identifier_key,
+        std::to_string(interval.count()), std::to_string(maximum), std::to_string(global_maximum)}));
   }
 } // namespace auth::detail

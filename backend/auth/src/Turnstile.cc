@@ -1,4 +1,5 @@
 #include "Turnstile.hpp"
+#include "Siteverify.hpp"
 #include "ChatGrant.hpp"
 #include "auth/Config.hpp"
 #include "auth/Types.hpp"
@@ -109,7 +110,7 @@ namespace auth::detail
       return size * count;
     }
 
-    Json Siteverify(const std::string &url, const TurnstileConfig &config, const std::string &token)
+    std::string Siteverify(const std::string &url, const TurnstileConfig &config, const std::string &token)
     {
       transport::InitCurl();
       std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
@@ -131,9 +132,7 @@ namespace auth::detail
       long status = 0;
       curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
       if (status < 200 || status >= 300) throw Unavailable(CHAT_NOTIFY_LOC);
-      auto reply = Json::parse(body, nullptr, false);
-      if (!reply.is_object() || !reply.contains("success") || !reply["success"].is_boolean()) throw Unavailable(CHAT_NOTIFY_LOC);
-      return reply;
+      return body;
     }
   }
 
@@ -141,10 +140,16 @@ namespace auth::detail
       : redis_(redis), config_(config), challenge_prefix_(config.key_namespace + ":turnstile:"),
         admission_prefix_(config.key_namespace + ":chat-admission:"), url_(VerificationUrl()) {}
 
-  std::string Turnstile::VerifyToken(const std::string &token, const std::string &action) const
+  void ValidateSiteverifyToken(const std::string &token)
   {
     if (token.empty() || token.size() > max_token_size) throw Failed();
-    const auto reply = Siteverify(url_, config_.turnstile, token);
+  }
+
+  void ValidateSiteverifyResponse(const std::string &body, const std::string &action,
+                                  const std::vector<std::string> &hostnames)
+  {
+    auto reply = Json::parse(body, nullptr, false);
+    if (!reply.is_object() || !reply.contains("success") || !reply["success"].is_boolean()) throw Unavailable(CHAT_NOTIFY_LOC);
     if (!reply["success"].get<bool>())
     {
       if (const auto errors = reply.find("error-codes"); errors != reply.end())
@@ -161,9 +166,15 @@ namespace auth::detail
     if (!reply.contains("hostname") || !reply["hostname"].is_string() ||
         !reply.contains("action") || !reply["action"].is_string()) throw Unavailable(CHAT_NOTIFY_LOC);
     const auto &hostname = reply["hostname"].get_ref<const std::string &>();
-    const auto &hostnames = config_.turnstile.expected_hostnames;
     if (reply["action"] != action || std::find(hostnames.begin(), hostnames.end(), hostname) == hostnames.end())
       throw Failed();
+  }
+
+  std::string Turnstile::VerifyToken(const std::string &token, const std::string &action) const
+  {
+    ValidateSiteverifyToken(token);
+    const auto &config = config_.turnstile;
+    ValidateSiteverifyResponse(Siteverify(url_, config, token), action, config.expected_hostnames);
     return challenge_prefix_ + crypto::Hash(token);
   }
 
@@ -176,6 +187,28 @@ namespace auth::detail
     catch (const db::Error &error) { throw UnavailableFromDb(error, CHAT_NOTIFY_LOC); }
     if (consumed.type == db::RedisReply::Type::Nil) throw Failed();
     if (consumed.type != db::RedisReply::Type::String || consumed.text != "OK") throw UnavailableRedis(CHAT_NOTIFY_LOC);
+  }
+
+  ChatCredential DecodeIssuedCredential(const db::RedisReply &issued)
+  {
+    if (issued.type == db::RedisReply::Type::Integer)
+    {
+      if (issued.integer == -1) throw LoggedOut();
+      if (issued.integer == 0) throw Failed();
+    }
+    using Type = db::RedisReply::Type;
+    if (issued.type != Type::Array || issued.elements.size() != 2 ||
+        issued.elements[0].type != Type::Integer || issued.elements[1].type != Type::Integer) throw UnavailableRedis(CHAT_NOTIFY_LOC);
+    return {std::chrono::seconds(issued.elements[0].integer), static_cast<int>(issued.elements[1].integer)};
+  }
+
+  void CheckChatAuthorization(const db::RedisReply &authorized)
+  {
+    if (authorized.type != db::RedisReply::Type::Integer) throw CredentialUnavailable(CHAT_NOTIFY_LOC);
+    if (authorized.integer == -1) throw LoggedOut();
+    if (authorized.integer == -2) throw Error{ErrorCode::Conflict, "同一请求标识不能用于不同的生成操作。"};
+    if (authorized.integer == 0) throw CredentialRequired();
+    if (authorized.integer != 1) throw CredentialUnavailable(CHAT_NOTIFY_LOC);
   }
 
   ChatCredential Turnstile::Issue(const AuthContext &context, const std::string &turnstile_token) const
@@ -200,15 +233,7 @@ namespace auth::detail
           crypto::Random(), std::to_string(chat.credential_ttl.count()), std::to_string(chat.credential_max_generations)});
     }
     catch (const db::Error &error) { throw UnavailableFromDb(error, CHAT_NOTIFY_LOC); }
-    if (issued.type == db::RedisReply::Type::Integer)
-    {
-      if (issued.integer == -1) throw LoggedOut();
-      if (issued.integer == 0) throw Failed();
-    }
-    using Type = db::RedisReply::Type;
-    if (issued.type != Type::Array || issued.elements.size() != 2 ||
-        issued.elements[0].type != Type::Integer || issued.elements[1].type != Type::Integer) throw UnavailableRedis(CHAT_NOTIFY_LOC);
-    return {std::chrono::seconds(issued.elements[0].integer), static_cast<int>(issued.elements[1].integer)};
+    return DecodeIssuedCredential(issued);
   }
 
   void Turnstile::Authorize(const AuthContext &context, const ChatAdmission &admission, bool debit) const
@@ -249,11 +274,7 @@ namespace auth::detail
       }
     }
     catch (const db::Error &error) { throw CredentialUnavailableFromDb(error, CHAT_NOTIFY_LOC); }
-    if (authorized.type != db::RedisReply::Type::Integer) throw CredentialUnavailable(CHAT_NOTIFY_LOC);
-    if (authorized.integer == -1) throw LoggedOut();
-    if (authorized.integer == -2) throw Error{ErrorCode::Conflict, "同一请求标识不能用于不同的生成操作。"};
-    if (authorized.integer == 0) throw CredentialRequired();
-    if (authorized.integer != 1) throw CredentialUnavailable(CHAT_NOTIFY_LOC);
+    CheckChatAuthorization(authorized);
   }
 
   std::string Turnstile::AdmissionKey(UserId user, const ChatAdmission &admission) const

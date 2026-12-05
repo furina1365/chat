@@ -7,13 +7,6 @@ namespace auth
   namespace
   {
     const std::string user_columns = "id,username,email,created_at,updated_at,password_hash,disabled";
-    void ValidPassword(const std::string &password, const Config &config)
-    {
-      auto count = std::count_if(password.begin(), password.end(), [](unsigned char c)
-                                 { return (c & 0xc0) != 0x80; });
-      if (password.size() > 512 || count < static_cast<long>(config.min_password_length) || count > static_cast<long>(config.max_password_length))
-        throw Error{ErrorCode::InvalidRequest, "密码长度须为 " + std::to_string(config.min_password_length) + "–" + std::to_string(config.max_password_length) + " 个字符。"};
-    }
     void RequirePassword(const std::vector<std::optional<std::string>> &row, const std::string &password)
     {
       if (!detail::VerifyPassword(password, db::Text(row, 5)))
@@ -24,14 +17,7 @@ namespace auth
       : mysql(mysql), redis(redis), config(config), notifications(notifications), turnstile(redis, this->config),
         mailer(config.smtp), dummy_hash(detail::PasswordHash(detail::Random()))
   {
-    if (!config.min_password_length || config.max_password_length < config.min_password_length || config.max_password_length > 128)
-      throw std::invalid_argument("Invalid password length configuration");
-    if (config.password_verification_timeout.count() <= 0 || config.password_verification_timeout.count() > 3600)
-      throw std::invalid_argument("Invalid password verification timeout configuration");
-    if (config.session_namespace.empty() || config.session_idle_timeout.count() <= 0)
-      throw std::invalid_argument("Invalid session configuration");
-    if (config.code_timeout.count() <= 0 || config.resend_interval.count() <= 0 || !config.max_code_attempts)
-      throw std::invalid_argument("Invalid verification code configuration");
+    detail::ValidateConfig(config);
   }
   void Auth::Impl::ReportEmailDeliveryFailure(const Error &error, const char *http_path, const char *summary) const noexcept
   {
@@ -100,7 +86,7 @@ namespace auth
                                        {
     if (!impl_->config.registration_enabled) throw Error{ErrorCode::RegistrationClosed, "暂未开放注册。"};
     auto username = detail::Username(input);
-    ValidPassword(password, impl_->config);
+    detail::ValidatePassword(password, impl_->config);
     std::optional<std::string> email;
     if (input_email && !input_email->empty()) email = detail::EmailAddress(*input_email);
     impl_->Limit("register", "global");
@@ -222,7 +208,7 @@ namespace auth
   {
     return detail::Guard<std::monostate>([&]
                                          {
-    ValidPassword(new_password, impl_->config);
+    detail::ValidatePassword(new_password, impl_->config);
     impl_->Limit("password", std::to_string(context.user_id));
     auto hash = detail::PasswordHash(new_password);
     std::optional<std::string> email;
@@ -323,7 +309,7 @@ namespace auth
     return detail::Guard<std::monostate>([&]
                                          {
     auto email = detail::EmailAddress(input);
-    ValidPassword(new_password, impl_->config);
+    detail::ValidatePassword(new_password, impl_->config);
     impl_->Limit("reset", email);
     auto hash = detail::PasswordHash(new_password);
     {

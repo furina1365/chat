@@ -41,7 +41,7 @@ Status Auth::Impl::ConsumeCode(UserId user_id, const std::string &input, EmailPu
 {
   return detail::Guard<std::monostate>([&] {
     auto email = detail::EmailAddress(input);
-    if (code.size() != 6 || code.find_first_not_of("0123456789") != code.npos) throw Error{ErrorCode::InvalidCode, "验证码无效或已过期，请重新申请。"};
+    detail::ValidateEmailCode(code);
     auto root = config.email_namespace + ":" + std::to_string(user_id);
     auto key = root + (purpose == EmailPurpose::Bind ? ":bind" : ":reset");
     static const std::string script = R"(
