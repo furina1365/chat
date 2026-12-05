@@ -86,7 +86,7 @@
 | `main`、`net` | `integration.config.startup` 检查命令行错误、地址绑定、端口占用、启动依赖及 io_uring 初始化。单独验证后台管理和续写迁移缺失时，进程提示执行对应 SQL。`integration.http.safe_defaults` 检查测试路由开关和进程报告的网络后端。 |
 | `ai` | `integration.protocol.*` 使用回环上游验证 libcurl HTTP 状态、超时、传输回调和协议收尾。验证续写保留网关路径，并在消费者抛异常时停止交付新内容、保留上游已报告的用量。`integration.ai.context_limit` 和 `integration.ai.thinking_effort` 检查真实 HTTP 请求流转到上游及失败历史。 |
 | `core` | `integration.chat.*` 用真实 HTTP、模拟上游与数据库验证首段、截断、停止、重放与续写结果。 |
-| `auth`、`core` | `integration.core.api` 验证账户写入、改名后保留设备会话、密码变更、会话失效、设备撤销及同更新时间的对话列表分页。`integration.core.multi_instance` 验证两进程使用同一 MySQL 和 Redis。 |
+| `auth`、`core` | `integration.core.api` 验证账户写入、改名后保留设备会话、密码变更、会话失效、设备撤销及同更新时间的对话列表分页。业务队列拒绝请求时，验证 HTTP 503 及告警中去掉查询参数的路径。`integration.core.multi_instance` 验证两进程使用同一 MySQL 和 Redis。 |
 | `auth`、`core` | `integration.auth.admin_accounts` 验证管理会话隔离、用户搜索与分页、账号停用与恢复、改名及全设备退出。 |
 | `auth` | `integration.auth.login_window`、`integration.auth.session_expiry`、`integration.auth.account_switch` 验证 Redis 限流、续期、过期和原子会话切换。会话切换用例还验证首次写入生效但响应丢失时，Redis 脚本重放返回同一到期时间，以及重试无法确认首次结果时的显式恢复。 |
 | `auth` | `integration.auth.registration`、`integration.auth.admin_login`、`integration.auth.login`、`integration.auth.credential` 连接模拟 Siteverify 和真实 Redis，验证单次核销、短期许可、扣次和账号绑定。 |
@@ -97,7 +97,7 @@
 | `history`、`core` | `integration.history.generation_lease` 验证长时间无输出、断开取消、跨进程接管与进程关停后保留已提交进度。 |
 | `quota` | `integration.quota.ledger` 在 Redis 执行滚动窗口 Lua，验证两级额度去重、清理、恢复时间和写入失败重试。各协议额度用例验证从模拟模型用量到额度再到 API 拒绝。 |
 | `core`、`history`、`notify` | `integration.notify.chat` 用隔离 MySQL 测试库的约束验证首段进度写入、生成途中写入、额度拒绝后的终态写入、续写状态恢复失败、排队取消后的终态写入失败，以及进度和终态同时写入失败。断言 SSE、通知、上游行为和最终历史。 |
-| `auth`、`quota`、`notify` | `integration.notify.infra` 使用命令级 Redis ACL 验证续期与设备列表读取失败、撤销失败及部分生效、退出全部设备失败，以及已通过鉴权后的额度读取失败。 |
+| `auth`、`quota`、`notify` | `integration.notify.infra` 使用命令级 Redis ACL 验证续期与设备列表读取失败、撤销失败及部分生效、退出全部设备失败，以及已通过鉴权后的额度读取失败。SMTP 拒收密码重置确认邮件时，验证密码重置仍然生效、旧会话失效，以及通知脱敏。 |
 | `notify` | `integration.delivery.*` 验证实际 HTTP 投递及失败响应。`integration.notify.*` 检查生产进程内触发、依赖故障、投递超时、周期汇总及最终历史失败。 |
 | 浏览器 | `browser.*` 验证真实 DOM、Cookie、Nginx 预检、网络中断、存储及响应渲染。 |
 

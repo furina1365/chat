@@ -22,8 +22,12 @@ class SmtpInbox(socketserver.StreamRequestHandler):
                 self.wfile.write(b"354 Send message\r\n")
                 lines = iter(self.rfile.readline, b"")
                 body = b"".join(takewhile(lambda line: line != b".\r\n", lines))
+                headers = message_from_bytes(body)
+                if self.server.rejected_subject and headers["Subject"] == self.server.rejected_subject:
+                    self.wfile.write(b"554 Message rejected by fixture\r\n")
+                    continue
                 self.server.message = body.decode()
-                recipient = message_from_bytes(body)["To"].strip("<>")
+                recipient = headers["To"].strip("<>")
                 # Test recipients are simple addresses local to this fixture.
                 if "/" not in recipient and "\\" not in recipient:
                     with tempfile.NamedTemporaryFile(dir=self.server.messages, delete=False) as message:
@@ -49,6 +53,7 @@ def tls_inbox(root):
         server.socket = tls.wrap_socket(server.socket, server_side=True)
         server.messages = root / "inbox"
         server.messages.mkdir()
+        server.rejected_subject = None
         server.certificate = certificate
         with fixture(server) as inbox:
             yield inbox

@@ -386,8 +386,12 @@ class InfraFixture(NativeFixture):
             if "/" in recipient or "\\" in recipient:
                 raise ValueError("invalid fixture recipient")
             return (self.smtp.messages / recipient).read_text()
+        if action == "reject_password_notice":
+            self.smtp.rejected_subject = "Password changed"
+            return {}
         if action == "start":
             self.close()
+            self.smtp.rejected_subject = None
             self.siteverify.set_cut_redis(None)
             self.model.set_on_request(None)
             for proxy in self.proxies.values():

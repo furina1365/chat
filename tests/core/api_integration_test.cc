@@ -1,6 +1,10 @@
 #include "ServerConfig.hpp"
+#include "auth/Auth.hpp"
+#include "core/src/Api.hpp"
 #include "db/src/Support.hpp"
 #include "support/http_client.hpp"
+#include "support/http_response_test_peer.hpp"
+#include "support/notification_test_peer.hpp"
 
 #include <gtest/gtest.h>
 
@@ -41,14 +45,52 @@ Response Login(Session &session, const std::string &name, const std::string &sec
   return response;
 }
 
-db::MySqlConfig FixtureMySql()
+ServerConfig FixtureConfig()
 {
   const auto *path = std::getenv("CHAT_TEST_CONFIG");
   if (!path) throw std::runtime_error("CHAT_TEST_CONFIG is required for SQL fixtures");
-  auto config = LoadServerConfig(path).mysql;
-  if (config.database.rfind("chatregression_", 0) != 0)
+  auto config = LoadServerConfig(path);
+  if (config.mysql.database.rfind("chatregression_", 0) != 0)
     throw std::runtime_error("SQL fixtures require an isolated regression database");
   return config;
+}
+
+TEST(ApiHttp, RejectsAnUnavailableWorkerAndReportsTheRouteWithoutItsQuery)
+{
+  const auto config = FixtureConfig();
+  db::MySql mysql(config.mysql);
+  db::Redis redis(config.redis);
+  auth::Auth auth(mysql, redis, config.auth);
+  notify::Service notifications({}, "localhost", 8080);
+  auto channel = std::make_unique<notify::RecordingChannel>();
+  auto *recording = channel.get();
+  notify::ServiceTestPeer::UseChannels(notifications, nullptr, std::move(channel), nullptr);
+  chat::AuthHttpConfig http;
+  http.notifications = &notifications;
+  int submissions = 0;
+  const auto handle = chat::ApiHandler(auth, [&](auto) {
+    ++submissions;
+    return false;
+  }, http, chat::Access::Public, [](const auto &, const auto &, const auto &) {
+    ADD_FAILURE() << "Rejected task ran the handler";
+  });
+  const auto response = std::make_shared<HttpResponse>();
+  HttpResponseTestPeer::SetWake(*response);
+  handle({"GET", "/api/models?private=detail", {}, {}}, response);
+  const auto wire = HttpResponseTestPeer::Output(*response);
+  EXPECT_EQ(submissions, 1);
+  EXPECT_EQ(wire.rfind("HTTP/1.1 503 Service Unavailable\r\n", 0), 0U);
+  const auto separator = wire.find("\r\n\r\n");
+  ASSERT_NE(separator, wire.npos);
+  EXPECT_EQ(json::parse(wire.substr(separator + 4)).at("code"), "busy");
+
+  notify::ServiceTestPeer::ProcessPending(notifications);
+  ASSERT_EQ(recording->alerts.size(), 1U);
+  const auto &event = recording->alerts.front().event;
+  EXPECT_EQ(event.event_code, "worker_queue_full");
+  EXPECT_EQ(event.http_method, "GET");
+  EXPECT_EQ(event.http_path, "/api/models");
+  EXPECT_EQ(event.http_status, 503);
 }
 
 class AdminHttp : public testing::Test
@@ -101,7 +143,7 @@ TEST_F(AdminHttp, KeepsUserSessionsSeparateAndRevokesTheAdminSessionOnLogout)
 
 TEST_F(AdminHttp, PaginatesSearchResultsByDescendingIdAndValidatesSearchInput)
 {
-  db::MySql mysql(FixtureMySql());
+  db::MySql mysql(FixtureConfig().mysql);
   auto connection = db::Take(mysql.Acquire());
   db::Take(connection.Begin());
   for (int index = 0; index < 52; ++index)
@@ -411,7 +453,7 @@ TEST(ChatHttp, ListsOnlyOwnedConversationsAndUsesTheIdToBreakCursorTies)
   const auto old = create(owner, "older conversation");
   create(outsider, "excluded conversation");
 
-  db::MySql mysql(FixtureMySql());
+  db::MySql mysql(FixtureConfig().mysql);
   auto connection = db::Take(mysql.Acquire());
   constexpr std::int64_t tie_timestamp = 1710000000000LL;
   const auto set_time = [&](const std::string &id, std::int64_t time) {

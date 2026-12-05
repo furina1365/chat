@@ -304,6 +304,49 @@ TEST_F(InfraTest, ReportsSmtpFailuresWithoutPayloadsAndIgnoresUnconfiguredSmtp)
   NoAlert();
 }
 
+TEST_F(InfraTest, PasswordResetStaysCommittedWhenTheConfirmationEmailFails)
+{
+  auto user = StartService({{"smtp", true}});
+  constexpr auto recipient = "reset-notice@example.test";
+  const auto read_mail = [&] {
+    return Control({{"action", "mail"}, {"recipient", recipient}}).get<std::string>();
+  };
+  const std::string marker = "您的验证码：";
+  const auto registration = Register(user, "infra_smtp_reset", {{"email", recipient}});
+  ASSERT_EQ(registration.status, 201);
+  ASSERT_EQ(registration.Json().at("email_delivery"), "sent");
+  const auto binding_mail = read_mail();
+  const auto binding_code = binding_mail.find(marker);
+  ASSERT_NE(binding_code, binding_mail.npos);
+  ASSERT_EQ(user.Post("/api/auth/password/verify", {{"password", password}}).status, 200);
+  ASSERT_EQ(user.Post("/api/auth/email/bind",
+      {{"email", recipient}, {"code", binding_mail.substr(binding_code + marker.size(), 6)}}).status, 200);
+
+  auto anonymous = user;
+  anonymous.SaveCookie(Response{});
+  ASSERT_EQ(anonymous.Post("/api/auth/password/forgot", {{"email", recipient}}).status, 202);
+  std::string reset_mail;
+  ASSERT_TRUE(Wait([&] {
+    reset_mail = read_mail();
+    return reset_mail.find("重置密码") != reset_mail.npos;
+  }, 5s));
+  const auto reset_code_at = reset_mail.find(marker);
+  ASSERT_NE(reset_code_at, reset_mail.npos);
+  const auto reset_code = reset_mail.substr(reset_code_at + marker.size(), 6);
+  Control({{"action", "reject_password_notice"}});
+  const auto reset = anonymous.Post("/api/auth/password/reset",
+      {{"email", recipient}, {"code", reset_code}, {"new_password", next_password}});
+  ASSERT_EQ(reset.status, 200) << reset.body;
+  const auto notice = Alert("warning", "auth / email_delivery_failed", "backend/auth/src/Mailer.cc:",
+                            "POST /api/auth/password/reset");
+  for (const std::string &sensitive : {std::string(recipient), std::string(next_password), reset_code})
+    EXPECT_EQ(notice.find(sensitive), notice.npos);
+  ExpectCode(user.Get("/api/auth/me"), 401, {"unauthenticated"});
+  ExpectCode(anonymous.Post("/api/auth/login", {{"identifier", recipient}, {"password", password}}),
+             401, {"invalid_credentials"});
+  EXPECT_EQ(anonymous.Post("/api/auth/login", {{"identifier", recipient}, {"password", next_password}}).status, 200);
+}
+
 TEST_F(InfraTest, AlertsForSiteQuotaAndRedisButNotPersonalQuotaOrOrdinaryClientErrors)
 {
   auto user = StartService({{"server", {{"personal_token_quota", 20}, {"site_token_quota", 40}}},
