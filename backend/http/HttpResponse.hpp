@@ -27,6 +27,8 @@ private:
   friend class HttpConnection;
   friend class HttpResponseTestPeer;
   enum class Frame { Data, StreamStart, Final };
+  void SetKeepAlive(bool keep_alive);
+  bool IsStreamingActive() const;
   bool Push(std::string text, Frame frame = Frame::Data);
   bool Heartbeat(bool when_empty = false);
   void Cancel();
@@ -35,7 +37,7 @@ private:
   std::deque<std::string> output_;
   std::string headers_;
   std::size_t queued_ = 0, offset_ = 0;
-  bool finished_ = false, notified_ = false, overloaded_ = false, streaming_ = false;
+  bool finished_ = false, notified_ = false, overloaded_ = false, streaming_ = false, keep_alive_ = false;
   std::shared_ptr<std::atomic<bool>> cancel_ = std::make_shared<std::atomic<bool>>(false);
   std::function<void()> cancel_handler_;
   std::function<void()> wake_;

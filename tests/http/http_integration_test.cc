@@ -36,13 +36,28 @@ std::uint16_t TestPort()
 
 chat::test::Response Request(std::string_view bytes, bool fragment = false, bool half_close = false)
 {
-  return chat::test::RequestRaw(TestPort(), bytes, fragment, half_close);
+  chat::test::StreamingHttpConnection peer(TestPort(), 5);
+  if (fragment)
+  {
+    const int no_delay = 1;
+    chat::test::raw::CheckSocketCall(setsockopt(peer.Fd(), IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay)),
+                                    "set TCP_NODELAY");
+    for (const char &byte : bytes)
+      peer.Send(std::string_view(&byte, 1));
+  }
+  else
+    peer.Send(bytes);
+  if (half_close)
+    peer.HalfClose();
+  auto response = peer.ReadFixedResponse();
+  if (half_close || response.Header("Connection") == "close")
+    EXPECT_TRUE(peer.ReadAvailable(1).empty());
+  return response;
 }
 
-TEST(HttpServer, HTTP01_FragmentedEchoAndOneRequestPerConnection)
+TEST(HttpServer, HTTP01_FragmentedEchoAndHello)
 {
-  const auto hello = Request("GET /api/hello HTTP/1.1\r\nHost: localhost\r\n\r\n"
-                             "GET /api/hello HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  const auto hello = Request("GET /api/hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
   EXPECT_EQ(hello.status, 200);
   EXPECT_NE(hello.headers.find("\r\nConnection: close"), std::string::npos);
   EXPECT_NE(hello.headers.find("\r\nContent-Type: text/plain; charset=utf-8"), std::string::npos);

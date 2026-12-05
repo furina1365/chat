@@ -29,10 +29,13 @@ TEST(HttpParser, AssemblesRequestSplitAtEveryByte)
   {
     SCOPED_TRACE(split);
     HttpParser parser;
+    std::size_t consumed = 0;
     const std::string_view input(request);
-    EXPECT_EQ(parser.Feed(input.substr(0, split)),
+    EXPECT_EQ(parser.Feed(input.substr(0, split), consumed),
               split == request.size() ? Status::Complete : Status::NeedMore);
-    EXPECT_EQ(parser.Feed(input.substr(split)), Status::Complete);
+    EXPECT_EQ(consumed, split);
+    EXPECT_EQ(parser.Feed(input.substr(split), consumed), Status::Complete);
+    EXPECT_EQ(consumed, input.size() - split);
     EXPECT_EQ(parser.Finish(), Status::Complete);
     EXPECT_EQ(parser.request().method, "POST");
     EXPECT_EQ(parser.request().path, "/api/echo?item=1");
@@ -44,63 +47,82 @@ TEST(HttpParser, AssemblesRequestSplitAtEveryByte)
   }
 }
 
-TEST(HttpParser, AcceptsOneRequestAndIgnoresTheRemainderOfThePipeline)
+TEST(HttpParser, LeavesTheNextRequestForParsingAfterReset)
 {
   HttpParser parser;
-  EXPECT_EQ(parser.Feed("GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n"
-                        "GET /second HTTP/1.1\r\n\r\n"), Status::Complete);
-  EXPECT_EQ(parser.Feed("GET /third HTTP/1.1\r\n\r\n"), Status::Complete);
+  std::size_t consumed = 0;
+  const std::string_view first = "POST /first HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\nx";
+  const std::string_view second = "GET /second HTTP/1.1\r\nConnection: close\r\n\r\n";
+  const auto batch = std::string(first) + std::string(second);
+  ASSERT_EQ(parser.Feed(batch, consumed), Status::Complete);
+  ASSERT_EQ(consumed, first.size());
+  auto pending = std::string_view(batch).substr(consumed);
   EXPECT_EQ(parser.request().path, "/first");
+  EXPECT_EQ(parser.request().body, "x");
+  EXPECT_TRUE(parser.shouldKeepAlive());
+
+  EXPECT_EQ(parser.Feed(pending, consumed), Status::Complete);
+  EXPECT_EQ(consumed, 0u);
+  parser.Reset();
+  EXPECT_TRUE(parser.empty());
+  ASSERT_EQ(parser.Feed(pending, consumed), Status::Complete);
+  EXPECT_EQ(consumed, second.size());
+  EXPECT_EQ(parser.request().method, "GET");
+  EXPECT_EQ(parser.request().path, "/second");
   EXPECT_TRUE(parser.request().body.empty());
+  EXPECT_FALSE(parser.shouldKeepAlive());
 }
 
 TEST(HttpParser, CountsOnlyHeaderBytesAgainstTheHeaderLimit)
 {
   constexpr std::size_t limit = 16388;
+  std::size_t consumed = 0;
   HttpParser exact;
-  EXPECT_EQ(exact.Feed(HeaderWithSize(limit)), Status::Complete);
+  EXPECT_EQ(exact.Feed(HeaderWithSize(limit), consumed), Status::Complete);
 
   HttpParser excessive;
   const auto input = HeaderWithSize(limit + 1);
-  EXPECT_EQ(excessive.Feed(std::string_view(input).substr(0, limit - 1)), Status::NeedMore);
-  EXPECT_EQ(excessive.Feed(std::string_view(input).substr(limit - 1)), Status::Error);
+  EXPECT_EQ(excessive.Feed(std::string_view(input).substr(0, limit - 1), consumed), Status::NeedMore);
+  EXPECT_EQ(excessive.Feed(std::string_view(input).substr(limit - 1), consumed), Status::Error);
   EXPECT_EQ(excessive.errorStatus(), 431);
 
   const std::string prefix = "POST / HTTP/1.1\r\nContent-Length: 1\r\nX-Padding: ";
   const std::string headers = prefix + std::string(limit - prefix.size() - 4, 'x') + "\r\n\r\n";
   HttpParser body_at_boundary;
-  EXPECT_EQ(body_at_boundary.Feed(headers + "y"), Status::Complete);
+  EXPECT_EQ(body_at_boundary.Feed(headers + "y", consumed), Status::Complete);
   EXPECT_EQ(body_at_boundary.request().body, "y");
 }
 
 TEST(HttpParser, AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt)
 {
+  std::size_t consumed = 0;
   HttpParser exact;
-  EXPECT_EQ(exact.Feed("POST / HTTP/1.1\r\nContent-Length: 262144\r\n\r\n"), Status::NeedMore);
+  EXPECT_EQ(exact.Feed("POST / HTTP/1.1\r\nContent-Length: 262144\r\n\r\n", consumed), Status::NeedMore);
   const std::string body(262144, 'b');
-  EXPECT_EQ(exact.Feed(body), Status::Complete);
+  EXPECT_EQ(exact.Feed(body, consumed), Status::Complete);
   EXPECT_EQ(exact.request().body, body);
 
   HttpParser excessive;
-  EXPECT_EQ(excessive.Feed("POST / HTTP/1.1\r\nContent-Length: 262145\r\n\r\n"), Status::Error);
+  EXPECT_EQ(excessive.Feed("POST / HTTP/1.1\r\nContent-Length: 262145\r\n\r\n", consumed), Status::Error);
   EXPECT_EQ(excessive.errorStatus(), 413);
   EXPECT_TRUE(excessive.request().body.empty());
 }
 
 TEST(HttpParser, DistinguishesAnIncompleteHeaderFromAnIncompleteBodyOnEof)
 {
+  std::size_t consumed = 0;
   HttpParser partial_header;
-  EXPECT_EQ(partial_header.Feed("GET / HTTP/1.1\r\nHost: local\r\n"), Status::NeedMore);
+  EXPECT_EQ(partial_header.Feed("GET / HTTP/1.1\r\nHost: local\r\n", consumed), Status::NeedMore);
   EXPECT_EQ(partial_header.Finish(), Status::Error);
   EXPECT_EQ(partial_header.errorStatus(), 400);
   EXPECT_STREQ(partial_header.errorMessage(), "请求头不完整。");
 
   HttpParser partial_body;
-  EXPECT_EQ(partial_body.Feed("POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\na"), Status::NeedMore);
+  EXPECT_EQ(partial_body.Feed("POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\na", consumed), Status::NeedMore);
   EXPECT_EQ(partial_body.Finish(), Status::Error);
   EXPECT_EQ(partial_body.errorStatus(), 400);
   EXPECT_STREQ(partial_body.errorMessage(), "请求体不完整。");
-  EXPECT_EQ(partial_body.Feed("b"), Status::Error);
+  EXPECT_EQ(partial_body.Feed("b", consumed), Status::Error);
   EXPECT_EQ(partial_body.Finish(), Status::Error);
 }
 
@@ -124,7 +146,8 @@ TEST(HttpParser, RejectsRequestsOutsideTheSupportedHttpFraming)
   {
     SCOPED_TRACE(request);
     HttpParser parser;
-    EXPECT_EQ(parser.Feed(request), Status::Error);
+    std::size_t consumed = 0;
+    EXPECT_EQ(parser.Feed(request, consumed), Status::Error);
     EXPECT_EQ(parser.errorStatus(), status);
     EXPECT_NE(parser.errorMessage()[0], '\0');
   }
@@ -133,7 +156,8 @@ TEST(HttpParser, RejectsRequestsOutsideTheSupportedHttpFraming)
 TEST(HttpParser, AcceptsAnExplicitlyEmptyPost)
 {
   HttpParser parser;
-  EXPECT_EQ(parser.Feed("POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n"), Status::Complete);
+  std::size_t consumed = 0;
+  EXPECT_EQ(parser.Feed("POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n", consumed), Status::Complete);
   EXPECT_TRUE(parser.request().body.empty());
 }
 
@@ -195,6 +219,9 @@ TEST(HttpResponse, ValidatesHeadersBeforeAddingThem)
   EXPECT_THROW(response.SetHeader("X-Test:", "value"), std::invalid_argument);
   EXPECT_THROW(response.SetHeader("X-Test", "one\rtwo"), std::invalid_argument);
   EXPECT_THROW(response.SetHeader("X-Test", "one\ntwo"), std::invalid_argument);
+  EXPECT_THROW(response.SetHeader("cOnNeCtIoN", "close"), std::invalid_argument);
+  EXPECT_THROW(response.SetHeader("content-length", "1"), std::invalid_argument);
+  EXPECT_THROW(response.SetHeader("Transfer-Encoding", "chunked"), std::invalid_argument);
 }
 
 TEST(HttpResponse, RejectsOversizedNonterminalOutputAndMarksOverload)
@@ -228,11 +255,14 @@ TEST(HttpResponse, CoalescesWakeupsAndEndsStreamingErrorsWithTheTerminatingChunk
   int wakes = 0;
   HttpResponseTestPeer::SetWake(response, [&] { ++wakes; });
   EXPECT_FALSE(HttpResponseTestPeer::Heartbeat(response));
+  HttpResponseTestPeer::SetKeepAlive(response, true);
   response.StartStream();
+  EXPECT_TRUE(HttpResponseTestPeer::IsStreamingActive(response));
   EXPECT_FALSE(HttpResponseTestPeer::Heartbeat(response, true));
   EXPECT_TRUE(HttpResponseTestPeer::Heartbeat(response));
   ASSERT_TRUE(response.SendEvent("delta", "{}"));
   response.Reply("503 Service Unavailable", "{}");
+  EXPECT_FALSE(HttpResponseTestPeer::IsStreamingActive(response));
   EXPECT_FALSE(HttpResponseTestPeer::Heartbeat(response));
   EXPECT_FALSE(response.SendEvent("late", "{}"));
   EXPECT_EQ(wakes, 1);
@@ -245,6 +275,19 @@ TEST(HttpResponse, CoalescesWakeupsAndEndsStreamingErrorsWithTheTerminatingChunk
             "17\r\nevent: delta\ndata: {}\n\n\r\n"
             "17\r\nevent: error\ndata: {}\n\n\r\n"
             "0\r\n\r\n");
+}
+
+TEST(HttpResponse, KeepsConnectionsOpenAndOmitsFramingForNoContent)
+{
+  HttpResponse response;
+  HttpResponseTestPeer::SetWake(response);
+  HttpResponseTestPeer::SetKeepAlive(response, true);
+  response.Reply("204 No Content", "discarded");
+  const auto wire = HttpResponseTestPeer::Output(response);
+  EXPECT_EQ(wire.rfind("HTTP/1.1 204 No Content\r\n", 0), 0u);
+  EXPECT_EQ(wire.find("Content-Length"), wire.npos);
+  EXPECT_EQ(wire.find("Connection"), wire.npos);
+  EXPECT_EQ(wire.find("\r\n\r\n"), wire.size() - 4);
 }
 
 TEST(HttpResponse, QueuesAnIdleHeartbeatOnlyAfterPendingOutputDrains)

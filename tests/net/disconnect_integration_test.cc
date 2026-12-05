@@ -190,9 +190,9 @@ protected:
 
   void ExpectReply(StreamingHttpConnection &connection) const
   {
-    const auto response = connection.ReadHeaders();
+    const auto response = connection.ReadFixedResponse();
     ASSERT_EQ(response.status, 200);
-    const auto body = Json::parse(connection.ReadUntilClose());
+    const auto body = response.Json();
     EXPECT_EQ(body.at("reply"), "reply");
   }
 
@@ -423,8 +423,7 @@ TEST_F(Disconnect, AbortFetchWhileQueuedNeverCallsModel)
   EXPECT_EQ(closed.at("status"), 0) << closed.at("stderr");
   ExpectHistory(pending, "interrupted", "");
   MarkComplete(running);
-  ASSERT_EQ(active_peer.ReadHeaders().status, 200);
-  active_peer.ReadUntilClose();
+  ExpectReply(active_peer);
   EXPECT_TRUE(Status(pending, "started_at").is_null()) << "cancelled queued fetch called upstream";
 }
 

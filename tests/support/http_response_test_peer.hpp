@@ -35,6 +35,16 @@ public:
     return response.Heartbeat(when_empty);
   }
 
+  static void SetKeepAlive(HttpResponse &response, bool keep_alive)
+  {
+    response.SetKeepAlive(keep_alive);
+  }
+
+  static bool IsStreamingActive(const HttpResponse &response)
+  {
+    return response.IsStreamingActive();
+  }
+
   static void Cancel(HttpResponse &response)
   {
     response.Cancel();

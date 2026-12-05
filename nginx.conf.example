@@ -1,3 +1,11 @@
+upstream chat_backend {
+    server 127.0.0.1:53411;
+    keepalive 64;
+    # Keep proxy idle timeout shorter than backend kIdleTimeout (60s in Release)
+    # to avoid upstream closing a pooled connection concurrently with reuse.
+    keepalive_timeout 50s;
+}
+
 server {
     listen 80;
     server_name chat.example.com;
@@ -10,7 +18,7 @@ server {
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript image/svg+xml;
 
     location / {
-        proxy_pass http://127.0.0.1:53411;
+        proxy_pass http://chat_backend;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;

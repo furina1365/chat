@@ -87,6 +87,20 @@ public:
     return response;
   }
 
+  Response ReadFixedResponse()
+  {
+    auto response = ReadHeaders();
+    if (response.status == 204)
+      return response;
+    const auto length = response.Header("Content-Length");
+    std::size_t count = 0;
+    const auto parsed = std::from_chars(length.data(), length.data() + length.size(), count);
+    if (parsed.ec != std::errc{} || parsed.ptr != length.data() + length.size() || count > 5 * 1024 * 1024)
+      throw std::runtime_error("invalid Content-Length in test response: " + response.headers);
+    response.body = Read(count);
+    return response;
+  }
+
   std::string ReadLine()
   {
     auto delimiter = pending_.find("\r\n");
@@ -118,14 +132,6 @@ public:
     return Take(std::min(maximum, pending_.size()));
   }
 
-  std::string ReadUntilClose()
-  {
-    while (Receive())
-      if (pending_.size() > 5 * 1024 * 1024)
-        throw std::runtime_error("HTTP integration response exceeds its test limit");
-    return std::exchange(pending_, {});
-  }
-
 private:
   bool Receive()
   {
@@ -151,9 +157,10 @@ private:
 class SseReader
 {
 public:
-  explicit SseReader(StreamingHttpConnection &connection) : connection_(connection)
+  explicit SseReader(StreamingHttpConnection &connection) : SseReader(connection, connection.ReadHeaders()) {}
+
+  SseReader(StreamingHttpConnection &connection, const Response &response) : connection_(connection)
   {
-    const auto response = connection_.ReadHeaders();
     if (response.status != 200 || response.Header("Transfer-Encoding") != "chunked" ||
         response.Header("Content-Type").compare(0, 17, "text/event-stream") != 0)
       throw std::runtime_error("expected HTTP 200 with a chunked SSE body. Got: " + response.headers);

@@ -11,6 +11,7 @@
 | `test-sse-http-framing.py` | `integration.http.sse_framing` |
 | `test-server-safe-defaults.py` | `integration.http.safe_defaults` |
 | `test-sse-idle-timeout.py` | `integration.net.sse_idle` |
+| `test-http-keepalive.py` | `integration.http.keepalive`；空闲关闭由 `integration.http.keepalive_idle` 验证 |
 | `test-client-disconnect-cancel.py` | `integration.net.disconnect` |
 | `test-generation-lease.py` | `integration.history.generation_lease` |
 | `test-first-stream-output.py` | `integration.chat.first_output` |
@@ -65,6 +66,7 @@
 | AI-01–02 | 新增 `unit.SseParserTest.*`，覆盖拆包、换行、UTF-8、BOM、多行与注释 | |
 | AI-03–05 | 新增 `integration.protocol.*`；`integration.chat.first_output`、`integration.chat.stream_limits`、`integration.net.sse_idle` | |
 | HTTP-01–04 | 新增 `unit.HttpParser.*`、`integration.http.transport`；`integration.http.sse_framing` | |
+| HTTP-05 | `unit.HttpParser.LeavesTheNextRequestForParsingAfterReset` 与 `integration.http.keepalive` 验证流水线、两端缓冲背压、连接关闭条件及同连接复用；`integration.http.keepalive_idle` 验证空闲回收 | |
 | SEC-01–03 | 新增 `integration.core.api` 验证请求保护、预检、JSON 字段和 no-store；`browser.proxy_origin` 使用已登录浏览器验证允许来源的带 Cookie 请求 | |
 | SEC-04–05 | 新增 `integration.core.api` 验证配置文件不可读；`integration.notify.*` 验证脱敏 | 存储、静态文件路径与字段边界的其余场景 |
 | SEC-06 | 新增 `integration.core.api` 验证同源提示、显式允许来源与跨源拒绝 | `browser.proxy_origin` 验证真实 Nginx 上的 HTTP、HTTPS、Host 重写及跨源拒绝 |
@@ -123,7 +125,7 @@
 
 ## 单测覆盖记录
 
-GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 244 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 245 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
@@ -131,16 +133,16 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 | ai | 736/900 (81.8%) | 1297/1688 (76.8%) | 736/900 (81.8%) | 1297/1688 (76.8%) |
 | auth | 218/804 (27.1%) | 414/1841 (22.5%) | 218/812 (26.8%) | 414/1856 (22.3%) |
 | common | 57/60 (95.0%) | 47/61 (77.0%) | 57/60 (95.0%) | 47/64 (73.4%) |
-| core | 857/1490 (57.5%) | 1131/3098 (36.5%) | 857/1490 (57.5%) | 1131/3098 (36.5%) |
+| core | 857/1490 (57.5%) | 1131/3098 (36.5%) | 857/1490 (57.5%) | 1132/3098 (36.5%) |
 | db | 190/393 (48.3%) | 226/477 (47.4%) | 190/393 (48.3%) | 226/477 (47.4%) |
 | history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/498 (21.3%) | 237/1121 (21.1%) |
-| http | 183/289 (63.3%) | 172/302 (57.0%) | 183/289 (63.3%) | 172/302 (57.0%) |
+| http | 243/413 (58.8%) | 211/443 (47.6%) | 243/413 (58.8%) | 211/443 (47.6%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
 | net | 486/856 (56.8%) | 313/580 (54.0%) | 486/825 (58.9%) | 313/632 (49.5%) |
 | notify | 440/519 (84.8%) | 563/720 (78.2%) | 440/519 (84.8%) | 563/720 (78.2%) |
-| quota | 107/112 (95.5%) | 137/158 (86.7%) | 107/112 (95.5%) | 137/158 (86.7%) |
+| quota | 107/112 (95.5%) | 137/158 (86.7%) | 107/112 (95.5%) | 136/158 (86.1%) |
 
-[集成用例覆盖归属命令](testing.md#集成用例覆盖归属)的清单涵盖 76 项 Proactor 集成入口。单测未命中的源码行中，2462 行关联到了具体集成入口，另有 90 行在这两类测试中均未命中。
+[集成用例覆盖归属命令](testing.md#集成用例覆盖归属)逐项运行 Proactor 集成入口，为单测未命中的源码行列出命中的集成用例，并汇总两类测试均未命中的行。
 
 ### 剩余核对
 

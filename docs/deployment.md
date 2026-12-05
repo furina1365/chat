@@ -312,11 +312,11 @@ sudo systemctl status chat.service
 
 同机 Nginx 部署可省略 `server.host`，或显式设置为 `127.0.0.1`。生产部署保持 `server.enable_test_routes` 关闭。
 
-仓库提供开箱即用的 [`nginx.conf.example`](../nginx.conf.example)，已为 SSE 流式输出关闭代理缓冲（`proxy_buffering off`、`proxy_cache off`）并放宽读取超时（`proxy_read_timeout 300s`），同时默认开启面向前端静态资源与 JSON 响应的 Gzip 压缩（`gzip_proxied any`、`gzip_comp_level 2`、`gzip_min_length 256`；`gzip_types` 不包含 `text/event-stream`，不影响 SSE 实时推送）：
+仓库提供开箱即用的 [`nginx.conf.example`](../nginx.conf.example)，通过 `upstream chat_backend` 开启到后端的 HTTP/1.1 Keep-Alive 长连接池（`keepalive 64;`、`keepalive_timeout 50s;`，短于后端 Release 默认的 60 秒空闲超时以规避并发复用的竞态；配合 `proxy_http_version 1.1` 与 `proxy_set_header Connection ""`），已为 SSE 流式输出关闭代理缓冲（`proxy_buffering off`、`proxy_cache off`）并放宽读取超时（`proxy_read_timeout 300s`），同时默认开启面向前端静态资源与 JSON 响应的 Gzip 压缩（`gzip_proxied any`、`gzip_comp_level 2`、`gzip_min_length 256`；`gzip_types` 不包含 `text/event-stream`，不影响 SSE 实时推送）：
 
 ```bash
 cp -n nginx.conf.example nginx.conf
-# 将 server_name 修改为你的域名，确认 proxy_pass 指向 http://127.0.0.1:53411
+# 将 server_name 修改为你的域名，确认 upstream chat_backend 指向 127.0.0.1:53411
 nano nginx.conf
 
 sudo cp nginx.conf /etc/nginx/conf.d/chat.conf

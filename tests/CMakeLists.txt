@@ -134,11 +134,16 @@ chat_python_test(integration.ai.thinking_effort "integration;ai" 150 tests.ai.se
   --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_model_api_tests>"
   --gtest_filter=ModelApiTest.AdvertisesThinkingEffortOnlyForSupportedModelAndProtocolPairs:ModelApiTest.SendsDefaultAndExplicitThinkingEffortAndPreservesOtherModels:ModelApiTest.RejectsInvalidOrUnsupportedThinkingBeforePersistingOrCallingUpstream)
 
-chat_test_executable(chat_http_tests http/http_integration_test.cc http/sse_framing_integration_test.cc)
+chat_test_executable(chat_http_tests
+  http/http_integration_test.cc http/keepalive_integration_test.cc http/sse_framing_integration_test.cc)
 chat_python_test(integration.http.transport "integration;http" 150 tests.support.run_with_server
   --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_http_tests>" --gtest_filter=HttpServer.*)
 chat_python_test(integration.http.sse_framing "integration;http" 30 tests.support.gtest
   "$<TARGET_FILE:chat_http_tests>" --gtest_filter=SseHttpFraming.*)
+chat_python_test(integration.http.keepalive "integration;http" 120 tests.http.keepalive_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_http_tests>" "HttpKeepAlive.*")
+chat_python_test(integration.http.keepalive_idle "integration;http" 120 tests.http.keepalive_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_http_tests>" "HttpKeepAliveIdle.*")
 
 chat_test_executable(chat_startup_tests http/startup_integration_test.cc)
 chat_python_test(integration.config.startup "integration;config" 150 tests.support.run_with_server
