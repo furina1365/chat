@@ -5,21 +5,66 @@
 #include "net/src/common/Codec.hpp"
 #include "net/src/common/LoopBase.hpp"
 #include "net/src/common/LoopThreadPool.hpp"
+#include "net/src/common/Socket.hpp"
 
 #include <gtest/gtest.h>
 
 #include <arpa/inet.h>
 #include <climits>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <sys/resource.h>
 #include <vector>
 
 namespace
 {
+TEST(SocketDeathTest, ReturnsInvalidSocketsWhenTheProcessCannotAllocateDescriptors)
+{
+  EXPECT_EXIT({
+    const InetAddress loopback(0, "127.0.0.1");
+    if (!loopback.IsValid()) std::_Exit(2);
+    struct rlimit limit{};
+    if (getrlimit(RLIMIT_NOFILE, &limit) != 0) std::_Exit(2);
+    limit.rlim_cur = 0;
+    if (setrlimit(RLIMIT_NOFILE, &limit) != 0) std::_Exit(2);
+
+    bool connected = true;
+    const auto listener = Socket::CreateListen(loopback);
+    const auto blocking = Socket::CreateConnect(loopback);
+    const auto nonblocking = Socket::CreateNonBlockingConnect(loopback, connected);
+    const bool rejected = listener.fd() < 0 && blocking.fd() < 0 && nonblocking.fd() < 0 && !connected;
+    std::_Exit(rejected ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "socket:");
+}
+
+TEST(SocketTest, ReportsFailuresReadingAndSettingDescriptorFlags)
+{
+  Socket invalid;
+  EXPECT_EQ(invalid.SetNonBlocking(), -1);
+
+  Socket path(open("/dev/null", O_PATH | O_CLOEXEC));
+  ASSERT_GE(path.fd(), 0);
+  ASSERT_GE(fcntl(path.fd(), F_GETFL), 0);
+  EXPECT_EQ(path.SetNonBlocking(), -1);
+}
+
+TEST(SocketTest, MoveAssignmentClosesTheOldDescriptorAndTransfersOwnership)
+{
+  int pair[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair), 0);
+  Socket target(pair[0]), source(pair[1]);
+  target = std::move(source);
+  EXPECT_EQ(source.fd(), -1);
+  EXPECT_EQ(target.fd(), pair[1]);
+  EXPECT_EQ(fcntl(pair[0], F_GETFD), -1);
+  EXPECT_GE(fcntl(target.fd(), F_GETFD), 0);
+}
+
 std::string_view Readable(const Buffer &buffer)
 {
   return buffer.peek() ? std::string_view(buffer.peek(), buffer.readableBytes()) : std::string_view{};

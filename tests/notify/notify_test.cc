@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <ctime>
+#include <map>
 
 namespace
 {
@@ -242,6 +243,55 @@ TEST(NotificationServiceTest, GroupsRepeatedAlertsAndRollsSummaryCountersForward
   EXPECT_EQ(window.top_entries[1].extra_key, "GET /api/me");
   ServiceTestPeer::AdvanceSummary(service);
   EXPECT_EQ(summary_out->summaries.size(), 1U);
+}
+
+TEST(NotificationServiceTest, SummarizesPartiallyAnnotatedEventsWithoutQueryStrings)
+{
+  Service service(Config{}, "localhost", 8080);
+  auto summary = std::make_unique<RecordingChannel>();
+  auto *output = summary.get();
+  ServiceTestPeer::UseChannels(service, nullptr, nullptr, std::move(summary));
+
+  Event provider;
+  provider.severity = Severity::Critical;
+  provider.event_code = "provider_only";
+  provider.provider = "provider";
+  service.Report(provider);
+
+  Event model;
+  model.event_code = "model_only";
+  model.model = "model";
+  service.Report(model);
+
+  Event route;
+  route.event_code = "path_only";
+  route.http_path = "/api/chat?detail=first";
+  service.Report(route);
+  route.http_path = "/api/chat?detail=second";
+  service.Report(route);
+
+  Event method;
+  method.event_code = "method_only";
+  method.http_method = "POST";
+  service.Report(method);
+
+  Event unannotated;
+  unannotated.event_code = "no_annotation";
+  service.Report(unannotated);
+  ServiceTestPeer::ProcessPending(service);
+  ServiceTestPeer::AdvanceSummary(service);
+
+  ASSERT_EQ(output->summaries.size(), 1U);
+  const auto &entries = output->summaries.front().top_entries;
+  ASSERT_EQ(entries.size(), 5U);
+  EXPECT_EQ(entries[0].event_code, "path_only");
+  EXPECT_EQ(entries[0].count, 2U);
+  EXPECT_EQ(entries[1].event_code, "provider_only");
+  std::map<std::string, std::string> keys;
+  for (const auto &entry : entries)
+    keys.emplace(entry.event_code, entry.extra_key);
+  EXPECT_EQ(keys, (std::map<std::string, std::string>{{"provider_only", "provider"}, {"model_only", "model"},
+      {"path_only", "/api/chat"}, {"method_only", "POST"}, {"no_annotation", ""}}));
 }
 
 TEST(NotificationServiceTest, KeepsOnlyTheTopBucketsAndReportsQueueAndTrackingOverflow)
