@@ -86,7 +86,7 @@
 | `main`、`net` | `integration.config.startup` 检查命令行错误、地址绑定、端口占用、启动依赖及 io_uring 初始化。单独验证后台管理和续写迁移缺失时，进程提示执行对应 SQL。`integration.http.safe_defaults` 检查测试路由开关和进程报告的网络后端。 |
 | `ai` | `integration.protocol.*` 使用回环上游验证 libcurl HTTP 状态、超时、传输回调和协议收尾。验证续写保留网关路径，并在消费者抛异常时停止交付新内容、保留上游已报告的用量。`integration.ai.context_limit` 和 `integration.ai.thinking_effort` 检查真实 HTTP 请求流转到上游及失败历史。 |
 | `core` | `integration.chat.*` 用真实 HTTP、模拟上游与数据库验证首段、截断、停止、重放与续写结果。 |
-| `auth`、`core` | `integration.core.api` 验证账户写入、改名后保留设备会话、密码变更、会话失效、设备撤销及同更新时间的对话列表分页。业务队列拒绝请求时，验证 HTTP 503 及告警中去掉查询参数的路径。`integration.core.multi_instance` 验证两进程使用同一 MySQL 和 Redis。 |
+| `auth`、`core` | `integration.core.api` 验证账户写入、改名后保留设备会话、密码变更、会话失效、设备撤销及同更新时间的对话列表分页。旧会话标识与当前 Cookie 不一致时返回 HTTP 409。业务队列拒绝请求时，验证 HTTP 503 及告警中去掉查询参数的路径。`integration.core.multi_instance` 验证两进程使用同一 MySQL 和 Redis。 |
 | `auth`、`core` | `integration.auth.admin_accounts` 验证管理会话隔离、用户搜索与分页、账号停用与恢复、改名及全设备退出。 |
 | `auth` | `integration.auth.login_window`、`integration.auth.session_expiry`、`integration.auth.account_switch` 验证 Redis 限流、续期、过期和原子会话切换。会话切换用例还验证首次写入生效但响应丢失时，Redis 脚本重放返回同一到期时间，以及重试无法确认首次结果时的显式恢复。 |
 | `auth` | `integration.auth.registration`、`integration.auth.admin_login`、`integration.auth.login`、`integration.auth.credential` 连接模拟 Siteverify 和真实 Redis，验证单次核销、短期许可、扣次和账号绑定。 |

@@ -289,6 +289,32 @@ TEST(AccountHttp, ForbidsAdministratorLoginWithoutAConfiguredPassword)
   EXPECT_TRUE(response.Header("Set-Cookie").empty());
 }
 
+TEST(AccountHttp, RejectsARequestWithAnOutdatedSessionHeaderWithoutRenewingTheCookie)
+{
+  Session previous, current;
+  const auto registered = Register(previous, "session_header_owner");
+  ASSERT_EQ(registered.status, 201) << registered.body;
+  const auto login = Login(current, "session_header_owner");
+  ASSERT_EQ(login.status, 200) << login.body;
+  const auto old_session = registered.Json().at("session_id").get<std::string>();
+  const auto current_session = login.Json().at("session_id").get<std::string>();
+  ASSERT_NE(old_session, current_session);
+  const auto cookie = login.Header("Set-Cookie");
+  ASSERT_FALSE(cookie.empty());
+  const auto credentials = "Cookie: " + cookie.substr(0, cookie.find(';'));
+
+  const auto stale = Request("GET", "/api/auth/me", std::nullopt,
+                             {credentials, "X-Chat-Session: " + old_session});
+  ExpectError(stale, 409, "session_changed");
+  EXPECT_TRUE(stale.Header("Set-Cookie").empty());
+
+  const auto accepted = Request("GET", "/api/auth/me", std::nullopt,
+                                {credentials, "X-Chat-Session: " + current_session});
+  ASSERT_EQ(accepted.status, 200) << accepted.body;
+  EXPECT_EQ(accepted.Json().at("session_id"), current_session);
+  EXPECT_FALSE(accepted.Header("Set-Cookie").empty());
+}
+
 TEST(AccountHttp, RenamingAnAccountUpdatesLoginWithoutRevokingDevices)
 {
   Session owner, second, independent;
