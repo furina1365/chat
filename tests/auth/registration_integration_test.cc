@@ -132,6 +132,18 @@ TEST_F(RegistrationTest, Configuration)
       EXPECT_NE(output.find("auth.turnstile." + field), output.npos);
       EXPECT_EQ(output.find(Env("CHAT_TEST_REGISTER_SECRET")), output.npos);
     }
+
+  for (const auto *invalid_port : {"", "0", "65536", "1234x", "private-invalid-port"})
+  {
+    SCOPED_TRACE(invalid_port);
+    const json candidate{{"config", base}, {"port", invalid_port}};
+    const auto result = Fixture("config/siteverify-port", &candidate);
+    EXPECT_EQ(result.at("status"), 1);
+    const auto output = result.at("output").get<std::string>();
+    EXPECT_NE(output.find("Invalid CHAT_TEST_SITEVERIFY_PORT"), output.npos) << output;
+    EXPECT_EQ(output.find("private-invalid-port"), output.npos);
+    EXPECT_EQ(output.find(Env("CHAT_TEST_REGISTER_SECRET")), output.npos);
+  }
 }
 
 TEST_F(RegistrationTest, Closed)

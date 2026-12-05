@@ -149,16 +149,16 @@ TEST(AuthResults, PreservesApplicationErrorsAndTranslatesDependencyOutcomes)
       {ErrorCode::Timeout, auth::ErrorCode::Timeout, "服务暂不可用，请稍后重试。", "timeout(2013)"},
       {ErrorCode::Unavailable, auth::ErrorCode::Unavailable, "服务暂不可用，请稍后重试。", "unavailable(2013)"},
   };
-  for (const auto &[input, output, message, db_code] : cases)
+  for (const auto &sample : cases)
   {
     const auto result = Guard<int>([&]() -> int {
-      throw db::Error{input, "database detail", 2013, "HY000", location, notify::ErrorOrigin::MySql};
+      throw db::Error{sample.input, "database detail", 2013, "HY000", location, notify::ErrorOrigin::MySql};
     });
     const auto &dependency_error = std::get<Error>(result);
-    EXPECT_EQ(dependency_error.code, output);
-    EXPECT_EQ(dependency_error.message, message);
-    EXPECT_EQ(dependency_error.db_code, db_code);
-    if (output == auth::ErrorCode::Conflict)
+    EXPECT_EQ(dependency_error.code, sample.output);
+    EXPECT_EQ(dependency_error.message, sample.message);
+    EXPECT_EQ(dependency_error.db_code, sample.db_code);
+    if (sample.output == auth::ErrorCode::Conflict)
     {
       EXPECT_TRUE(dependency_error.location.Empty());
       EXPECT_TRUE(dependency_error.sql_state.empty());
@@ -169,6 +169,77 @@ TEST(AuthResults, PreservesApplicationErrorsAndTranslatesDependencyOutcomes)
       EXPECT_EQ(dependency_error.origin, notify::ErrorOrigin::MySql);
       EXPECT_EQ(dependency_error.sql_state, "HY000");
     }
+  }
+}
+
+TEST(AuthRateLimit, AcceptsTheLastOperationAndRejectsTheNextOne)
+{
+  db::RedisReply reply;
+  reply.type = db::RedisReply::Type::Integer;
+  reply.integer = 3;
+  EXPECT_NO_THROW(CheckOperationLimit(reply, 3));
+
+  reply.integer = 4;
+  const auto limited = Guard<bool>([&] {
+    CheckOperationLimit(reply, 3);
+    return true;
+  });
+  const auto *error = std::get_if<Error>(&limited);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::RateLimited);
+  EXPECT_EQ(error->retry_after, std::chrono::seconds(60));
+}
+
+TEST(AuthRateLimit, ConvertsLoginDelayAndHandlesAnUnknownExpiry)
+{
+  db::RedisReply reply;
+  reply.type = db::RedisReply::Type::Integer;
+  EXPECT_NO_THROW(CheckLoginLimit(reply));
+
+  for (const auto delay : {-1, 27})
+  {
+    SCOPED_TRACE(delay);
+    reply.integer = delay;
+    const auto limited = Guard<bool>([&] {
+      CheckLoginLimit(reply);
+      return true;
+    });
+    const auto *error = std::get_if<Error>(&limited);
+    ASSERT_NE(error, nullptr);
+    EXPECT_EQ(error->code, ErrorCode::RateLimited);
+    if (delay > 0)
+    {
+      EXPECT_EQ(error->retry_after, std::chrono::seconds(27));
+      EXPECT_EQ(error->message, "操作过于频繁，请在 27 秒后重试。");
+    }
+    else
+    {
+      EXPECT_FALSE(error->retry_after);
+      EXPECT_EQ(error->message, "操作过于频繁，请稍后重试。");
+    }
+  }
+}
+
+TEST(AuthRateLimit, RejectsNonIntegerRepliesWithAServiceError)
+{
+  db::RedisReply malformed;
+  malformed.type = db::RedisReply::Type::String;
+  malformed.text = "0";
+  const auto operation = Guard<bool>([&] {
+    CheckOperationLimit(malformed, 3);
+    return true;
+  });
+  const auto login = Guard<bool>([&] {
+    CheckLoginLimit(malformed);
+    return true;
+  });
+  for (const auto *result : {&operation, &login})
+  {
+    const auto *error = std::get_if<Error>(result);
+    ASSERT_NE(error, nullptr);
+    EXPECT_EQ(error->code, ErrorCode::Internal);
+    EXPECT_EQ(error->message, "处理请求失败，请稍后重试。");
+    EXPECT_FALSE(error->retry_after);
   }
 }
 

@@ -152,15 +152,29 @@ namespace auth::detail
             TimePoint(std::chrono::milliseconds(db::Number(row, 3))),
             TimePoint(std::chrono::milliseconds(db::Number(row, 4))), db::Number(row, 6) != 0};
   }
-  inline void RateLimit(db::Redis &redis, const std::string &key, std::size_t maximum, std::chrono::seconds interval)
+  inline void CheckOperationLimit(const db::RedisReply &reply, std::size_t maximum)
   {
-    static const std::string script =
-        "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n";
-    auto reply = db::Command(redis, {"EVAL", script, "1", key, std::to_string(interval.count())});
     if (reply.type != db::RedisReply::Type::Integer)
       throw std::runtime_error("无效限流结果");
     if (reply.integer > static_cast<std::int64_t>(maximum))
       throw Error{ErrorCode::RateLimited, "操作过于频繁，请稍后重试。", std::chrono::seconds{60}};
+  }
+
+  inline void RateLimit(db::Redis &redis, const std::string &key, std::size_t maximum, std::chrono::seconds interval)
+  {
+    static const std::string script =
+        "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n";
+    CheckOperationLimit(db::Command(redis, {"EVAL", script, "1", key, std::to_string(interval.count())}), maximum);
+  }
+
+  inline void CheckLoginLimit(const db::RedisReply &reply)
+  {
+    if (reply.type != db::RedisReply::Type::Integer) throw std::runtime_error("无效限流结果");
+    if (reply.integer == 0) return;
+    if (reply.integer < 0) throw Error{ErrorCode::RateLimited, "操作过于频繁，请稍后重试。"};
+    const auto seconds = std::chrono::seconds{reply.integer};
+    throw Error{ErrorCode::RateLimited,
+                "操作过于频繁，请在 " + std::to_string(seconds.count()) + " 秒后重试。", seconds};
   }
 
   inline void LimitLogin(db::Redis &redis, const std::string &global_key, const std::string &identifier_key,
@@ -192,13 +206,7 @@ namespace auth::detail
       if global_wait < 0 or wait < 0 then return -1 end
       return math.ceil(math.max(1, global_wait, wait) / 1000)
     )";
-    const auto reply = db::Command(redis, {"EVAL", script, "2", global_key, identifier_key,
-        std::to_string(interval.count()), std::to_string(maximum), std::to_string(global_maximum)});
-    if (reply.type != db::RedisReply::Type::Integer) throw std::runtime_error("无效限流结果");
-    if (reply.integer == 0) return;
-    if (reply.integer < 0) throw Error{ErrorCode::RateLimited, "操作过于频繁，请稍后重试。"};
-    const auto seconds = std::chrono::seconds{reply.integer};
-    throw Error{ErrorCode::RateLimited,
-                "操作过于频繁，请在 " + std::to_string(seconds.count()) + " 秒后重试。", seconds};
+    CheckLoginLimit(db::Command(redis, {"EVAL", script, "2", global_key, identifier_key,
+        std::to_string(interval.count()), std::to_string(maximum), std::to_string(global_maximum)}));
   }
 } // namespace auth::detail

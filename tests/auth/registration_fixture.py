@@ -56,9 +56,13 @@ class Siteverify(BaseHTTPRequestHandler):
             except RuntimeError as error:
                 self.send_json(500, {"error": str(error)})
             return
-        if self.path == "/fixture/config":
+        if self.path in ("/fixture/config", "/fixture/config/siteverify-port"):
             candidate = json.loads(body)
-            with http.server_process(self.server.binary, candidate, env=self.server.env) as (_, process, log):
+            env = self.server.env
+            if self.path == "/fixture/config/siteverify-port":
+                env = {**env, "CHAT_TEST_SITEVERIFY_PORT": candidate["port"]}
+                candidate = candidate["config"]
+            with http.server_process(self.server.binary, candidate, env=env) as (_, process, log):
                 status = process.wait(timeout=5)
                 log.seek(0)
                 self.send_json(200, {"status": status, "output": log.read()})

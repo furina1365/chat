@@ -230,6 +230,26 @@ TEST_F(Disconnect, ResetBeforeFirstOutputReleasesUpstream)
 TEST_F(Disconnect, ResetAfterFinReleasesNonstreamUpstream)
 { ResetWhileWaiting(true); }
 
+TEST_F(Disconnect, FinAfterAPartialPipelinePreservesTheFirstReply)
+{
+  const auto turn = NewTurn("fin-with-partial-pipeline", false);
+  StreamingHttpConnection peer(port_, 3);
+  peer.SendChat(cookie_, turn.body);
+  ASSERT_TRUE(WaitForStatus(turn, "started_at"));
+  peer.Send("POST /api/echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nabc");
+  peer.HalfClose();
+  EXPECT_FALSE(WaitForStatus(turn, "released_at", 150ms));
+  MarkComplete(turn);
+
+  ASSERT_NO_FATAL_FAILURE(ExpectReply(peer));
+  const auto response = peer.ReadFixedResponse();
+  EXPECT_EQ(response.status, 400) << response.body;
+  EXPECT_EQ(response.Header("Connection"), "close");
+  EXPECT_EQ(response.Json().at("error"), "请求体不完整。");
+  EXPECT_TRUE(peer.ReadAvailable(1).empty());
+  ExpectHistory(turn, "completed", "reply");
+}
+
 TEST_F(Disconnect, FinStillAllowsReadingTheCompleteReply)
 {
   for (const auto &[stream, partial] : {std::pair{false, false}, std::pair{true, false}, std::pair{true, true}})

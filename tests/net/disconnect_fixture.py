@@ -20,6 +20,7 @@ FETCH_SCRIPT = Path(__file__).with_name("abort_fetch.mjs")
 NATIVE_CASES = {
     "first-token-rst": "ResetBeforeFirstOutputReleasesUpstream",
     "half-close-then-rst": "ResetAfterFinReleasesNonstreamUpstream",
+    "half-close-partial-pipeline": "FinAfterAPartialPipelinePreservesTheFirstReply",
     "legal-half-close": "FinStillAllowsReadingTheCompleteReply",
     "first-token-fin": "DisconnectBeforeFirstOutputReleasesUpstream",
     "first-token-abort": "AbortFetchBeforeFirstOutputReleasesUpstream",
