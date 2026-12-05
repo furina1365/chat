@@ -431,6 +431,14 @@ TEST_F(ServerStartup, CFG02_RejectsInvalidHostAndOccupiedPort)
   ExpectStartupFailure(Config(occupied.port()), "bind:");
 }
 
+TEST_F(ServerStartup, CFG02_RejectsAnUnknownOptionWithUsage)
+{
+  StartedProcess server(directory_, Json::object(), false, "--unknown-option");
+  ASSERT_EQ(server.WaitForExit(), 1) << server.Output();
+  EXPECT_EQ(server.Output(),
+            "Usage: server [--network-backend | --version] (edit config.json to configure startup)\n");
+}
+
 TEST_F(ServerStartup, CFG04_RejectsUnavailableDependenciesAndInvalidCredentials)
 {
   const auto server_port = ReservedPort().port();
@@ -461,6 +469,38 @@ TEST_F(ServerStartup, CFG04_ReportsHowToRestoreMissingHistorySchema)
                                       "Database schema is not ready; import backend/db/schema.sql first"));
   EXPECT_TRUE(std::holds_alternative<db::WriteResult>(
       connection.Execute("RENAME TABLE fixture_turn_requests TO turn_requests")));
+}
+
+TEST_F(ServerStartup, CFG04_ReportsMissingAdminAndContinuationMigrations)
+{
+  const auto fixture = LoadServerConfig(RequiredEnvironment("CHAT_TEST_CONFIG"));
+  ASSERT_EQ(fixture.mysql.database.rfind("chatregression_", 0), 0U);
+  db::MySql mysql(fixture.mysql);
+  auto acquired = mysql.Acquire();
+  ASSERT_TRUE(std::holds_alternative<db::MySql::Connection>(acquired));
+  auto &connection = std::get<db::MySql::Connection>(acquired);
+
+  struct MissingColumn
+  {
+    const char *table;
+    const char *column;
+    const char *message;
+  };
+  for (const auto &missing : {
+      MissingColumn{"users", "disabled", "Import backend/db/migrations/20261114-admin.sql before starting"},
+      MissingColumn{"messages", "generation_id", "Import backend/db/migrations/20261128-continue-reply.sql before starting"},
+      MissingColumn{"turn_requests", "replay_content_bytes",
+                    "Import backend/db/migrations/20261128-continue-reply.sql before starting"},
+  })
+  {
+    SCOPED_TRACE(missing.column);
+    const auto rename = std::string("ALTER TABLE ") + missing.table + " RENAME COLUMN ";
+    ASSERT_TRUE(std::holds_alternative<db::WriteResult>(
+        connection.Execute(rename + missing.column + " TO fixture_missing_column")));
+    EXPECT_NO_THROW(ExpectStartupFailure(Config(ReservedPort().port()), missing.message));
+    ASSERT_TRUE(std::holds_alternative<db::WriteResult>(
+        connection.Execute(rename + "fixture_missing_column TO " + missing.column)));
+  }
 }
 
 #if CHAT_NET_PROACTOR

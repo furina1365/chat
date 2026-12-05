@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <stdexcept>
+
 namespace
 {
 using namespace ai;
@@ -112,5 +114,30 @@ TEST(ModelClientTest, RejectsMalformedBaseUrlsBeforeSendingAContinuation)
     ChatCompletionsClient client(config, "test-key");
     ExpectRejected(client.Generate(request, nullptr), ErrorCode::InvalidRequest);
   }
+}
+
+class FailingRequestClient final : public ModelClient
+{
+public:
+  FailingRequestClient() : ModelClient(LocalConfig(Api::OpenAICompletions), "test-key") {}
+
+private:
+  const char *Endpoint() const override { return "/chat/completions"; }
+  nlohmann::json RequestBody(const ChatRequest &, bool) const override
+  {
+    throw std::runtime_error("private request construction detail");
+  }
+  void ParseBody(const nlohmann::json &, ModelResponseState &) const override {}
+  bool ParseEvent(const SseEvent &, ModelResponseState &) const override { return false; }
+};
+
+TEST(ModelClientTest, UnexpectedProtocolSetupFailureIsAnInternalErrorBeforeCallingUpstream)
+{
+  const FailingRequestClient client;
+  const auto result = client.Generate(Prompt(), nullptr);
+  ExpectRejected(result, ErrorCode::Internal);
+  const auto *error = std::get_if<Error>(&result);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->message.find("private request construction detail"), std::string::npos);
 }
 } // namespace

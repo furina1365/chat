@@ -314,6 +314,73 @@ TEST_F(HistoryIntegration, ReplyVersionsShareAQuestionAndSwitchToTheirOwnTurns)
   EXPECT_EQ(replacement_branch.messages.back().content, "Follow-up answer");
 }
 
+TEST_F(HistoryIntegration, AConversationEndingInAQuestionMustRetryThatQuestion)
+{
+  const auto conversation = Value(history_->Create(user_, "Previous question")).id;
+  const auto turn = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  Value(history_->Finish(Ref(conversation, turn), {1, MessageState::Failed, "", "", "", "Upstream failed"}));
+  ASSERT_EQ(Sql("UPDATE conversations SET current_message_id=? WHERE id=?",
+                {turn.user_message.id, conversation}).affected_rows, 1u);
+
+  ExpectError(history_->BeginTurn(user_, conversation, "next", "New question", model_), ErrorCode::Conflict);
+  const auto pending = Value(history_->GetView(user_, conversation));
+  ASSERT_EQ(pending.messages.size(), 1u);
+  EXPECT_EQ(pending.messages.front().id, turn.user_message.id);
+  EXPECT_EQ(pending.conversation.active_message_id, std::nullopt);
+
+  const auto retry = Value(history_->Regenerate(user_, conversation, turn.user_message.id, "retry", model_));
+  EXPECT_EQ(retry.user_message.id, turn.user_message.id);
+  Value(history_->Finish(Ref(conversation, retry), {1, MessageState::Completed, "Recovered", "", "stop", ""}));
+  EXPECT_EQ(Value(history_->Get(user_, conversation)).current_message_id, retry.assistant_message.id);
+}
+
+TEST_F(HistoryIntegration, ContinuationRequiresItsParentToBeAUserQuestion)
+{
+  const auto conversation = Value(history_->Create(user_, "Invalid continuation parent")).id;
+  const auto turn = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  const auto original = Ref(conversation, turn);
+  Value(history_->Finish(original, {1, MessageState::Interrupted, "partial", "", "", "Stopped"}));
+  ASSERT_EQ(Sql("UPDATE messages SET role='assistant' WHERE conversation_id=? AND id=?",
+                {conversation, turn.user_message.id}).affected_rows, 1u);
+
+  const auto resume = [&] {
+    return history_->Continue(user_, conversation, original.message_id, original.generation_id, "resume",
+                              [](const Message &) { return true; });
+  };
+  ExpectError(resume(), ErrorCode::InvalidRequest);
+  ExpectSnapshot(original, 1, MessageState::Interrupted, "partial", "");
+  EXPECT_EQ(Value(history_->Get(user_, conversation)).active_message_id, std::nullopt);
+
+  ASSERT_EQ(Sql("UPDATE messages SET role='user' WHERE conversation_id=? AND id=?",
+                {conversation, turn.user_message.id}).affected_rows, 1u);
+  const auto renewed = Ref(conversation, Value(resume()));
+  EXPECT_EQ(renewed.message_id, original.message_id);
+  EXPECT_EQ(renewed.generation_id, "resume");
+  Value(history_->Finish(renewed, {1, MessageState::Completed, "partial answer", "", "stop", ""}));
+}
+
+TEST_F(HistoryIntegration, AReplyWithACyclicDescendantChainCannotBecomeCurrent)
+{
+  const auto conversation = Value(history_->Create(user_, "Cyclic reply versions")).id;
+  const auto first = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
+  const auto original = Ref(conversation, first);
+  Value(history_->Finish(original, {1, MessageState::Completed, "Original", "", "stop", ""}));
+  const auto followup = Ref(conversation, Value(history_->BeginTurn(user_, conversation, "next", "Next", model_)));
+  Value(history_->Finish(followup, {1, MessageState::Completed, "Next answer", "", "stop", ""}));
+  const auto replacement = Ref(conversation,
+      Value(history_->Regenerate(user_, conversation, first.user_message.id, "alternate", model_)));
+  Value(history_->Finish(replacement, {1, MessageState::Completed, "Alternate", "", "stop", ""}));
+  Value(history_->SelectReply(user_, conversation, replacement.message_id));
+  ASSERT_EQ(Sql("UPDATE messages SET parent_id=? WHERE conversation_id=? AND id=?",
+                {followup.message_id, conversation, original.message_id}).affected_rows, 1u);
+
+  ExpectError(history_->SelectReply(user_, conversation, original.message_id), ErrorCode::InvalidRequest);
+  const auto view = Value(history_->GetView(user_, conversation));
+  EXPECT_EQ(view.conversation.current_message_id, replacement.message_id);
+  ASSERT_EQ(view.messages.size(), 2u);
+  EXPECT_EQ(view.messages.back().content, "Alternate");
+}
+
 TEST_F(HistoryIntegration, UnadmittedTurnCanBeRestoredAndRetriedWithTheSameRequest)
 {
   const auto conversation = Value(history_->Create(user_, "Restore original turn")).id;
