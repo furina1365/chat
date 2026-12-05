@@ -10,6 +10,7 @@
 #include "support/http_client.hpp"
 #include "support/http_response_test_peer.hpp"
 #include "support/notification_test_peer.hpp"
+#include "support/quota_ledger_test_peer.hpp"
 
 #include <gtest/gtest.h>
 
@@ -171,6 +172,56 @@ TEST(ChatHttp, RecordsFailedGenerationAndReportsAnUnexpectedResponseWakeError)
   EXPECT_EQ(event.provider, "local-test");
   EXPECT_EQ(event.model, "fixture");
   EXPECT_EQ(event.http_status, 500);
+}
+
+TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsBeforeModelAdmission)
+{
+  const auto config = FixtureConfig();
+  db::MySql mysql(config.mysql);
+  db::Redis redis(config.redis);
+  auth::Auth auth(mysql, redis, config.auth);
+  history::History history(mysql, config.generation_lease);
+  const ai::ModelManager models(std::getenv("CHAT_TEST_CONFIG"));
+  const auto response = std::make_shared<HttpResponse>();
+  HttpResponseTestPeer::SetWake(*response);
+  const auto quota = quota::LedgerTestPeer::Create([&](const auto &args) {
+    HttpResponseTestPeer::Cancel(*response);
+    return db::Command(redis, args);
+  }, nullptr, config.auth.key_namespace + ":token-quota", config.personal_token_quota, config.site_token_quota);
+  chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins,
+                            config.auth.session_idle_timeout};
+  HttpRouter router;
+  chat::RegisterChatRoutes(router, auth, history, models, quota,
+      [](auto run) { run(); return true; },
+      [](auto, auto, const auto &, bool) {
+        ADD_FAILURE() << "A request cancelled before admission reached the model queue";
+        return false;
+      }, http);
+
+  Session user;
+  const auto registration = Register(user, "chat_cancel_before_admission");
+  ASSERT_EQ(registration.status, 201) << registration.body;
+  const auto created = user.Post("/api/conversations", {{"title", "Cancelled before admission"}});
+  ASSERT_EQ(created.status, 201) << created.body;
+  const auto id = created.Json().at("conversation").at("id").get<std::string>();
+  const auto cookie = registration.Header("Set-Cookie");
+  const json body{{"conversation_id", id}, {"request_id", "cancelled-before-admission"}, {"content", "question"},
+                  {"provider", "local-test"}, {"model", "fixture"}, {"stream", true}};
+  router({"POST", "/api/chat", body.dump(),
+          {{"x-chat-request", "1"}, {"content-type", "application/json"},
+           {"cookie", cookie.substr(0, cookie.find(';'))}}}, response);
+
+  EXPECT_TRUE(response->cancelToken()->load());
+  EXPECT_TRUE(HttpResponseTestPeer::Output(*response).empty());
+  const auto stored = user.Get("/api/conversation?id=" + id);
+  ASSERT_EQ(stored.status, 200) << stored.body;
+  const auto view = stored.Json();
+  EXPECT_TRUE(view.at("conversation").at("active_message_id").is_null());
+  ASSERT_EQ(view.at("messages").size(), 2u);
+  const auto &reply = view.at("messages").back();
+  EXPECT_EQ(reply.at("state"), "interrupted");
+  EXPECT_EQ(reply.at("error"), "客户端连接已断开，生成已中断。");
+  EXPECT_EQ(reply.at("content"), "");
 }
 
 class AdminHttp : public testing::Test

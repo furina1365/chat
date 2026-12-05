@@ -1,3 +1,4 @@
+#include "db/MySql.hpp"
 #include "db/Types.hpp"
 #include "db/src/MySqlSupport.hpp"
 #include "db/src/Pool.hpp"
@@ -59,6 +60,24 @@ TEST(MySqlArguments, CountsOnlyQuestionMarksOutsideQuotedSql)
   EXPECT_EQ(Placeholders(query, 2), R"sql(SELECT :p0, '?', "?", `?`, 'a''?b', 'a\'?b', :p1)sql");
   EXPECT_THROW(Placeholders(query, 1), db::Error);
   EXPECT_THROW(Placeholders(query, 3), db::Error);
+}
+
+TEST(MySqlArguments, ReportsAnInvalidClientTimeoutAsUnavailable)
+{
+  db::MySqlConfig config;
+  config.connect_timeout = -1s;
+  try
+  {
+    const db::MySql mysql(config);
+    ADD_FAILURE() << "SOCI accepted a negative connection timeout";
+  }
+  catch (const db::Error &error)
+  {
+    EXPECT_EQ(error.code, ErrorCode::Unavailable);
+    EXPECT_EQ(error.origin, notify::ErrorOrigin::MySql);
+    EXPECT_EQ(error.native_code, 0u);
+    EXPECT_EQ(error.message, "MySQL 连接不可用");
+  }
 }
 
 TEST(MySqlErrors, DistinguishesTransportFailuresFromFailedStatements)

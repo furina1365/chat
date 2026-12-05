@@ -96,6 +96,68 @@ TEST_F(StorageIntegration, MySqlBindsValuesAndReportsSqlErrorsWithoutChangingDat
   EXPECT_EQ(stored.values[0][0], text);
 }
 
+TEST_F(StorageIntegration, MySqlReusesTheConnectionAfterClientSideBindingErrors)
+{
+  config_.mysql.pool_size = 1;
+  db::MySql mysql(config_.mysql);
+  std::uint64_t session;
+  {
+    auto connection = Value(mysql.Acquire());
+    session = ConnectionId(connection);
+    Value(connection.Execute("CREATE TEMPORARY TABLE fixture_binding (id INT PRIMARY KEY, name VARCHAR(40)) ENGINE=InnoDB"));
+    Value(connection.Begin());
+    Value(connection.Execute("INSERT INTO fixture_binding VALUES (?, ?)", {std::int64_t(1), "before"}));
+
+    const auto query = connection.Query("SELECT ? + :unbound", {std::int64_t(1)});
+    ExpectError(query, ErrorCode::Query);
+    const auto *query_error = std::get_if<db::Error>(&query);
+    ASSERT_NE(query_error, nullptr);
+    EXPECT_EQ(query_error->native_code, 0u);
+    EXPECT_EQ(query_error->message, "读取 MySQL 结果失败");
+
+    const auto write = connection.Execute("INSERT INTO fixture_binding VALUES (?, :unbound)", {std::int64_t(2)});
+    ExpectError(write, ErrorCode::Query);
+    const auto *write_error = std::get_if<db::Error>(&write);
+    ASSERT_NE(write_error, nullptr);
+    EXPECT_EQ(write_error->native_code, 0u);
+    EXPECT_EQ(write_error->message, "执行 MySQL 语句失败");
+
+    Value(connection.Execute("INSERT INTO fixture_binding VALUES (?, ?)", {std::int64_t(3), "after"}));
+    Value(connection.Commit());
+  }
+  auto reused = Value(mysql.Acquire());
+  EXPECT_EQ(ConnectionId(reused), session);
+  const auto rows = Value(reused.Query("SELECT id, name FROM fixture_binding ORDER BY id"));
+  EXPECT_EQ(rows.values, (std::vector<std::vector<std::optional<std::string>>>{{"1", "before"}, {"3", "after"}}));
+}
+
+TEST_F(StorageIntegration, MySqlCanRetryAWriteAfterTheConflictingTransactionReleasesItsLock)
+{
+  config_.mysql.pool_size = 2;
+  db::MySql mysql(config_.mysql);
+  auto holder = Value(mysql.Acquire());
+  auto writer = Value(mysql.Acquire());
+  const auto session = ConnectionId(writer);
+  ASSERT_NE(session, ConnectionId(holder));
+  Value(holder.Execute("CREATE TABLE fixture_lock_wait (id INT PRIMARY KEY, amount INT NOT NULL) ENGINE=InnoDB"));
+  Value(holder.Execute("INSERT INTO fixture_lock_wait VALUES (1, 0)"));
+
+  Value(holder.Begin());
+  Value(holder.Execute("UPDATE fixture_lock_wait SET amount=1 WHERE id=1"));
+  Value(writer.Execute("SET SESSION innodb_lock_wait_timeout = 1"));
+  const auto result = writer.Execute("UPDATE fixture_lock_wait SET amount=2 WHERE id=1");
+  ExpectError(result, ErrorCode::Timeout);
+  const auto *error = std::get_if<db::Error>(&result);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->native_code, 1205u);
+  EXPECT_EQ(error->origin, notify::ErrorOrigin::MySql);
+  EXPECT_FALSE(error->sql_state.empty());
+  Value(holder.Rollback());
+  EXPECT_EQ(ConnectionId(writer), session);
+  EXPECT_EQ(Value(writer.Execute("UPDATE fixture_lock_wait SET amount=2 WHERE id=1")).affected_rows, 1u);
+  EXPECT_EQ(Value(holder.Query("SELECT amount FROM fixture_lock_wait WHERE id=1")).values.at(0).at(0), "2");
+}
+
 TEST_F(StorageIntegration, MySqlPooledConnectionRollsBackUncommittedTransactionsOnRelease)
 {
   config_.mysql.pool_size = 1;

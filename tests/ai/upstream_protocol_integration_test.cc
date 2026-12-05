@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <sstream>
+
 namespace
 {
 using namespace ai;
@@ -347,6 +349,42 @@ TEST(UpstreamProtocolTest, CancellationAfterSendingTheRequestPreventsResponseDel
   ExpectError(result, ErrorCode::Cancelled);
   EXPECT_TRUE(delivered.empty());
   EXPECT_EQ(upstream.Request().headers.find("POST /v1/chat/completions HTTP/1.1\r\n"), 0u);
+}
+
+TEST(UpstreamProtocolTest, CancelsBetweenChunksWithoutDeliveringMoreTextOrUsage)
+{
+  const auto chunk = [](std::string_view payload) {
+    std::ostringstream wire;
+    wire << std::hex << payload.size() << "\r\n" << payload << "\r\n";
+    return wire.str();
+  };
+  const auto first = Sse({
+      R"({"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}})",
+      R"({"choices":[{"delta":{"content":"first chunk"}}]})",
+  });
+  const auto next = Sse({
+      R"({"choices":[{"delta":{"content":"later chunk"},"finish_reason":"stop"}],
+          "usage":{"prompt_tokens":5,"completion_tokens":9,"total_tokens":14}})",
+      "[DONE]",
+  });
+  LoopbackHttp upstream(LoopbackHttp::RawResponse{},
+      "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n"
+      "Connection: close\r\n\r\n" + chunk(first) + chunk(next) + "0\r\n\r\n");
+  const ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
+  const auto cancel = std::make_shared<std::atomic<bool>>(false);
+  std::vector<std::string> delivered;
+  const auto result = client.Stream(Prompt(), [&](const std::string &text) {
+    delivered.push_back(text);
+    cancel->store(true);
+    return true;
+  }, cancel);
+  ExpectError(result, ErrorCode::Cancelled);
+  const auto *error = std::get_if<Error>(&result);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(delivered, (std::vector<std::string>{"first chunk"}));
+  EXPECT_EQ(error->usage.ConfirmedTokens(), 7u);
+  EXPECT_FALSE(error->usage.Missing());
+  EXPECT_FALSE(error->finish_reason);
 }
 
 TEST(UpstreamProtocolTest, RejectsMalformedUnsupportedAndIncompleteEvents)

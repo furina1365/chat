@@ -1,5 +1,6 @@
 #include "quota/Ledger.hpp"
 #include "support/notification_test_peer.hpp"
+#include "support/quota_ledger_test_peer.hpp"
 
 #include <gtest/gtest.h>
 
@@ -7,17 +8,6 @@
 #include <future>
 #include <memory>
 #include <stdexcept>
-
-namespace quota
-{
-struct LedgerTestPeer
-{
-  static Ledger Create(Ledger::RedisCommand command, notify::Service *notifications = nullptr)
-  {
-    return Ledger(std::move(command), "fixture", 100, 300, notifications);
-  }
-};
-}
 
 namespace
 {
