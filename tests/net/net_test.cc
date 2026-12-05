@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <poll.h>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -28,17 +29,19 @@ TEST(SocketDeathTest, ReturnsInvalidSocketsWhenTheProcessCannotAllocateDescripto
   EXPECT_EXIT({
     const InetAddress loopback(0, "127.0.0.1");
     if (!loopback.IsValid()) std::_Exit(2);
-    struct rlimit limit{};
-    if (getrlimit(RLIMIT_NOFILE, &limit) != 0) std::_Exit(2);
-    limit.rlim_cur = 0;
-    if (setrlimit(RLIMIT_NOFILE, &limit) != 0) std::_Exit(2);
+    struct rlimit original{};
+    if (getrlimit(RLIMIT_NOFILE, &original) != 0) std::_Exit(2);
+    auto exhausted = original;
+    exhausted.rlim_cur = 0;
+    if (setrlimit(RLIMIT_NOFILE, &exhausted) != 0) std::_Exit(2);
 
     bool connected = true;
     const auto listener = Socket::CreateListen(loopback);
     const auto blocking = Socket::CreateConnect(loopback);
     const auto nonblocking = Socket::CreateNonBlockingConnect(loopback, connected);
     const bool rejected = listener.fd() < 0 && blocking.fd() < 0 && nonblocking.fd() < 0 && !connected;
-    std::_Exit(rejected ? 0 : 1);
+    if (setrlimit(RLIMIT_NOFILE, &original) != 0) std::_Exit(2);
+    std::exit(rejected ? 0 : 1);
   }, ::testing::ExitedWithCode(0), "socket:");
 }
 
@@ -63,6 +66,58 @@ TEST(SocketTest, MoveAssignmentClosesTheOldDescriptorAndTransfersOwnership)
   EXPECT_EQ(target.fd(), pair[1]);
   EXPECT_EQ(fcntl(pair[0], F_GETFD), -1);
   EXPECT_GE(fcntl(target.fd(), F_GETFD), 0);
+}
+
+TEST(SocketTest, EstablishesBlockingAndNonblockingLoopbackConnections)
+{
+  auto listener = Socket::CreateListen(InetAddress(0, "127.0.0.1"));
+  ASSERT_GE(listener.fd(), 0);
+  sockaddr_in bound{};
+  socklen_t length = sizeof(bound);
+  ASSERT_EQ(getsockname(listener.fd(), reinterpret_cast<sockaddr *>(&bound), &length), 0);
+  InetAddress endpoint(bound);
+
+  auto blocking = Socket::CreateConnect(endpoint);
+  ASSERT_GE(blocking.fd(), 0);
+  InetAddress first_peer;
+  const auto first = listener.Accept(first_peer);
+  ASSERT_GE(first.fd(), 0);
+
+  bool connected = false;
+  auto nonblocking = Socket::CreateNonBlockingConnect(endpoint, connected);
+  ASSERT_GE(nonblocking.fd(), 0);
+  if (!connected)
+  {
+    pollfd pending{nonblocking.fd(), POLLOUT, 0};
+    ASSERT_EQ(poll(&pending, 1, 1000), 1);
+    int status = -1;
+    socklen_t size = sizeof(status);
+    ASSERT_EQ(getsockopt(nonblocking.fd(), SOL_SOCKET, SO_ERROR, &status, &size), 0);
+    ASSERT_EQ(status, 0);
+  }
+  InetAddress second_peer;
+  const auto second = listener.Accept(second_peer);
+  ASSERT_GE(second.fd(), 0);
+}
+
+TEST(SocketTest, RejectsInvalidAddressesAndReportsARefusedBlockingConnection)
+{
+  const InetAddress invalid("malformed endpoint");
+  bool connected = true;
+  EXPECT_LT(Socket::CreateListen(invalid).fd(), 0);
+  EXPECT_LT(Socket::CreateConnect(invalid).fd(), 0);
+  EXPECT_LT(Socket::CreateNonBlockingConnect(invalid, connected).fd(), 0);
+  EXPECT_FALSE(connected);
+
+  Socket bound(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+  ASSERT_GE(bound.fd(), 0);
+  const InetAddress loopback(0, "127.0.0.1");
+  ASSERT_TRUE(loopback.IsValid());
+  ASSERT_EQ(bind(bound.fd(), loopback.GetSockAddrPtr(), loopback.GetSockLen()), 0);
+  sockaddr_in address{};
+  socklen_t length = sizeof(address);
+  ASSERT_EQ(getsockname(bound.fd(), reinterpret_cast<sockaddr *>(&address), &length), 0);
+  EXPECT_LT(Socket::CreateConnect(InetAddress(address)).fd(), 0);
 }
 
 std::string_view Readable(const Buffer &buffer)
