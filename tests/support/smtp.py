@@ -50,6 +50,8 @@ class SmtpInbox(socketserver.StreamRequestHandler):
                     continue
                 self.server.message = body.decode()
                 recipient = headers["To"].strip("<>")
+                if self.server.before_delivery is not None:
+                    self.server.before_delivery(recipient)
                 # Test recipients are simple addresses local to this fixture.
                 if "/" not in recipient and "\\" not in recipient:
                     with tempfile.NamedTemporaryFile(dir=self.server.messages, delete=False) as message:
@@ -62,7 +64,7 @@ class SmtpInbox(socketserver.StreamRequestHandler):
 
 
 @contextmanager
-def tls_inbox(root, credentials=None):
+def tls_inbox(root, credentials=None, *, before_delivery=None):
     certificate = root / "certificate.pem"
     key = root / "key.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
@@ -76,6 +78,7 @@ def tls_inbox(root, credentials=None):
         server.messages = root / "inbox"
         server.messages.mkdir()
         server.rejected_subject = None
+        server.before_delivery = before_delivery
         server.auth_plain = None if credentials is None else b64encode(
             b"\0" + credentials[0].encode() + b"\0" + credentials[1].encode())
         server.certificate = certificate

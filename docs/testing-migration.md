@@ -92,7 +92,7 @@
 | `auth`、`core` | `integration.auth.admin_accounts` 验证管理会话隔离、用户搜索与分页、账号停用与恢复、改名及全设备退出。管理操作重新核验账号类型及管理会话有效性。 |
 | `auth` | `integration.auth.login_window`、`integration.auth.session_expiry`、`integration.auth.account_switch` 验证 Redis 限流、续期、过期和原子会话切换。会话切换用例还验证首次写入生效但响应丢失时，Redis 脚本重放返回同一到期时间，以及重试无法确认首次结果时的显式恢复。 |
 | `auth` | `integration.auth.registration`、`integration.auth.admin_login`、`integration.auth.login`、`integration.auth.credential` 连接模拟 Siteverify 和真实 Redis，验证单次核销、短期许可、扣次和账号绑定。凭证预检期间断开连接或入队授权前收到停止请求时，验证保留额度、回滚临时历史，并允许用同一请求标识重试。 |
-| `auth`、`notify` | `integration.auth.email`、`integration.auth.email_tls` 运行 SMTP 测试服务器，验证身份认证、发件人名称编码、投递、TLS 信任、绑定与验证码到期。 |
+| `auth`、`notify` | `integration.auth.email`、`integration.auth.email_tls` 运行 SMTP 测试服务器，验证身份认证、发件人名称编码、投递、TLS 信任、绑定与验证码到期。`integration.auth.registration` 在 TLS SMTP 确认收信前提交账号停用或密码凭据变更，验证注册请求拒绝自动登录且不签发会话。 |
 | `db` | `integration.history.progress` 下的 `StorageIntegration` 验证实际 SQL 绑定、SQL 模式限制、事务回滚和结果大小。主动关闭测试连接验证开始事务、提交及回滚时的断连处理和连接池恢复。Redis 用例验证二进制参数、启动超时、收到不支持的响应类型后恢复执行，移动连接时归还旧租约，以及连接池重连被拒绝后恢复执行。 |
 | `db`、`auth`、`core` | `integration.db.mysql_idle` 在独立 MySQL 8.4 上验证服务端关闭空闲连接后的事务、查询和写入恢复、连接池主动淘汰，以及服务端杀掉连接后最多一次 HTTP 503。 |
 | `history` | `integration.history.progress` 下的 `HistoryIntegration` 直接写入真实 MySQL，验证序列、版本、回放、租约时长校验、过期拒绝及撤销准入后的重试。包含重新生成撤销后保留原问题与原回复、未准入的续写撤销后复用请求标识、停在原问题时只允许重试、续写拒绝错误的父消息，以及拒绝切换到形成环的回复链。 |

@@ -107,6 +107,19 @@ class SmtpProbe(socketserver.BaseRequestHandler):
         self.server.attempted.set()
 
 
+def change_pending_account(databases, recipient):
+    changes = {
+        "disabled-during-registration@example.test":
+            "UPDATE users SET disabled = 1 WHERE username = 'register_disabled_during_mail';",
+        "credentials-during-registration@example.test":
+            "UPDATE users SET password_hash = 'revoked' WHERE username = 'register_hash_changed_in_mail';",
+    }
+    if recipient in changes:
+        result = databases.mysql(changes[recipient] + " SELECT ROW_COUNT();")
+        if result != "1":
+            raise AssertionError(f"Account for {recipient} was not updated before delivery")
+
+
 def run_case(binary, test, databases, scenario):
     with ExitStack() as stack:
         model = stack.enter_context(quota.model_server())
@@ -139,8 +152,9 @@ def run_case(binary, test, databases, scenario):
         native_env = {**mock.env, "CHAT_TEST_REGISTER_PASSWORD": registration.PASSWORD,
                       "CHAT_TEST_REGISTER_SITE_KEY": registration.SITE_KEY,
                       "CHAT_TEST_REGISTER_SECRET": SECRET}
-        if scenario == "TrustedMail":
-            inbox = stack.enter_context(tls_inbox(root))
+        if scenario in ("TrustedMail", "AccountChangesDuringMail"):
+            inbox = stack.enter_context(tls_inbox(
+                root, before_delivery=lambda recipient: change_pending_account(databases, recipient)))
             config["email"]["smtp"].update(host=http.HOST, port=inbox.server_address[1],
                                              ca_file=str(inbox.certificate),
                                              from_address="sender@example.test")
@@ -170,7 +184,8 @@ def main():
     with ExitStack() as stack:
         databases = start_databases(stack, redis_acl=True)
         failures = 0
-        for name in ("Default", "Configuration", "Closed", "Limited", "Enabled", "TrustedMail"):
+        for name in ("Default", "Configuration", "Closed", "Limited", "Enabled", "TrustedMail",
+                     "AccountChangesDuringMail"):
             failures += run_case(args.server.resolve(), args.test.resolve(), databases, name) != 0
         return int(bool(failures))
 

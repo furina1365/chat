@@ -294,4 +294,26 @@ TEST_F(RegistrationTest, TrustedMail)
   ASSERT_EQ(bound.status, 200) << bound.body;
   EXPECT_EQ(bound.Json().at("user").at("email"), body.at("email"));
 }
+
+TEST_F(RegistrationTest, AccountChangesDuringMail)
+{
+  for (const auto &[username, email, login_status] : std::vector<std::tuple<const char *, const char *, long>>{
+           {"register_disabled_during_mail", "disabled-during-registration@example.test", 403},
+           {"register_hash_changed_in_mail", "credentials-during-registration@example.test", 401}})
+  {
+    SCOPED_TRACE(username);
+    Session client;
+    auto body = Body(username, username);
+    body["email"] = email;
+    const auto response = client.Post("/api/auth/register", body);
+    ASSERT_EQ(response.status, 503) << response.body;
+    const auto result = response.Json();
+    EXPECT_EQ(result.at("code"), "registration_session_failed");
+    EXPECT_EQ(result.at("user").at("username"), username);
+    EXPECT_EQ(result.at("email_delivery"), "sent");
+    EXPECT_FALSE(result.contains("session_id"));
+    EXPECT_TRUE(response.Header("Set-Cookie").empty());
+    EXPECT_EQ(Login(client, username).status, login_status);
+  }
+}
 } // namespace
