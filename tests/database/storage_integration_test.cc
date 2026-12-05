@@ -7,7 +7,10 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <future>
+#include <poll.h>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -359,5 +362,64 @@ TEST_F(StorageIntegration, RedisStartupReportsATimedOutPing)
     EXPECT_EQ(error.origin, notify::ErrorOrigin::Redis);
     EXPECT_FALSE(error.location.Empty());
   }
+}
+
+TEST_F(StorageIntegration, RedisRecoversAfterARefusedPoolReconnect)
+{
+  auto listener = Socket::CreateListen(InetAddress(0, "127.0.0.1"));
+  ASSERT_GE(listener.fd(), 0);
+  sockaddr_in bound{};
+  socklen_t length = sizeof(bound);
+  ASSERT_EQ(getsockname(listener.fd(), reinterpret_cast<sockaddr *>(&bound), &length), 0);
+  db::RedisConfig endpoint;
+  endpoint.port = ntohs(bound.sin_port);
+  endpoint.pool_size = 1;
+  endpoint.io_timeout = 1000ms;
+
+  const auto receive_ping = [&] {
+    pollfd ready{listener.fd(), POLLIN, 0};
+    if (poll(&ready, 1, 2000) != 1)
+      throw std::runtime_error("Redis fixture did not receive a connection");
+    InetAddress address;
+    auto peer = listener.Accept(address);
+    const timeval timeout{2, 0};
+    if (peer.fd() < 0 || setsockopt(peer.fd(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0)
+      throw std::runtime_error("Redis fixture could not prepare its accepted socket");
+    constexpr std::string_view command = "*1\r\n$4\r\nPING\r\n";
+    char wire[command.size()];
+    if (recv(peer.fd(), wire, sizeof(wire), MSG_WAITALL) != static_cast<ssize_t>(sizeof(wire)) ||
+        std::string_view(wire, sizeof(wire)) != command ||
+        send(peer.fd(), "+PONG\r\n", 7, MSG_NOSIGNAL) != 7)
+      throw std::runtime_error("Redis fixture could not complete the PING exchange");
+    return peer;
+  };
+
+  auto connecting = std::async(std::launch::async, [&] { return std::make_unique<db::Redis>(endpoint); });
+  auto original_peer = receive_ping();
+  auto redis = connecting.get();
+  Socket reserved(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+  ASSERT_GE(reserved.fd(), 0);
+  const int reuse = 1;
+  ASSERT_EQ(setsockopt(reserved.fd(), SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)), 0);
+  ASSERT_EQ(setsockopt(reserved.fd(), SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse)), 0);
+  const InetAddress address(bound);
+  ASSERT_EQ(bind(reserved.fd(), address.GetSockAddrPtr(), address.GetSockLen()), 0);
+  {
+    auto leased = Value(redis->Acquire());
+    original_peer.Close();
+    listener.Close();
+    ExpectError(leased.Command({"PING"}), ErrorCode::OutcomeUnknown);
+    ExpectError(leased.Command({"PING"}), ErrorCode::Unavailable);
+  }
+  ExpectError(redis->Acquire(), ErrorCode::Unavailable);
+
+  ASSERT_EQ(listen(reserved.fd(), 1), 0);
+  listener = std::move(reserved);
+  auto retry = std::async(std::launch::async, [&] {
+    auto recovered = Value(redis->Acquire());
+    return Value(recovered.Command({"PING"}));
+  });
+  const auto recovered_peer = receive_ping();
+  EXPECT_EQ(retry.get().text, "PONG");
 }
 } // namespace

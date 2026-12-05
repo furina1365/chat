@@ -3,6 +3,10 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <stdexcept>
+#include <string_view>
+
 namespace
 {
 using auth::Error;
@@ -99,6 +103,22 @@ TEST(AuthPassword, VerifiesTheExactPasswordAndRejectsMalformedStoredHashes)
   EXPECT_FALSE(VerifyPassword("  exact 密码  ", stored.substr(0, stored.size() - 1)));
   EXPECT_FALSE(VerifyPassword("  exact 密码  ", "X" + stored.substr(1)));
 }
+
+#if defined(OPENSSL_VERSION_MAJOR) && OPENSSL_VERSION_MAJOR >= 3
+TEST(AuthPasswordDeathTest, FailsWhenOpenSslCannotProvideScrypt)
+{
+  EXPECT_EXIT({
+    if (EVP_set_default_properties(nullptr, "provider=missing_chat_test_provider") != 1)
+      std::_Exit(2);
+    try { PasswordHash("fixture password", "0123456789abcdef0123456789abcdef"); }
+    catch (const std::runtime_error &error)
+    {
+      std::exit(std::string_view(error.what()) == "Password hashing failed" ? 0 : 1);
+    }
+    std::exit(1);
+  }, ::testing::ExitedWithCode(0), "");
+}
+#endif
 
 TEST(AuthResults, PreservesApplicationErrorsAndTranslatesDependencyOutcomes)
 {

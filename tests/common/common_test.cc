@@ -74,6 +74,20 @@ TEST(CryptoDeathTest, ReportsADigestFailureWhenOpenSslCannotProvideSha256)
     std::exit(1);
   }, ::testing::ExitedWithCode(0), "");
 }
+
+TEST(CryptoDeathTest, ReportsAnErrorWhenOpenSslCannotGenerateRandomBytes)
+{
+  EXPECT_EXIT({
+    if (EVP_set_default_properties(nullptr, "provider=missing_chat_test_provider") != 1)
+      std::_Exit(2);
+    try { crypto::Random(); }
+    catch (const std::runtime_error &error)
+    {
+      std::exit(std::string_view(error.what()) == "Random number generation failed" ? 0 : 1);
+    }
+    std::exit(1);
+  }, ::testing::ExitedWithCode(0), "");
+}
 #endif
 
 TEST(CurlRuntime, AllowsRepeatedInitializationAndCreatingAnEasyHandle)

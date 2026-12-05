@@ -107,6 +107,22 @@ TEST(HttpServer, HTTP04_RejectsInvalidHeadersAndIncompleteRequestsAtHalfClose)
   }
 }
 
+TEST(HttpServer, TruncatedRegistrationDoesNotCreateAnAccount)
+{
+  const std::string body = R"({"username":"truncated_registration","password":"local framing fixture password"})";
+  const auto registration = [&](std::size_t length) {
+    return "POST /api/auth/register HTTP/1.1\r\nHost: localhost\r\n"
+           "Content-Type: application/json\r\nX-Chat-Request: 1\r\nContent-Length: " +
+           std::to_string(length) + "\r\n\r\n" + body;
+  };
+  const auto rejected = Request(registration(body.size() + 1), false, true);
+  ASSERT_EQ(rejected.status, 400) << rejected.body;
+  EXPECT_TRUE(rejected.Header("Set-Cookie").empty());
+  const auto retried = Request(registration(body.size()));
+  ASSERT_EQ(retried.status, 201) << retried.body;
+  EXPECT_EQ(retried.Json().at("user").at("username"), "truncated_registration");
+}
+
 std::size_t OpenDescriptors(const std::filesystem::path &process)
 {
   return std::distance(std::filesystem::directory_iterator(process / "fd"), std::filesystem::directory_iterator{});

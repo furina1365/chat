@@ -99,6 +99,15 @@ protected:
   const GenerationModel model_{"fixture", "test-model", "high"};
 };
 
+TEST_F(HistoryIntegration, RejectsNonPositiveGenerationLeaseDurations)
+{
+  using std::chrono::milliseconds;
+  EXPECT_THROW(History(*mysql_, milliseconds(-1)), std::invalid_argument);
+  EXPECT_THROW(History(*mysql_, milliseconds(0)), std::invalid_argument);
+  const History with_short_lease(*mysql_, milliseconds(1));
+  EXPECT_EQ(with_short_lease.lease(), milliseconds(1));
+}
+
 TEST_F(HistoryIntegration, OlderProgressCannotReplaceNewerSnapshotOrReopenFinishedReply)
 {
   const auto conversation = Value(history_->Create(user_, "Out of order progress")).id;

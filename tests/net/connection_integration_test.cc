@@ -5,6 +5,7 @@
 #include "net/src/common/Socket.hpp"
 #include "support/syscall_fault.hpp"
 #if CHAT_NET_PROACTOR
+#include "net/src/proactor/Acceptor.hpp"
 #include "net/src/proactor/Uring.hpp"
 #endif
 
@@ -20,8 +21,10 @@
 #include <stdexcept>
 #include <sys/eventfd.h>
 #include <string_view>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <vector>
 
 namespace
 {
@@ -127,6 +130,27 @@ TEST_F(ConnectionLifecycle, RetiresAConnectionWhenThePeerStopsReading)
   EXPECT_EQ(send(peer_.fd(), "more", 4, MSG_NOSIGNAL), -1);
 }
 
+TEST(EventLoopIntegration, DefersOutsideWorkAndExecutesNestedWorkInline)
+{
+  EventLoop loop;
+  ASSERT_TRUE(loop.Init());
+  EXPECT_FALSE(loop.IsInLoopThread());
+  std::vector<int> order;
+  ASSERT_TRUE(loop.RunInLoop([&] {
+    EXPECT_TRUE(loop.IsInLoopThread());
+    order.push_back(1);
+    EXPECT_TRUE(loop.RunInLoop([&] { order.push_back(2); }));
+    order.push_back(3);
+    loop.Quit();
+  }));
+  EXPECT_TRUE(order.empty());
+  loop.timerQueue().AddTimer(NowMs() + 2000, [&] { loop.Quit(); });
+  loop.Loop();
+  EXPECT_EQ(order, (std::vector<int>{1, 2, 3}));
+  EXPECT_FALSE(loop.IsInLoopThread());
+  EXPECT_FALSE(loop.RunInLoop([&] { ADD_FAILURE() << "The stopped loop accepted work"; }));
+}
+
 TEST(LoopStartupDeathTest, ReleasesTheKernelResourcesWhenWakeupDescriptorCreationFails)
 {
   EXPECT_EXIT({
@@ -152,6 +176,44 @@ TEST(LoopStartupDeathTest, ReleasesTheKernelResourcesWhenWakeupDescriptorCreatio
 }
 
 #if CHAT_NET_PROACTOR
+TEST(AcceptorDeathTest, AcceptsAWaitingPeerAfterDescriptorCapacityReturns)
+{
+  EXPECT_EXIT({
+    auto listener = Socket::CreateListen(InetAddress(0, "127.0.0.1"));
+    if (listener.fd() < 0) std::_Exit(2);
+    sockaddr_in local{};
+    socklen_t length = sizeof(local);
+    if (getsockname(listener.fd(), reinterpret_cast<sockaddr *>(&local), &length) != 0) std::_Exit(2);
+    auto peer = Socket::CreateConnect(InetAddress(local));
+    if (peer.fd() < 0) std::_Exit(2);
+
+    net::proactor::Acceptor acceptor;
+    net::proactor::UringLoop loop;
+    if (!loop.Init()) std::_Exit(2);
+    bool accepted = false;
+    loop.SetShutdownCallback([&] { acceptor.Stop(); });
+    struct rlimit original{};
+    if (getrlimit(RLIMIT_NOFILE, &original) != 0) std::_Exit(2);
+    auto exhausted = original;
+    exhausted.rlim_cur = 0;
+    if (setrlimit(RLIMIT_NOFILE, &exhausted) != 0) std::_Exit(2);
+
+    if (!acceptor.Init(&loop, listener.fd(), [&](int fd, const InetAddress &address) {
+          const Socket client(fd);
+          accepted = address.GetIp() == "127.0.0.1";
+          loop.Quit();
+        })) std::_Exit(2);
+    const auto deadline = NowMs() + 2000;
+    while (!accepted && !loop.timerQueue().NextDeadline() && NowMs() < deadline)
+      loop.ring().Wait(50);
+    const bool deferred = !accepted && loop.timerQueue().NextDeadline().has_value();
+    if (setrlimit(RLIMIT_NOFILE, &original) != 0) std::_Exit(2);
+    loop.timerQueue().AddTimer(NowMs() + 3000, [&] { loop.Quit(); });
+    loop.Loop();
+    std::exit(deferred && accepted ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "");
+}
+
 TEST(UringFaultDeathTest, ReportsKernelFailuresForSubmissionAndWaiting)
 {
   EXPECT_EXIT({

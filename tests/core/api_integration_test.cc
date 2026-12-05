@@ -221,6 +221,34 @@ TEST_F(AdminHttp, KeepsUserSessionsSeparateAndRevokesTheAdminSessionOnLogout)
   EXPECT_EQ(user.Get("/api/auth/me").status, 200);
 }
 
+TEST_F(AdminHttp, AdminOperationsRecheckTheCurrentGrantAndTheAccountType)
+{
+  const auto config = FixtureConfig();
+  db::MySql mysql(config.mysql);
+  db::Redis redis(config.redis);
+  auth::Auth service(mysql, redis, config.auth);
+  const auto login = service.LoginAdmin(password_);
+  const auto *ticket = std::get_if<auth::SessionTicket>(&login);
+  ASSERT_NE(ticket, nullptr);
+  const auto authenticated = service.AuthenticateAdmin(ticket->token);
+  const auto *context = std::get_if<auth::AuthContext>(&authenticated);
+  ASSERT_NE(context, nullptr);
+  EXPECT_TRUE(std::holds_alternative<auth::UserPage>(service.ListUsers(*context)));
+
+  auto ordinary = *context;
+  ordinary.user_id = 1;
+  const auto rejected = service.ListUsers(ordinary);
+  const auto *error = std::get_if<auth::Error>(&rejected);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, auth::ErrorCode::Unauthenticated);
+
+  ASSERT_TRUE(std::holds_alternative<std::monostate>(service.LogoutAdmin(*context)));
+  const auto revoked = service.ListUsers(*context);
+  error = std::get_if<auth::Error>(&revoked);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, auth::ErrorCode::Unauthenticated);
+}
+
 TEST_F(AdminHttp, PaginatesSearchResultsByDescendingIdAndValidatesSearchInput)
 {
   db::MySql mysql(FixtureConfig().mysql);
@@ -393,6 +421,30 @@ TEST(AccountHttp, RejectsARequestWithAnOutdatedSessionHeaderWithoutRenewingTheCo
   ASSERT_EQ(accepted.status, 200) << accepted.body;
   EXPECT_EQ(accepted.Json().at("session_id"), current_session);
   EXPECT_FALSE(accepted.Header("Set-Cookie").empty());
+}
+
+TEST(AccountHttp, PasswordVerificationRechecksAnAccountRemovedAfterAuthentication)
+{
+  const auto config = FixtureConfig();
+  db::MySql mysql(config.mysql);
+  db::Redis redis(config.redis);
+  auth::Auth service(mysql, redis, config.auth);
+  const auto registered = service.Register("removed_during_verification", password, std::nullopt, "", "", {});
+  const auto *account = std::get_if<auth::Registration>(&registered);
+  ASSERT_NE(account, nullptr);
+  const auto *ticket = std::get_if<auth::SessionTicket>(&account->session);
+  ASSERT_NE(ticket, nullptr);
+  const auto authenticated = service.Authenticate(ticket->token);
+  const auto *context = std::get_if<auth::AuthContext>(&authenticated);
+  ASSERT_NE(context, nullptr);
+
+  auto connection = db::Take(mysql.Acquire());
+  EXPECT_EQ(db::Take(connection.Execute("DELETE FROM users WHERE id=? AND username=?",
+                                       {context->user_id, "removed_during_verification"})).affected_rows, 1u);
+  const auto verified = service.VerifyPassword(*context, password);
+  const auto *error = std::get_if<auth::Error>(&verified);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, auth::ErrorCode::Unauthenticated);
 }
 
 TEST(AccountHttp, RenamingAnAccountUpdatesLoginWithoutRevokingDevices)
