@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace
@@ -29,6 +30,26 @@ void ExpectError(const db::Result<T> &result, ErrorCode code)
   const auto *error = std::get_if<db::Error>(&result);
   ASSERT_NE(error, nullptr);
   EXPECT_EQ(error->code, code) << db::FormatDbCode(*error) << ' ' << error->message;
+}
+
+std::uint64_t ConnectionId(db::MySql::Connection &connection)
+{
+  const auto rows = Value(connection.Query("SELECT CONNECTION_ID()"));
+  return std::stoull(rows.values.at(0).at(0).value());
+}
+
+void DisconnectSession(db::MySql::Connection &controller, std::uint64_t target)
+{
+  Value(controller.Execute("KILL CONNECTION " + std::to_string(target)));
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  do
+  {
+    const auto remaining = Value(controller.Query(
+        "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID=? AND DB=DATABASE()", {target}));
+    if (remaining.values.at(0).at(0) == "0") return;
+    std::this_thread::sleep_for(10ms);
+  } while (std::chrono::steady_clock::now() < deadline);
+  throw std::runtime_error("isolated MySQL session remained after disconnect");
 }
 
 class StorageIntegration : public testing::Test
@@ -97,6 +118,76 @@ TEST_F(StorageIntegration, MySqlPooledConnectionRollsBackUncommittedTransactions
   auto connection = Value(mysql.Acquire());
   const auto rows = Value(connection.Query("SELECT id FROM db_fixture ORDER BY id"));
   EXPECT_EQ(rows.values, (std::vector<std::vector<std::optional<std::string>>>{{"1"}}));
+}
+
+TEST_F(StorageIntegration, MySqlReportsAnUnknownCommitAndReplacesTheLostConnection)
+{
+  config_.mysql.pool_size = 1;
+  db::MySql mysql(config_.mysql), control(config_.mysql);
+  auto controller = Value(control.Acquire());
+  Value(controller.Execute("CREATE TABLE fixture_commit(id INT PRIMARY KEY) ENGINE=InnoDB"));
+
+  std::uint64_t old_id = 0;
+  {
+    auto connection = Value(mysql.Acquire());
+    old_id = ConnectionId(connection);
+    ASSERT_NE(old_id, ConnectionId(controller));
+    Value(connection.Begin());
+    Value(connection.Execute("INSERT INTO fixture_commit(id) VALUES (1)"));
+    DisconnectSession(controller, old_id);
+
+    const auto result = connection.Commit();
+    ExpectError(result, ErrorCode::OutcomeUnknown);
+    const auto *error = std::get_if<db::Error>(&result);
+    ASSERT_NE(error, nullptr);
+    EXPECT_GT(error->native_code, 0u);
+    EXPECT_EQ(error->origin, notify::ErrorOrigin::MySql);
+    EXPECT_FALSE(error->location.Empty());
+    ExpectError(connection.Rollback(), ErrorCode::Unavailable);
+  }
+  auto replacement = Value(mysql.Acquire());
+  EXPECT_NE(ConnectionId(replacement), old_id);
+  EXPECT_TRUE(Value(replacement.Query("SELECT id FROM fixture_commit")).values.empty());
+  Value(replacement.Begin());
+  Value(replacement.Execute("INSERT INTO fixture_commit(id) VALUES (2)"));
+  Value(replacement.Commit());
+  EXPECT_EQ(Value(controller.Query("SELECT id FROM fixture_commit")).values,
+            (std::vector<std::vector<std::optional<std::string>>>{{"2"}}));
+}
+
+TEST_F(StorageIntegration, MySqlDiscardsTheConnectionWhenRollbackFails)
+{
+  config_.mysql.pool_size = 1;
+  db::MySql mysql(config_.mysql), control(config_.mysql);
+  auto controller = Value(control.Acquire());
+  std::uint64_t old_id = 0;
+  {
+    auto connection = Value(mysql.Acquire());
+    old_id = ConnectionId(connection);
+    ASSERT_NE(old_id, ConnectionId(controller));
+    Value(connection.Begin());
+    DisconnectSession(controller, old_id);
+    ExpectError(connection.Rollback(), ErrorCode::Unavailable);
+    ExpectError(connection.Query("SELECT 1"), ErrorCode::Unavailable);
+  }
+  auto replacement = Value(mysql.Acquire());
+  EXPECT_NE(ConnectionId(replacement), old_id);
+  EXPECT_EQ(Value(replacement.Query("SELECT 1")).values.at(0).at(0), "1");
+}
+
+TEST_F(StorageIntegration, MySqlRejectsParameterBindingWhileBackslashEscapesAreDisabled)
+{
+  db::MySql mysql(config_.mysql);
+  auto connection = Value(mysql.Acquire());
+  Value(connection.Execute("SET @fixture_saved_sql_mode=@@SESSION.sql_mode"));
+  Value(connection.Execute("SET SESSION sql_mode='NO_BACKSLASH_ESCAPES'"));
+  EXPECT_EQ(Value(connection.Query("SELECT 1")).values.at(0).at(0), "1");
+  const std::string value = "fixture\\value";
+  ExpectError(connection.Query("SELECT ?", {value}), ErrorCode::InvalidArgument);
+  ExpectError(connection.Execute("DO ?", {value}), ErrorCode::InvalidArgument);
+
+  Value(connection.Execute("SET SESSION sql_mode=@fixture_saved_sql_mode"));
+  EXPECT_EQ(Value(connection.Query("SELECT ?", {value})).values.at(0).at(0), value);
 }
 
 TEST_F(StorageIntegration, MySqlReportsOversizedResultAsQueryError)
