@@ -274,7 +274,7 @@ DeepSeek 长回复可在 `models` 数组中配置 10 分钟总时限和 60 秒�
 
 ### HTTP 解析与网络资源上限
 
-- **HTTP 协议**：仅接受 HTTP/1.1 普通请求（不支持协议升级与 chunked 请求体，单连接处理一个请求后关闭）；由 [llhttp 9.4.3](https://github.com/nodejs/llhttp/releases/tag/release/v9.4.3) 严格解析，拒绝非法请求头与重复 `Content-Length`。
+- **HTTP 协议**：仅接受 HTTP/1.1 普通请求（不支持协议升级与 chunked 请求体）；普通请求默认开启 Keep-Alive 长连接复用并按顺序串行处理流水线请求，请求携带 `Connection: close`、发生解析/帧错误或进入 SSE 流式输出时返回 `Connection: close` 后关闭连接；由 [llhttp 9.4.3](https://github.com/nodejs/llhttp/releases/tag/release/v9.4.3) 严格解析，拒绝非法请求头与重复 `Content-Length`。
 - **请求体与头部限制**：请求头上限 `16 KiB`（不含末尾 CRLF 分隔符，超限返回 `431`），请求体上限 `256 KiB`（超限返回 `413`），缺少 `Content-Length` 返回 `411`，格式错误或提前断流返回 `400`。
 - **连接缓冲与背压**：每条 TCP 连接的输入/输出 Buffer 各限 `64 KiB`；每条流式 SSE 连接的跨线程待发送队列上限 `1 MiB`，下游接收过慢时主动取消上游生成。
 - **EventLoop 与 Proactor 边界**：每个事件循环跨线程任务队列上限 `65535` 项；Proactor 每循环最多 `4096` 个普通在途操作（另保留取消请求槽位），严格遵循 [liburing 取消语义](https://man7.org/linux/man-pages/man3/io_uring_prep_cancel.3.html)（等待原操作 CQE 全部回收后才销毁连接）。
