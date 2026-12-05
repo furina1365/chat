@@ -82,6 +82,7 @@
 | 模块 | 行为与自动化入口 |
 | --- | --- |
 | `http`、`net` | `integration.http.transport` 使用套接字验证请求分块、EOF、半关闭和连接回收。 |
+| `net` | `integration.net.ConnectionLifecycle.*` 使用真实 epoll 或 io_uring 和本地套接字验证对端半关闭后先发完输出再回收连接、对端停止读取后的发送失败，以及重复停止时取消和回收待处理操作。 |
 | `http`、`net`、`core` | `integration.net.sse_idle` 验证内核发送队列、背压和停滞超时。 `integration.net.disconnect` 通过 FIN、RST 和浏览器式流取消触发上游释放及工作队列恢复。 |
 | `main`、`net` | `integration.config.startup` 检查命令行错误、地址绑定、端口占用、启动依赖及 io_uring 初始化。单独验证后台管理和续写迁移缺失时，进程提示执行对应 SQL。`integration.http.safe_defaults` 检查测试路由开关和进程报告的网络后端。 |
 | `ai` | `integration.protocol.*` 使用回环上游验证 libcurl HTTP 状态、超时、传输回调和协议收尾。验证续写保留网关路径，并在消费者抛异常时停止交付新内容、保留上游已报告的用量。`integration.ai.context_limit` 和 `integration.ai.thinking_effort` 检查真实 HTTP 请求流转到上游及失败历史。 |
@@ -114,13 +115,13 @@
 | 进度与续租 | `ChatProgress`、`ChatLeasePolicy`、`LeaseRenewer` 验证首次保存、时间与字节阈值、临时错误重试、租约失效取消、保存进度延后续租、提前剔除已断开的任务与线程退出。 |
 | 历史 | `HistoryRequestId`、`HistoryMessage`、`HistoryValidation`、`HistoryStorage`、`HistoryAdmission`、`HistoryResults` 验证请求 ID、消息与分页边界、行映射、准入回调和错误转换。`GenerationStateTest` 和 `GenerationReplay` 验证租约边界、旧快照拒绝覆盖、终态幂等、续写资格、回滚条件和原快照恢复。 |
 | 数据库 | `ConnectionPool` 使用内存连接验证借出、归还、超时、空闲淘汰、探测失败与创建失败。`DatabaseResult`、`DatabaseError`、`MySqlArguments`、`MySqlErrors`、`RedisResults`、`RedisPool` 验证 SQL 占位、客户端选项、嵌套回包及驱动错误。 |
-| 网络 | `Buffer`、`NetworkCodec`、`InetAddress`、`TimerQueue`、`LoopTasks`、`LoopThreads` 验证缓冲、地址、定时器、异步任务顺序、容量及线程退出。`SocketTest` 验证描述符所有权、阻塞与非阻塞回环连接、连接被拒绝及读写描述符标志失败。`SocketDeathTest` 在独立子进程模拟描述符耗尽。 |
+| 网络 | `Buffer`、`NetworkCodec`、`InetAddress`、`TimerQueue`、`LoopTasks`、`LoopThreads` 验证缓冲、地址、定时器、异步任务顺序、容量及线程退出。`SocketTest` 验证描述符所有权、阻塞与非阻塞回环连接、连接被拒绝及读写描述符标志失败。`SocketDeathTest` 在独立子进程验证描述符耗尽、端口复用选项不可用时继续监听，以及非阻塞设置、监听和连接失败时的处理。`TcpServerTest` 验证拒绝负数工作线程和端口冲突。 |
 | 通知 | `NotificationTypesTest` 验证路径、URL、时间和级别。`NotificationServiceTest` 验证通道、冷却、队列限额、汇总分组和缺少模型或路由字段时的脱敏。`FeishuPayload` 验证卡片内容、签名和响应码。 |
 | 额度 | `QuotaUsage` 验证 Redis 返回计数格式、额度和恢复时间。`QuotaLedger` 验证额度命令参数、并发结算失败、按原参数重试、重试期间拒绝读取与丢弃过期读取结果。 |
 
 ## 单测覆盖记录
 
-GCC 15.2 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 226 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 231 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
@@ -128,14 +129,14 @@ GCC 15.2 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 226 
 | ai | 690/900 (76.7%) | 1249/1688 (74.0%) | 690/900 (76.7%) | 1249/1688 (74.0%) |
 | auth | 217/804 (27.0%) | 412/1841 (22.4%) | 217/812 (26.7%) | 412/1856 (22.2%) |
 | common | 56/60 (93.3%) | 43/61 (70.5%) | 56/60 (93.3%) | 43/64 (67.2%) |
-| core | 857/1490 (57.5%) | 1132/3098 (36.5%) | 857/1490 (57.5%) | 1131/3098 (36.5%) |
+| core | 857/1490 (57.5%) | 1131/3098 (36.5%) | 857/1490 (57.5%) | 1131/3098 (36.5%) |
 | db | 161/393 (41.0%) | 192/477 (40.3%) | 161/393 (41.0%) | 192/477 (40.3%) |
 | history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/498 (21.3%) | 237/1121 (21.1%) |
 | http | 183/289 (63.3%) | 172/302 (57.0%) | 183/289 (63.3%) | 172/302 (57.0%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
-| net | 425/856 (49.6%) | 281/580 (48.4%) | 425/824 (51.6%) | 281/632 (44.5%) |
+| net | 476/856 (55.6%) | 311/580 (53.6%) | 476/824 (57.8%) | 311/632 (49.2%) |
 | notify | 390/519 (75.1%) | 510/720 (70.8%) | 390/519 (75.1%) | 510/720 (70.8%) |
-| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 136/158 (86.1%) |
+| quota | 107/112 (95.5%) | 137/158 (86.7%) | 107/112 (95.5%) | 137/158 (86.7%) |
 
 ### 剩余核对
 

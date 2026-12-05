@@ -1,6 +1,7 @@
 #include "net/Buffer.hpp"
 #include "net/InetAddress.hpp"
 #include "net/Runtime.hpp"
+#include "net/TcpServer.hpp"
 #include "net/TimerQueue.hpp"
 #include "net/src/common/Codec.hpp"
 #include "net/src/common/LoopBase.hpp"
@@ -11,19 +12,42 @@
 
 #include <arpa/inet.h>
 #include <climits>
+#include <cstddef>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <mutex>
 #include <poll.h>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <vector>
 
 namespace
 {
+bool DenySocketSyscall(unsigned int number, int fcntl_command = -1)
+{
+  // Restrict only the child and leave gcov's descriptor locks available on exit.
+  sock_filter instructions[] = {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, number, 0, 3),
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[1])),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<unsigned int>(fcntl_command), 0, 1),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+  };
+  if (fcntl_command < 0)
+    instructions[3] = BPF_STMT(BPF_JMP | BPF_JA, 0);
+  sock_fprog program{static_cast<unsigned short>(sizeof(instructions) / sizeof(instructions[0])), instructions};
+  return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
+         prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
+}
+
 TEST(SocketDeathTest, ReturnsInvalidSocketsWhenTheProcessCannotAllocateDescriptors)
 {
   EXPECT_EXIT({
@@ -43,6 +67,62 @@ TEST(SocketDeathTest, ReturnsInvalidSocketsWhenTheProcessCannotAllocateDescripto
     if (setrlimit(RLIMIT_NOFILE, &original) != 0) std::_Exit(2);
     std::exit(rejected ? 0 : 1);
   }, ::testing::ExitedWithCode(0), "socket:");
+}
+
+TEST(SocketDeathTest, KeepsWorkingWhenTheReuseOptionsAreUnavailable)
+{
+  EXPECT_EXIT({
+    const InetAddress loopback(0, "127.0.0.1");
+    if (!loopback.IsValid() || !DenySocketSyscall(__NR_setsockopt)) std::_Exit(2);
+    const auto listener = Socket::CreateListen(loopback);
+    int accepting = 0;
+    socklen_t length = sizeof(accepting);
+    const bool listening = listener.fd() >= 0 &&
+        getsockopt(listener.fd(), SOL_SOCKET, SO_ACCEPTCONN, &accepting, &length) == 0 && accepting == 1;
+    std::exit(listening ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "SO_REUSEADDR(.|\n)*SO_REUSEPORT");
+}
+
+TEST(SocketDeathTest, ReleasesTheDescriptorWhenNonblockingSetupFails)
+{
+  EXPECT_EXIT({
+    const InetAddress loopback(0, "127.0.0.1");
+    Socket probe(socket(AF_INET, SOCK_STREAM, 0));
+    const int available = probe.fd();
+    if (!loopback.IsValid() || available < 0 || !DenySocketSyscall(__NR_fcntl, F_SETFL)) std::_Exit(2);
+    probe.Close();
+    bool connected = true;
+    const auto listener = Socket::CreateListen(loopback);
+    const auto client = Socket::CreateNonBlockingConnect(loopback, connected);
+    probe = Socket(socket(AF_INET, SOCK_STREAM, 0));
+    const bool released = listener.fd() < 0 && client.fd() < 0 && !connected && probe.fd() == available;
+    std::exit(released ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "fcntl F_SETFL O_NONBLOCK");
+}
+
+TEST(SocketDeathTest, ReleasesTheDescriptorWhenListenFails)
+{
+  EXPECT_EXIT({
+    const InetAddress loopback(0, "127.0.0.1");
+    Socket probe(socket(AF_INET, SOCK_STREAM, 0));
+    const int available = probe.fd();
+    if (!loopback.IsValid() || available < 0 || !DenySocketSyscall(__NR_listen)) std::_Exit(2);
+    probe.Close();
+    const auto listener = Socket::CreateListen(loopback);
+    probe = Socket(socket(AF_INET, SOCK_STREAM, 0));
+    std::exit(listener.fd() < 0 && probe.fd() == available ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "listen:");
+}
+
+TEST(SocketDeathTest, RejectsImmediateNonblockingConnectErrors)
+{
+  EXPECT_EXIT({
+    const InetAddress loopback(0, "127.0.0.1");
+    if (!loopback.IsValid() || !DenySocketSyscall(__NR_connect)) std::_Exit(2);
+    bool connected = true;
+    const auto client = Socket::CreateNonBlockingConnect(loopback, connected);
+    std::exit(client.fd() < 0 && !connected ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "connect:");
 }
 
 TEST(SocketTest, ReportsFailuresReadingAndSettingDescriptorFlags)
@@ -100,7 +180,7 @@ TEST(SocketTest, EstablishesBlockingAndNonblockingLoopbackConnections)
   ASSERT_GE(second.fd(), 0);
 }
 
-TEST(SocketTest, RejectsInvalidAddressesAndReportsARefusedBlockingConnection)
+TEST(SocketTest, ReportsInvalidAddressesAndRefusedConnections)
 {
   const InetAddress invalid("malformed endpoint");
   bool connected = true;
@@ -117,7 +197,43 @@ TEST(SocketTest, RejectsInvalidAddressesAndReportsARefusedBlockingConnection)
   sockaddr_in address{};
   socklen_t length = sizeof(address);
   ASSERT_EQ(getsockname(bound.fd(), reinterpret_cast<sockaddr *>(&address), &length), 0);
-  EXPECT_LT(Socket::CreateConnect(InetAddress(address)).fd(), 0);
+  const InetAddress endpoint(address);
+  EXPECT_LT(Socket::CreateConnect(endpoint).fd(), 0);
+  connected = true;
+  const auto pending = Socket::CreateNonBlockingConnect(endpoint, connected);
+  EXPECT_FALSE(connected);
+  if (pending.fd() >= 0)
+  {
+    pollfd completion{pending.fd(), POLLOUT, 0};
+    ASSERT_EQ(poll(&completion, 1, 1000), 1);
+    int status = 0;
+    socklen_t size = sizeof(status);
+    ASSERT_EQ(getsockopt(pending.fd(), SOL_SOCKET, SO_ERROR, &status, &size), 0);
+    EXPECT_EQ(status, ECONNREFUSED);
+  }
+}
+
+TEST(TcpServerTest, RejectsNegativeWorkerCountAndCannotListenOnAnOccupiedPort)
+{
+  const auto factory = [](EventLoop *, int) -> std::unique_ptr<TcpConnection> {
+    ADD_FAILURE() << "A failed server must not dispatch a connection";
+    return nullptr;
+  };
+  TcpServer invalid_workers(0, factory);
+  EXPECT_FALSE(invalid_workers.Init(-1));
+  EXPECT_EQ(invalid_workers.ioThreadCount(), 0u);
+
+  Socket occupied(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+  ASSERT_GE(occupied.fd(), 0);
+  const InetAddress loopback(0, "127.0.0.1");
+  ASSERT_TRUE(loopback.IsValid());
+  ASSERT_EQ(bind(occupied.fd(), loopback.GetSockAddrPtr(), loopback.GetSockLen()), 0);
+  sockaddr_in bound{};
+  socklen_t length = sizeof(bound);
+  ASSERT_EQ(getsockname(occupied.fd(), reinterpret_cast<sockaddr *>(&bound), &length), 0);
+  TcpServer collision(InetAddress(bound), factory);
+  EXPECT_FALSE(collision.Init(1));
+  EXPECT_EQ(collision.ioThreadCount(), 0u);
 }
 
 std::string_view Readable(const Buffer &buffer)

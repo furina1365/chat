@@ -34,6 +34,12 @@ chat_python_test(integration.net.sse_idle "integration;net" 160 tests.net.sse_id
 chat_test_executable(chat_disconnect_tests net/disconnect_integration_test.cc)
 chat_python_test(integration.net.disconnect "integration;net" 150 tests.net.disconnect_fixture
   --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_disconnect_tests>")
+chat_test_executable(chat_connection_tests net/connection_integration_test.cc)
+gtest_discover_tests(chat_connection_tests
+  DISCOVERY_MODE POST_BUILD
+  TEST_PREFIX integration.net.
+  PROPERTIES LABELS "integration\;net" TIMEOUT 15
+)
 
 chat_test_executable(chat_first_output_tests chat/first_stream_output_integration_test.cc)
 chat_python_test(integration.chat.first_output "integration;chat" 150 tests.chat.first_stream_fixture
