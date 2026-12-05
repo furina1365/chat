@@ -82,7 +82,7 @@
 | 模块 | 行为与自动化入口 |
 | --- | --- |
 | `http`、`net` | `integration.http.transport` 使用套接字验证请求分块、EOF、半关闭和连接回收。截断的注册请求返回 HTTP 400，补齐正文后可用同一用户名注册。 |
-| `net` | `integration.net.ConnectionLifecycle.*` 使用真实 epoll 或 io_uring 和本地套接字验证对端半关闭后先发完输出再回收连接、对端停止读取后的发送失败，重复停止时取消和回收待处理操作，以及业务恢复后继续读取暂停期间到达的数据。`integration.net.TcpServerIntegration.*` 验证主循环接收连接并交给工作线程。`integration.net.EventLoopIntegration.*` 验证循环外任务延后执行、循环内嵌套任务立即执行、关停后拒绝新任务。`integration.net.LoopStartupDeathTest.*` 验证事件循环创建唤醒描述符失败后释放内核资源。`integration.net.UringCapacity.*` 在 Proactor 达到 IO 操作上限后验证还能取消请求并接收新操作。`integration.net.AcceptorDeathTest.*` 在子进程耗尽文件描述符，验证恢复描述符容量后接收此前等待的连接。 |
+| `net` | `integration.net.ConnectionLifecycle.*` 使用真实 epoll 或 io_uring 和本地套接字验证对端半关闭后先发完输出再回收连接、对端停止读取后的发送失败，重复停止时取消和回收待处理操作，以及业务恢复后继续读取暂停期间到达的数据。延迟消费填满的输入缓冲，验证恢复后能收完剩余字节。Proactor 的环在数据操作配额耗尽时拒绝提交读或写，验证对端观察到连接关闭。`integration.net.TcpServerIntegration.*` 验证主循环接收连接并交给工作线程。`integration.net.EventLoopIntegration.*` 验证循环外任务延后执行、循环内嵌套任务立即执行、关停后拒绝新任务。`integration.net.LoopStartupDeathTest.*` 验证事件循环创建唤醒描述符失败后释放内核资源，也验证第二个工作线程准备失败后释放监听器和已准备的工作线程资源，恢复描述符容量后可以重新启动。`integration.net.UringCapacity.*` 在 Proactor 达到 IO 操作上限后验证还能取消请求并接收新操作。`integration.net.AcceptorDeathTest.*` 在子进程耗尽文件描述符，验证恢复描述符容量后接收此前等待的连接。 |
 | `net` | `integration.net.UringFaultDeathTest.*` 在隔离子进程拒绝内核的 `io_uring_enter`，分别验证提交和等待错误。 |
 | `http`、`net`、`core` | `integration.net.sse_idle` 验证内核发送队列、背压和停滞超时。 `integration.net.disconnect` 通过 FIN、RST 和浏览器式流取消触发上游释放及工作队列恢复。 |
 | `main`、`net` | `integration.config.startup` 检查命令行错误、地址绑定、端口占用、启动依赖及 io_uring 初始化。单独验证后台管理和续写迁移缺失时，进程提示执行对应 SQL。`integration.http.safe_defaults` 检查测试路由开关和进程报告的网络后端。 |
@@ -140,11 +140,15 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 | notify | 440/519 (84.8%) | 563/720 (78.2%) | 440/519 (84.8%) | 563/720 (78.2%) |
 | quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 137/158 (86.7%) |
 
+使用[集成用例覆盖归属命令](testing.md#集成用例覆盖归属)逐例运行 75 项 Proactor 集成入口。单测未命中的源码行中，2483 行关联到了具体集成入口，另有 98 行在这两类测试中均未命中。
+
 ### 剩余核对
 
 - `FrontendTest.ServesOnlyRecognizedAssetsAndNumericConversationPaths` 逐项验证静态资源表中的 URL、响应类型和内容。GCC 将部分静态初始化的计数归到构造表达式，表内多行仍显示未命中。
 - `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
+- `TcpServerBase::Dispatch` 在所有工作线程和连接容器准备完毕后才可能运行。它从 `LoopThreadPool::GetNextIndex` 取得索引，正常运行和退出期间工作线程列表大小保持不变。`TcpServerIntegration.RunsItsMainLoopAndDispatchesConnectionsOnAWorker` 验证实际交接，启动失败用例覆盖未能准备工作线程时的退出路径。
+- Proactor 的 `Receive` 每次提交时按输入缓冲的剩余容量限制读入字节数。HTTP 业务只消费已有输入，未完成读操作的返回值受提交长度约束。输入满载、延迟消费及恢复读取由 `ConnectionLifecycle.ResumesReadingAfterTheInputBufferFills` 验证。
 - `InetAddress::GetIp` 只在识别到 IPv4 或 IPv6 时调用 `inet_ntop`，并提供 `INET6_ADDRSTRLEN` 字节的缓冲区。合法地址因此满足该调用的地址族和缓冲区要求，两个失败返回仍计入原始覆盖率。[Linux 手册 inet_ntop(3)](https://man7.org/linux/man-pages/man3/inet_ntop.3.html)
 - URL 校验先由 libcurl 解析整个地址，再读取协议和主机。现有配置单测验证缺失协议、缺失主机和禁用协议的输入结果。读取已解析地址时 libcurl 返回失败的防御路径仍保留在原始统计中。
 - Redis 会话续期、列表读取和设备撤销的命令错误已有 `integration.notify.infra`。其余运行时失败和可独立测试业务分支仍需逐项核对。

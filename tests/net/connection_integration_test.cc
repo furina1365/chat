@@ -6,6 +6,7 @@
 #include "net/src/common/Socket.hpp"
 #include "support/syscall_fault.hpp"
 #if CHAT_NET_PROACTOR
+#include "net/src/Backend.hpp"
 #include "net/src/proactor/Acceptor.hpp"
 #include "net/src/proactor/Uring.hpp"
 #endif
@@ -14,6 +15,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -76,6 +78,37 @@ private:
 
   EventLoop &loop_;
   int peer_;
+};
+
+class BoundedInputConnection final : public TcpConnection
+{
+public:
+  BoundedInputConnection(EventLoop &loop, int descriptor) : TcpConnection(&loop, descriptor), loop_(loop) {}
+  std::string received;
+  bool reached_high_water = false;
+
+private:
+  void HandleBusiness() override
+  {
+    if (reading_paused_ && !reached_high_water)
+    {
+      reached_high_water = true;
+      EXPECT_EQ(in_.readableBytes(), in_.maxBytes());
+      loop_.timerQueue().AddTimer(NowMs(), [this] {
+        EXPECT_EQ(in_.readableBytes(), in_.maxBytes());
+        may_consume_ = true;
+        ContinueHandling();
+      });
+    }
+    if (!may_consume_ && !closing_)
+      return;
+    if (in_.readableBytes())
+      received.append(in_.peek(), in_.readableBytes());
+    in_.retrieveAll();
+  }
+
+  EventLoop &loop_;
+  bool may_consume_ = false;
 };
 
 class ConnectionLifecycle : public testing::Test
@@ -172,6 +205,18 @@ TEST_F(ConnectionLifecycle, WaitsUntilBusinessResumesBeforeReadingTheNextByte)
   EXPECT_EQ(connection.received, "AB");
 }
 
+TEST_F(ConnectionLifecycle, ResumesReadingAfterTheInputBufferFills)
+{
+  auto payload = std::string(Buffer::kDefaultMaxBytes, 'x') + "tail";
+  ASSERT_EQ(send(peer_.fd(), payload.data(), payload.size(), MSG_NOSIGNAL),
+            static_cast<ssize_t>(payload.size()));
+  ASSERT_EQ(shutdown(peer_.fd(), SHUT_WR), 0);
+  BoundedInputConnection connection(loop_, server_.Release());
+  DrainUntilClosed(connection);
+  EXPECT_TRUE(connection.reached_high_water);
+  EXPECT_TRUE(connection.received == payload) << "Received " << connection.received.size() << " bytes";
+}
+
 TEST(EventLoopIntegration, DefersOutsideWorkAndExecutesNestedWorkInline)
 {
   EventLoop loop;
@@ -227,6 +272,12 @@ TEST(TcpServerIntegration, RunsItsMainLoopAndDispatchesConnectionsOnAWorker)
   EXPECT_EQ(recv(peer.fd(), &byte, 1, 0), 0);
 }
 
+std::ptrdiff_t OpenDescriptorCount()
+{
+  return std::distance(std::filesystem::directory_iterator("/proc/self/fd"),
+                       std::filesystem::directory_iterator());
+}
+
 TEST(LoopStartupDeathTest, ReleasesTheKernelResourcesWhenWakeupDescriptorCreationFails)
 {
   EXPECT_EXIT({
@@ -237,21 +288,99 @@ TEST(LoopStartupDeathTest, ReleasesTheKernelResourcesWhenWakeupDescriptorCreatio
     if (!chat::test::DenySyscall(__NR_eventfd2)) std::_Exit(2);
     if (eventfd(0, EFD_CLOEXEC) != -1 || errno != EPERM) std::_Exit(2);
 
-    const auto open_descriptors = [] {
-      return std::distance(std::filesystem::directory_iterator("/proc/self/fd"),
-                           std::filesystem::directory_iterator());
-    };
-    const auto before = open_descriptors();
+    const auto before = OpenDescriptorCount();
     bool initialized;
     {
       EventLoop unavailable;
       initialized = unavailable.Init();
     }
-    std::exit(!initialized && open_descriptors() == before ? 0 : 1);
+    std::exit(!initialized && OpenDescriptorCount() == before ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "");
+}
+
+TEST(LoopStartupDeathTest, ReleasesTheListenerAndPreparedWorkerWhenAnotherWorkerCannotStart)
+{
+  EXPECT_EXIT({
+    const auto before = OpenDescriptorCount();
+    std::ptrdiff_t descriptors_per_loop = 0;
+    {
+      EventLoop sample;
+      if (!sample.Init()) std::_Exit(2);
+      descriptors_per_loop = OpenDescriptorCount() - before;
+    }
+    if (descriptors_per_loop < 2 || OpenDescriptorCount() != before) std::_Exit(2);
+
+    struct rlimit original{};
+    if (getrlimit(RLIMIT_NOFILE, &original) != 0) std::_Exit(2);
+    auto restricted = original;
+    {
+      // Leave exactly one descriptor missing for a listener and three loops.
+      std::vector<Socket> available;
+      for (std::ptrdiff_t i = 0; i < 3 * descriptors_per_loop; ++i)
+      {
+        available.emplace_back(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+        if (available.back().fd() < 0) std::_Exit(2);
+      }
+      restricted.rlim_cur = static_cast<rlim_t>(available.back().fd()) + 1;
+    }
+    if (setrlimit(RLIMIT_NOFILE, &restricted) != 0) std::_Exit(2);
+    bool failed_after_first_worker;
+    {
+      TcpServer server(0, [](EventLoop *, int) { return nullptr; });
+      failed_after_first_worker = !server.Init(2) && server.ioThreadCount() == 1;
+    }
+    if (setrlimit(RLIMIT_NOFILE, &original) != 0) std::_Exit(2);
+    const bool released = OpenDescriptorCount() == before;
+    bool recovered;
+    {
+      TcpServer server(0, [](EventLoop *, int) { return nullptr; });
+      recovered = server.Init(2) && server.ioThreadCount() == 2;
+    }
+    std::exit(failed_after_first_worker && released && recovered && OpenDescriptorCount() == before ? 0 : 1);
   }, ::testing::ExitedWithCode(0), "");
 }
 
 #if CHAT_NET_PROACTOR
+constexpr std::size_t kDataOperations = 4096;
+
+bool FillDataOperations(net::proactor::Uring &ring, int descriptor, std::size_t occupied, bool extra_control)
+{
+  const auto poll_readable = [descriptor](io_uring_sqe *entry, net::proactor::Operation &) {
+    io_uring_prep_poll_add(entry, descriptor, POLLIN);
+  };
+  const auto complete = [](int, net::proactor::Operation &) {};
+  for (std::size_t i = occupied; i < kDataOperations; ++i)
+    if (!ring.Submit(poll_readable, complete))
+      return false;
+  return !extra_control || ring.Submit(poll_readable, complete, 0, true) != 0;
+}
+
+TEST_F(ConnectionLifecycle, RetiresAConnectionWhenNoReceiveCanBeSubmitted)
+{
+  ASSERT_TRUE(FillDataOperations(net::detail::Access::Loop(loop_).ring(), peer_.fd(), 1, false));
+  EchoConnection connection(&loop_, server_.Release());
+  EXPECT_TRUE(connection.IsClosed());
+  EXPECT_TRUE(connection.CanDestroy());
+  connection.Stop();
+  DrainUntilClosed(connection);
+  char byte;
+  EXPECT_EQ(recv(peer_.fd(), &byte, 1, 0), 0);
+}
+
+TEST_F(ConnectionLifecycle, RetiresAConnectionWhenNoSendCanBeSubmitted)
+{
+  // One control operation keeps the data slots exhausted after the receive completes.
+  int descriptors[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, descriptors), 0);
+  const Socket pending(descriptors[0]), peer(descriptors[1]);
+  EchoConnection connection(&loop_, server_.Release());
+  EXPECT_TRUE(FillDataOperations(net::detail::Access::Loop(loop_).ring(), pending.fd(), 2, true));
+  EXPECT_EQ(send(peer_.fd(), "request", 7, MSG_NOSIGNAL), 7);
+  DrainUntilClosed(connection);
+  char byte;
+  EXPECT_EQ(recv(peer_.fd(), &byte, 1, 0), 0);
+}
+
 TEST(AcceptorDeathTest, AcceptsAWaitingPeerAfterDescriptorCapacityReturns)
 {
   EXPECT_EXIT({
@@ -340,10 +469,9 @@ TEST(UringCapacity, ReservesRoomForCancellationWhenTheIoLimitIsReached)
     }
   };
 
-  constexpr std::size_t capacity = 4096;
   const auto first = ring.Submit(poll_readable, receive);
   ASSERT_NE(first, 0u);
-  for (std::size_t i = 1; i < capacity; ++i)
+  for (std::size_t i = 1; i < kDataOperations; ++i)
     ASSERT_NE(ring.Submit(poll_readable, receive), 0u) << i;
   EXPECT_EQ(ring.Submit(poll_readable, receive), 0u);
 
@@ -361,7 +489,7 @@ TEST(UringCapacity, ReservesRoomForCancellationWhenTheIoLimitIsReached)
     ring.Wait(50);
   EXPECT_TRUE(ring.empty());
   EXPECT_EQ(cancelled, 1u);
-  EXPECT_EQ(completed, capacity);
+  EXPECT_EQ(completed, kDataOperations);
 }
 #endif
 } // namespace

@@ -376,6 +376,19 @@ done
 
 未覆盖清单按源文件和行号记录单测是否执行该行、漏掉的分支数及分支总数。结合[迁移和覆盖记录](testing-migration.md)核对依赖真实进程、数据库或内核的路径。
 
+### 集成用例覆盖归属
+
+用同一覆盖构建的单测报告生成逐行清单。脚本在各自的目录保存每个集成用例的 CTest 日志和覆盖数据，再依次转换覆盖报告。输出中的 `integration_cases` 列记录执行过该行的 CTest 名称。
+
+```bash
+build=build-coverage-proactor
+cmake --build "$build" --parallel 4
+python3 -m tests.support.integration_coverage \
+  "$build" "$build/unit-coverage.json" "$build/integration-evidence" -j 4
+```
+
+复跑时为本次报告指定新的输出目录。用 `--match '^integration\.net\.'` 可以只核对网络入口。
+
 ### 测试数据库
 
 回归脚本默认先检查回环地址上的 MySQL 8 和 Redis。已有 APT 服务时，安装 MySQL 客户端，并在 MySQL 中一次性创建专用回归账号：
