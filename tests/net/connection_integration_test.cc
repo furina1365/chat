@@ -2,6 +2,7 @@
 #include "net/EventLoop.hpp"
 #include "net/Runtime.hpp"
 #include "net/TcpConnection.hpp"
+#include "net/TcpServer.hpp"
 #include "net/src/common/Socket.hpp"
 #include "support/syscall_fault.hpp"
 #if CHAT_NET_PROACTOR
@@ -19,8 +20,9 @@
 #include <iterator>
 #include <poll.h>
 #include <stdexcept>
-#include <sys/eventfd.h>
+#include <string>
 #include <string_view>
+#include <sys/eventfd.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -42,6 +44,38 @@ private:
         in_.retrieveAll();
     }
   }
+};
+
+class PausingConnection final : public TcpConnection
+{
+public:
+  PausingConnection(EventLoop &loop, int descriptor, int peer)
+      : TcpConnection(&loop, descriptor), loop_(loop), peer_(peer) {}
+
+  std::string received;
+
+private:
+  void HandleBusiness() override
+  {
+    if (!in_.readableBytes())
+      return;
+    received.append(in_.peek(), in_.readableBytes());
+    in_.retrieveAll();
+    if (received == "A")
+    {
+      PauseBusiness();
+      EXPECT_EQ(send(peer_, "B", 1, MSG_NOSIGNAL), 1);
+      loop_.timerQueue().AddTimer(NowMs() + 10, [this] {
+        EXPECT_EQ(received, "A");
+        ContinueHandling();
+      });
+      return;
+    }
+    Close();
+  }
+
+  EventLoop &loop_;
+  int peer_;
 };
 
 class ConnectionLifecycle : public testing::Test
@@ -130,6 +164,14 @@ TEST_F(ConnectionLifecycle, RetiresAConnectionWhenThePeerStopsReading)
   EXPECT_EQ(send(peer_.fd(), "more", 4, MSG_NOSIGNAL), -1);
 }
 
+TEST_F(ConnectionLifecycle, WaitsUntilBusinessResumesBeforeReadingTheNextByte)
+{
+  ASSERT_EQ(send(peer_.fd(), "A", 1, MSG_NOSIGNAL), 1);
+  PausingConnection connection(loop_, server_.Release(), peer_.fd());
+  DrainUntilClosed(connection);
+  EXPECT_EQ(connection.received, "AB");
+}
+
 TEST(EventLoopIntegration, DefersOutsideWorkAndExecutesNestedWorkInline)
 {
   EventLoop loop;
@@ -149,6 +191,40 @@ TEST(EventLoopIntegration, DefersOutsideWorkAndExecutesNestedWorkInline)
   EXPECT_EQ(order, (std::vector<int>{1, 2, 3}));
   EXPECT_FALSE(loop.IsInLoopThread());
   EXPECT_FALSE(loop.RunInLoop([&] { ADD_FAILURE() << "The stopped loop accepted work"; }));
+}
+
+TEST(TcpServerIntegration, RunsItsMainLoopAndDispatchesConnectionsOnAWorker)
+{
+  const Socket reservation(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+  ASSERT_GE(reservation.fd(), 0);
+  const int reuse = 1;
+  ASSERT_EQ(setsockopt(reservation.fd(), SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)), 0);
+  ASSERT_EQ(setsockopt(reservation.fd(), SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse)), 0);
+  const InetAddress initial(0, "127.0.0.1");
+  ASSERT_EQ(bind(reservation.fd(), initial.GetSockAddrPtr(), initial.GetSockLen()), 0);
+  sockaddr_in local{};
+  socklen_t length = sizeof(local);
+  ASSERT_EQ(getsockname(reservation.fd(), reinterpret_cast<sockaddr *>(&local), &length), 0);
+  const InetAddress endpoint(local);
+
+  bool dispatched = false;
+  TcpServer server(endpoint, [&](EventLoop *worker, int descriptor) -> std::unique_ptr<TcpConnection> {
+    const Socket connection(descriptor);
+    dispatched = worker != &server.mainLoop() && worker->IsInLoopThread();
+    server.mainLoop().Quit();
+    return nullptr;
+  });
+  ASSERT_TRUE(server.Init(1));
+  ASSERT_EQ(server.ioThreadCount(), 1u);
+  const auto peer = Socket::CreateConnect(endpoint);
+  ASSERT_GE(peer.fd(), 0);
+  server.mainLoop().timerQueue().AddTimer(NowMs() + 2000, [&] { server.mainLoop().Quit(); });
+  server.Loop();
+  EXPECT_TRUE(dispatched);
+  pollfd readable{peer.fd(), POLLIN, 0};
+  ASSERT_EQ(poll(&readable, 1, 1000), 1);
+  char byte;
+  EXPECT_EQ(recv(peer.fd(), &byte, 1, 0), 0);
 }
 
 TEST(LoopStartupDeathTest, ReleasesTheKernelResourcesWhenWakeupDescriptorCreationFails)

@@ -171,6 +171,17 @@ def read_redis_reply(reply):
     raise RuntimeError(f"unexpected Redis reply type {kind!r}")
 
 
+def read_redis_reply_wire(stream):
+    """Read one RESP2 reply while preserving the bytes for a proxy client."""
+    header = stream.readline()
+    if header.startswith(b"$"):
+        size = int(header[1:])
+        return header + (stream.read(size + 2) if size >= 0 else b"")
+    if header.startswith(b"*"):
+        return header + b"".join(read_redis_reply_wire(stream) for _ in range(int(header[1:])))
+    return header
+
+
 @contextmanager
 def docker_lock(name, *, exclusive=False, blocking=True):
     try:

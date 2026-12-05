@@ -191,4 +191,37 @@ TEST(ModelClientDeathTest, ReturnsAnInternalErrorWhenCurlCannotStoreAnAuthorizat
     std::exit(rejected ? 0 : 1);
   }, ::testing::ExitedWithCode(0), "");
 }
+
+class TransferAllocationFailure final : public ModelClient
+{
+public:
+  TransferAllocationFailure() : ModelClient(LocalConfig(Api::OpenAICompletions), "test-key") {}
+
+private:
+  const char *Endpoint() const override
+  {
+    // The easy handle and request headers have already been allocated.
+    chat::test::CurlAllocationFault::fail_next_calloc = true;
+    return "/chat/completions";
+  }
+  nlohmann::json RequestBody(const ChatRequest &, bool) const override { return nlohmann::json::object(); }
+  void ParseBody(const nlohmann::json &, ModelResponseState &) const override {}
+  bool ParseEvent(const SseEvent &, ModelResponseState &) const override { return false; }
+};
+
+TEST(ModelClientDeathTest, ReportsATransportFailureWhenCurlCannotAllocateTheTransfer)
+{
+  EXPECT_EXIT({
+    using chat::test::CurlAllocationFault;
+    if (!CurlAllocationFault::Install()) std::_Exit(2);
+    const TransferAllocationFailure client;
+    const auto result = client.Generate(Prompt(), nullptr);
+    const bool injected_failure = !CurlAllocationFault::fail_next_calloc.exchange(false);
+    curl_global_cleanup();
+    const auto *error = std::get_if<Error>(&result);
+    const bool rejected = injected_failure && error && error->code == ErrorCode::Transport &&
+        !error->upstream_called && !error->http_status;
+    std::exit(rejected ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "");
+}
 } // namespace

@@ -626,6 +626,29 @@ TEST_F(ChatCredential, FullWorkerQueueLeavesCreditsAndHistoryUnchanged)
   EXPECT_EQ(Calls("exhausted"), 0);
 }
 
+TEST_F(ChatCredential, DroppedDebitReplyConsumesOnlyOneGeneration)
+{
+  auto client = Start({{"uses", 2}, {"redis_gate", "drop_after_debit"}});
+  SignIn(client);
+  ExpectAuthStatus(Issue(client), 200);
+
+  const auto first = client.Question("debit-reply-lost");
+  const auto reply = Generate(client, first);
+  EXPECT_EQ(Control("debit_applied_before_disconnect"), true);
+  EXPECT_EQ(Control("debit_attempts"), 2);
+  EXPECT_EQ(Generate(client, first), reply);
+  EXPECT_EQ(Calls("debit-reply-lost"), 1);
+  EXPECT_EQ(Control("debit_attempts"), 2);
+
+  Generate(client, client.Question("remaining-generation"));
+  EXPECT_EQ(Calls("remaining-generation"), 1);
+  EXPECT_EQ(Control("debit_attempts"), 3);
+  const auto exhausted = client.Question("no-generation-left");
+  Reject(client, exhausted);
+  ExpectEmptyHistory(client, exhausted);
+  EXPECT_EQ(Calls("no-generation-left"), 0);
+}
+
 TEST_F(ChatCredential, SiteQuotaMayReleaseAQueuedContinuationForRetry)
 {
   auto client = Start({{"uses", 1}, {"server", {{"worker_threads", 1}, {"site_token_quota", 36}}}});

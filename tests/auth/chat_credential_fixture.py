@@ -14,21 +14,12 @@ import threading
 
 from tests.support import gtest
 from tests.support import admin, credential, http, quota, registration
-from tests.support.databases import HOST, start_databases
+from tests.support.databases import HOST, read_redis_reply_wire, start_databases
 
 
 class RedisAdmissionGate(StreamRequestHandler):
     def handle(self):
-        with socket.create_connection((HOST, self.server.redis_port)) as upstream:
-            def relay_replies():
-                try:
-                    while reply := upstream.recv(65536):
-                        self.request.sendall(reply)
-                except OSError:
-                    pass
-
-            relay = threading.Thread(target=relay_replies, daemon=True)
-            relay.start()
+        with socket.create_connection((HOST, self.server.redis_port)) as upstream, upstream.makefile("rb") as replies:
             try:
                 while header := self.rfile.readline():
                     arguments = []
@@ -47,17 +38,23 @@ class RedisAdmissionGate(StreamRequestHandler):
                             held = arguments[-2] == self.server.gated_flag and not self.server.blocked.is_set()
                             if held:
                                 self.server.blocked.set()
-                    if held:
+                    drop_reply = held and self.server.drop_debit_reply
+                    if held and not drop_reply:
                         self.server.release.wait(5)
                         if self.server.gated_flag == b"1":
                             self.request.sendall(b"-ERR injected admission failure\r\n")
                             continue
                     upstream.sendall(b"".join(wire))
+                    reply = read_redis_reply_wire(replies)
+                    if drop_reply:
+                        with self.server.lock:
+                            self.server.debit_applied_before_disconnect = reply == b":1\r\n"
+                        return
+                    if not reply:
+                        return
+                    self.request.sendall(reply)
             except OSError:
                 pass
-            finally:
-                upstream.shutdown(socket.SHUT_RDWR)
-                relay.join()
 
 
 class Fixture:
@@ -85,7 +82,9 @@ class Fixture:
             self.redis.blocked = threading.Event()
             self.redis.release = threading.Event()
             self.redis.gated_flag = b"0" if gate == "check" else b"1"
+            self.redis.drop_debit_reply = gate == "drop_after_debit"
             self.redis.debit_attempts = 0
+            self.redis.debit_applied_before_disconnect = False
             self.redis.lock = threading.Lock()
             self.stack.callback(self.redis.release.set)
         config = credential.configuration(
@@ -161,6 +160,9 @@ class Fixture:
         if action == "debit_attempts":
             with self.redis.lock:
                 return self.redis.debit_attempts
+        if action == "debit_applied_before_disconnect":
+            with self.redis.lock:
+                return self.redis.debit_applied_before_disconnect
         if action == "redacted_log":
             self.log.seek(0)
             return registration.SECRET not in self.log.read()
@@ -188,6 +190,7 @@ CASES = {
     "signing_and_sessions": "GrantSigningRenewalAndRevocationAreSessionBound",
     "fixed_expiry": "RenewalDoesNotExtendFixedExpiryOrInterruptAdmittedStream",
     "simultaneous_admissions": "SimultaneousAdmissionsConsumeTheGrantExactlyOnce",
+    "debit_retry": "DroppedDebitReplyConsumesOnlyOneGeneration",
     "queue_and_history": "FullWorkerQueueLeavesCreditsAndHistoryUnchanged",
     "quota_retry": "SiteQuotaMayReleaseAQueuedContinuationForRetry",
     "disconnected_before_debit": "DisconnectBeforeDebitLeavesTheGrantAndTheConversationAvailable",

@@ -14,6 +14,7 @@
 #include <arpa/inet.h>
 #include <climits>
 #include <condition_variable>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -28,6 +29,18 @@
 namespace
 {
 using chat::test::DenySyscall;
+
+TEST(RuntimeDeathTest, KeepsSignalHandlersWhenTheDescriptorLimitCannotBeChanged)
+{
+  EXPECT_EXIT({
+    if (std::signal(SIGPIPE, SIG_DFL) == SIG_ERR || std::signal(SIGTERM, SIG_DFL) == SIG_ERR)
+      std::_Exit(2);
+    if (!DenySyscall(__NR_prlimit64)) std::_Exit(2);
+    PrepareServerProcess();
+    if (raise(SIGPIPE) != 0 || raise(SIGTERM) != 0) std::_Exit(1);
+    std::exit(0);
+  }, ::testing::ExitedWithCode(0), "setrlimit:");
+}
 
 TEST(SocketDeathTest, ReturnsInvalidSocketsWhenTheProcessCannotAllocateDescriptors)
 {

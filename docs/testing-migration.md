@@ -82,7 +82,7 @@
 | 模块 | 行为与自动化入口 |
 | --- | --- |
 | `http`、`net` | `integration.http.transport` 使用套接字验证请求分块、EOF、半关闭和连接回收。截断的注册请求返回 HTTP 400，补齐正文后可用同一用户名注册。 |
-| `net` | `integration.net.ConnectionLifecycle.*` 使用真实 epoll 或 io_uring 和本地套接字验证对端半关闭后先发完输出再回收连接、对端停止读取后的发送失败，以及重复停止时取消和回收待处理操作。`integration.net.EventLoopIntegration.*` 验证循环外任务延后执行、循环内嵌套任务立即执行、关停后拒绝新任务。`integration.net.LoopStartupDeathTest.*` 验证事件循环创建唤醒描述符失败后释放内核资源。`integration.net.UringCapacity.*` 在 Proactor 达到 IO 操作上限后验证还能取消请求并接收新操作。`integration.net.AcceptorDeathTest.*` 在子进程耗尽文件描述符，验证恢复描述符容量后接收此前等待的连接。 |
+| `net` | `integration.net.ConnectionLifecycle.*` 使用真实 epoll 或 io_uring 和本地套接字验证对端半关闭后先发完输出再回收连接、对端停止读取后的发送失败，重复停止时取消和回收待处理操作，以及业务恢复后继续读取暂停期间到达的数据。`integration.net.TcpServerIntegration.*` 验证主循环接收连接并交给工作线程。`integration.net.EventLoopIntegration.*` 验证循环外任务延后执行、循环内嵌套任务立即执行、关停后拒绝新任务。`integration.net.LoopStartupDeathTest.*` 验证事件循环创建唤醒描述符失败后释放内核资源。`integration.net.UringCapacity.*` 在 Proactor 达到 IO 操作上限后验证还能取消请求并接收新操作。`integration.net.AcceptorDeathTest.*` 在子进程耗尽文件描述符，验证恢复描述符容量后接收此前等待的连接。 |
 | `net` | `integration.net.UringFaultDeathTest.*` 在隔离子进程拒绝内核的 `io_uring_enter`，分别验证提交和等待错误。 |
 | `http`、`net`、`core` | `integration.net.sse_idle` 验证内核发送队列、背压和停滞超时。 `integration.net.disconnect` 通过 FIN、RST 和浏览器式流取消触发上游释放及工作队列恢复。 |
 | `main`、`net` | `integration.config.startup` 检查命令行错误、地址绑定、端口占用、启动依赖及 io_uring 初始化。单独验证后台管理和续写迁移缺失时，进程提示执行对应 SQL。`integration.http.safe_defaults` 检查测试路由开关和进程报告的网络后端。 |
@@ -91,7 +91,7 @@
 | `auth`、`core` | `integration.core.api` 验证账户写入、改名后保留设备会话、密码变更、会话失效、设备撤销及同更新时间的对话列表分页。验证用户在鉴权后被删除时拒绝密码校验。旧会话标识与当前 Cookie 不一致时返回 HTTP 409。业务队列拒绝请求时，验证 HTTP 503 及告警中去掉查询参数的路径。流响应唤醒抛异常时，验证失败状态写入 MySQL，并产生脱敏告警。`integration.core.multi_instance` 验证两进程使用同一 MySQL 和 Redis。 |
 | `auth`、`core` | `integration.auth.admin_accounts` 验证管理会话隔离、用户搜索与分页、账号停用与恢复、改名及全设备退出。管理操作重新核验账号类型及管理会话有效性。 |
 | `auth` | `integration.auth.login_window`、`integration.auth.session_expiry`、`integration.auth.account_switch` 验证 Redis 限流、续期、过期和原子会话切换。会话切换用例还验证首次写入生效但响应丢失时，Redis 脚本重放返回同一到期时间，以及重试无法确认首次结果时的显式恢复。 |
-| `auth` | `integration.auth.registration`、`integration.auth.admin_login`、`integration.auth.login`、`integration.auth.credential` 连接模拟 Siteverify 和真实 Redis，验证单次核销、短期许可、扣次和账号绑定。凭证预检期间断开连接或入队授权前收到停止请求时，验证保留额度、回滚临时历史，并允许用同一请求标识重试。 |
+| `auth` | `integration.auth.registration`、`integration.auth.admin_login`、`integration.auth.login`、`integration.auth.credential` 连接模拟 Siteverify 和真实 Redis，验证单次核销、短期许可、扣次和账号绑定。凭证预检期间断开连接或入队授权前收到停止请求时，验证保留额度、回滚临时历史，并允许用同一请求标识重试。扣次已执行但 Redis 回包丢失时，服务重试同一次扣次，后续仍可用足原有次数，已完成请求可免费重放。 |
 | `auth`、`notify` | `integration.auth.email`、`integration.auth.email_tls` 运行 SMTP 测试服务器，验证身份认证、发件人名称编码、投递、TLS 信任、绑定与验证码到期。`integration.auth.registration` 在 TLS SMTP 确认收信前提交账号停用或密码凭据变更，验证注册请求拒绝自动登录且不签发会话。 |
 | `db` | `integration.history.progress` 下的 `StorageIntegration` 验证实际 SQL 绑定、SQL 模式限制、事务回滚和结果大小。主动关闭测试连接验证开始事务、提交及回滚时的断连处理和连接池恢复。Redis 用例验证二进制参数、启动超时、收到不支持的响应类型后恢复执行，移动连接时归还旧租约，以及连接池重连被拒绝后恢复执行。 |
 | `db`、`auth`、`core` | `integration.db.mysql_idle` 在独立 MySQL 8.4 上验证服务端关闭空闲连接后的事务、查询和写入恢复、连接池主动淘汰，以及服务端杀掉连接后最多一次 HTTP 503。 |
@@ -108,7 +108,7 @@
 | 模块 | 行为与 GoogleTest 套件 |
 | --- | --- |
 | 配置 | `ServerConfigTest` 校验服务器和依赖配置，`ModelManagerTest` 校验模型和协议配置。 |
-| 模型 | `SseParserTest` 校验解析缓冲和事件边界。`ChatCompletionsProtocol`、`MessagesProtocol`、`ResponsesProtocol` 直接验证 JSON 序列化、回复解析、结束状态和用量合并。`ModelClientTest` 验证上游调用前拒绝的输入，以及协议构造抛出异常时返回脱敏的内部错误。`ModelClientDeathTest` 通过 libcurl 分配回调验证创建请求与构造认证头失败。`ModelHttpError` 验证上游状态码、上下文上限和不支持思考续写的分类。 |
+| 模型 | `SseParserTest` 校验解析缓冲和事件边界。`ChatCompletionsProtocol`、`MessagesProtocol`、`ResponsesProtocol` 直接验证 JSON 序列化、回复解析、结束状态和用量合并。`ModelClientTest` 验证上游调用前拒绝的输入，以及协议构造抛出异常时返回脱敏的内部错误。`ModelClientDeathTest` 通过 libcurl 分配回调验证请求句柄、认证头和传输句柄分配失败，并检查上游调用标记。`ModelHttpError` 验证上游状态码、上下文上限和不支持思考续写的分类。 |
 | 鉴权 | `AuthInput`、`AuthPassword`、`AuthResults`、`AuthUser`、`AuthMailer` 验证鉴权配置、密码、标识、游标、验证码、存储字段及错误。`AuthPasswordDeathTest` 验证 OpenSSL 无法提供 scrypt 时密码派生会报错。`Siteverify` 验证挑战长度、来源、动作和上游响应分类。`ChatGrant` 验证 Redis 短期凭证和准入状态。`AuthSession` 验证普通会话参数、替换结果和原样重试。 |
 | 公共组件 | `CryptoDeathTest` 验证 OpenSSL 无法计算摘要或生成随机字节时返回错误。 |
 | HTTP | `HttpParser`、`HttpRouter`、`HttpResponse` 验证 HTTP 解析和分发、固定长度回复、SSE 分块、队列限额、心跳和取消。 |
@@ -117,28 +117,28 @@
 | 进度与续租 | `ChatProgress`、`ChatLeasePolicy`、`LeaseRenewer` 验证首次保存、时间与字节阈值、临时错误重试、租约失效取消、保存进度延后续租、提前剔除已断开的任务与线程退出。 |
 | 历史 | `HistoryRequestId`、`HistoryMessage`、`HistoryValidation`、`HistoryStorage`、`HistoryAdmission`、`HistoryResults` 验证请求 ID、消息与分页边界、行映射、准入回调和错误转换。`GenerationStateTest` 和 `GenerationReplay` 验证租约边界、旧快照拒绝覆盖、终态幂等、续写资格、回滚条件和原快照恢复。 |
 | 数据库 | `ConnectionPool` 使用内存连接验证借出、归还、超时、空闲淘汰、探测失败与创建失败。`DatabaseResult`、`DatabaseError`、`MySqlArguments`、`MySqlErrors`、`RedisResults`、`RedisPool` 验证 SQL 占位、客户端选项、嵌套回包及驱动错误。 |
-| 网络 | `Buffer`、`NetworkCodec`、`InetAddress`、`TimerQueue`、`LoopTasks`、`LoopThreads` 验证缓冲、地址、定时器、异步任务顺序、容量及线程退出。`SocketTest` 验证描述符所有权、阻塞与非阻塞回环连接、连接被拒绝及读写描述符标志失败。`SocketDeathTest` 在独立子进程验证描述符耗尽、端口复用选项不可用时继续监听，以及非阻塞设置、监听和连接失败时的处理。`TcpServerTest` 验证拒绝负数工作线程和端口冲突。 |
+| 网络 | `Buffer`、`NetworkCodec`、`InetAddress`、`TimerQueue`、`LoopTasks`、`LoopThreads` 验证缓冲、地址、定时器、异步任务顺序、容量及线程退出。`SocketTest` 验证描述符所有权、阻塞与非阻塞回环连接、连接被拒绝及读写描述符标志失败。`SocketDeathTest` 在独立子进程验证描述符耗尽、端口复用选项不可用时继续监听，以及非阻塞设置、监听和连接失败时的处理。`TcpServerTest` 验证拒绝负数工作线程和端口冲突。`RuntimeDeathTest` 验证无法修改描述符上限时，进程仍忽略 SIGPIPE 并处理退出信号。 |
 | 通知 | `NotificationTypesTest` 验证路径、URL、时间和级别。`NotificationTypesDeathTest` 验证读取主机名失败后的实例名回退。`NotificationServiceTest` 验证通道、冷却、队列限额、汇总分组、缺少模型或路由字段时的脱敏，以及慢投递后的汇总间隔。`FeishuPayload` 和 `FeishuPayloadDeathTest` 验证卡片内容、签名与签名失败、响应码。`NotificationDeliveryDeathTest` 验证日志流损坏时投递失败仍可正常返回。 |
 | 额度 | `QuotaUsage` 验证 Redis 返回计数格式、额度和恢复时间。`QuotaLedger` 验证额度命令参数、并发结算失败、按原参数重试、重试期间拒绝读取与丢弃过期读取结果。 |
 
 ## 单测覆盖记录
 
-GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 241 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 243 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
 | ServerConfig | 272/274 (99.3%) | 522/542 (96.3%) | 272/274 (99.3%) | 522/542 (96.3%) |
-| ai | 692/900 (76.9%) | 1254/1688 (74.3%) | 692/900 (76.9%) | 1254/1688 (74.3%) |
+| ai | 736/900 (81.8%) | 1297/1688 (76.8%) | 736/900 (81.8%) | 1297/1688 (76.8%) |
 | auth | 218/804 (27.1%) | 414/1841 (22.5%) | 218/812 (26.8%) | 414/1856 (22.3%) |
 | common | 57/60 (95.0%) | 47/61 (77.0%) | 57/60 (95.0%) | 47/64 (73.4%) |
-| core | 857/1490 (57.5%) | 1131/3098 (36.5%) | 857/1490 (57.5%) | 1132/3098 (36.5%) |
+| core | 857/1490 (57.5%) | 1133/3098 (36.6%) | 857/1490 (57.5%) | 1131/3098 (36.5%) |
 | db | 161/393 (41.0%) | 192/477 (40.3%) | 161/393 (41.0%) | 192/477 (40.3%) |
 | history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/498 (21.3%) | 237/1121 (21.1%) |
 | http | 183/289 (63.3%) | 172/302 (57.0%) | 183/289 (63.3%) | 172/302 (57.0%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
-| net | 476/856 (55.6%) | 311/580 (53.6%) | 476/825 (57.7%) | 311/632 (49.2%) |
+| net | 486/856 (56.8%) | 313/580 (54.0%) | 486/825 (58.9%) | 313/632 (49.5%) |
 | notify | 440/519 (84.8%) | 563/720 (78.2%) | 440/519 (84.8%) | 563/720 (78.2%) |
-| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 136/158 (86.1%) |
+| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 137/158 (86.7%) |
 
 ### 剩余核对
 

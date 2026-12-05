@@ -14,19 +14,9 @@ import uuid
 
 from tests.support import gtest
 from tests.support import credential, http, quota, registration
-from tests.support.databases import start_databases
+from tests.support.databases import read_redis_reply_wire, start_databases
 
 ADMIN_PASSWORD = "isolated account switch admin password"
-
-
-def redis_reply(stream):
-    header = stream.readline()
-    if header.startswith(b"$"):
-        size = int(header[1:])
-        return header + (stream.read(size + 2) if size >= 0 else b"")
-    if header.startswith(b"*"):
-        return header + b"".join(redis_reply(stream) for _ in range(int(header[1:])))
-    return header
 
 
 class RedisSessionOutcomeGate(StreamRequestHandler):
@@ -50,7 +40,7 @@ class RedisSessionOutcomeGate(StreamRequestHandler):
                         self.request.sendall(b"-ERR injected unavailable retry\r\n")
                         continue
                     upstream.sendall(b"".join(wire))
-                    reply = redis_reply(replies)
+                    reply = read_redis_reply_wire(replies)
                     if fault == "drop-after-write":
                         with self.server.lock:
                             self.server.first_expiry = int(reply[1:]) if reply.startswith(b":") else 0

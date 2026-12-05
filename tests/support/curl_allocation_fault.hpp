@@ -13,6 +13,7 @@ namespace chat::test
 struct CurlAllocationFault
 {
   inline static std::atomic<bool> fail{false};
+  inline static std::atomic<bool> fail_next_calloc{false};
 
   static bool Install()
   {
@@ -21,7 +22,9 @@ struct CurlAllocationFault
         std::free,
         [](void *ptr, std::size_t size) { return fail.load() ? nullptr : std::realloc(ptr, size); },
         [](const char *text) { return fail.load() ? nullptr : strdup(text); },
-        [](std::size_t count, std::size_t size) { return fail.load() ? nullptr : std::calloc(count, size); })
+        [](std::size_t count, std::size_t size) {
+          return fail.load() || fail_next_calloc.exchange(false) ? nullptr : std::calloc(count, size);
+        })
         == CURLE_OK;
   }
 };
