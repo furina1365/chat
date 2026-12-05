@@ -2,6 +2,7 @@
 #include "ai/src/protocols/MessagesClient.hpp"
 #include "ai/src/protocols/ResponsesClient.hpp"
 #include "common/AssistantText.hpp"
+#include "support/curl_allocation_fault.hpp"
 
 #include <gtest/gtest.h>
 
@@ -139,5 +140,55 @@ TEST(ModelClientTest, UnexpectedProtocolSetupFailureIsAnInternalErrorBeforeCalli
   const auto *error = std::get_if<Error>(&result);
   ASSERT_NE(error, nullptr);
   EXPECT_EQ(error->message.find("private request construction detail"), std::string::npos);
+}
+
+TEST(ModelClientDeathTest, ReturnsAnInternalErrorWhenCurlCannotCreateTheRequest)
+{
+  EXPECT_EXIT({
+    using chat::test::CurlAllocationFault;
+    if (!CurlAllocationFault::Install()) std::_Exit(2);
+    const ChatCompletionsClient client(LocalConfig(Api::OpenAICompletions), "test-key");
+    CurlAllocationFault::fail = true;
+    const auto result = client.Generate(Prompt(), nullptr);
+    CurlAllocationFault::fail = false;
+    curl_global_cleanup();
+    const auto *error = std::get_if<Error>(&result);
+    const bool rejected = error && error->code == ErrorCode::Internal &&
+        !error->upstream_called && error->message == "无法创建模型请求。";
+    std::exit(rejected ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "");
+}
+
+class HeaderAllocationFailure final : public ModelClient
+{
+public:
+  HeaderAllocationFailure() : ModelClient(LocalConfig(Api::OpenAICompletions), "test-key") {}
+
+private:
+  const char *Endpoint() const override { return "/chat/completions"; }
+  std::vector<std::string> AuthHeaders(const std::string &) const override
+  {
+    chat::test::CurlAllocationFault::fail = true;
+    return {"Authorization: Bearer fixture"};
+  }
+  nlohmann::json RequestBody(const ChatRequest &, bool) const override { return nlohmann::json::object(); }
+  void ParseBody(const nlohmann::json &, ModelResponseState &) const override {}
+  bool ParseEvent(const SseEvent &, ModelResponseState &) const override { return false; }
+};
+
+TEST(ModelClientDeathTest, ReturnsAnInternalErrorWhenCurlCannotStoreAnAuthorizationHeader)
+{
+  EXPECT_EXIT({
+    using chat::test::CurlAllocationFault;
+    if (!CurlAllocationFault::Install()) std::_Exit(2);
+    const HeaderAllocationFailure client;
+    const auto result = client.Generate(Prompt(), nullptr);
+    const bool injecting = CurlAllocationFault::fail.exchange(false);
+    curl_global_cleanup();
+    const auto *error = std::get_if<Error>(&result);
+    const bool rejected = injecting && error && error->code == ErrorCode::Internal &&
+        !error->upstream_called && error->message == "模型调用失败，请重试。";
+    std::exit(rejected ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "");
 }
 } // namespace

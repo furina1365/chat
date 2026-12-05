@@ -1,7 +1,12 @@
 #include "ServerConfig.hpp"
+#include "ai/ModelManager.hpp"
 #include "auth/Auth.hpp"
 #include "core/src/Api.hpp"
+#include "core/src/ChatRoutes.hpp"
 #include "db/src/Support.hpp"
+#include "history/History.hpp"
+#include "http/HttpRouter.hpp"
+#include "quota/Ledger.hpp"
 #include "support/http_client.hpp"
 #include "support/http_response_test_peer.hpp"
 #include "support/notification_test_peer.hpp"
@@ -91,6 +96,81 @@ TEST(ApiHttp, RejectsAnUnavailableWorkerAndReportsTheRouteWithoutItsQuery)
   EXPECT_EQ(event.http_method, "GET");
   EXPECT_EQ(event.http_path, "/api/models");
   EXPECT_EQ(event.http_status, 503);
+}
+
+TEST(ChatHttp, RecordsFailedGenerationAndReportsAnUnexpectedResponseWakeError)
+{
+  const auto config = FixtureConfig();
+  db::MySql mysql(config.mysql);
+  db::Redis redis(config.redis);
+  auth::Auth auth(mysql, redis, config.auth);
+  history::History history(mysql, config.generation_lease);
+  const ai::ModelManager models(std::getenv("CHAT_TEST_CONFIG"));
+  const quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota",
+                            config.personal_token_quota, config.site_token_quota);
+  notify::Service notifications({}, "127.0.0.1", 8080);
+  auto channel = std::make_unique<notify::RecordingChannel>();
+  auto *recorded = channel.get();
+  notify::ServiceTestPeer::UseChannels(notifications, std::move(channel), nullptr, nullptr);
+  chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins,
+                            config.auth.session_idle_timeout, &notifications};
+
+  HttpRouter router;
+  unsigned wakes = 0;
+  chat::RegisterChatRoutes(router, auth, history, models, quota,
+      [](auto run) { run(); return true; },
+      [&](auto run, auto authorize, const auto &response, bool stream) {
+        EXPECT_FALSE(authorize);
+        EXPECT_TRUE(stream);
+        response->StartStream();
+        HttpResponseTestPeer::Drain(*response);
+        HttpResponseTestPeer::SetWake(*response, [&] {
+          ++wakes;
+          throw std::runtime_error("private fixture wake detail");
+        });
+        run();
+        return true;
+      }, http);
+
+  Session user;
+  const auto registration = Register(user, "chat_wake_failure");
+  ASSERT_EQ(registration.status, 201) << registration.body;
+  const auto created = user.Post("/api/conversations", {{"title", "Failed wake"}});
+  ASSERT_EQ(created.status, 201) << created.body;
+  const auto id = created.Json().at("conversation").at("id").get<std::string>();
+  const auto cookie = registration.Header("Set-Cookie");
+  const auto response = std::make_shared<HttpResponse>();
+  HttpResponseTestPeer::SetWake(*response);
+  const json body{{"conversation_id", id}, {"request_id", "wake-failure"}, {"content", "question"},
+                  {"provider", "local-test"}, {"model", "fixture"}, {"stream", true}};
+  router({"POST", "/api/chat", body.dump(),
+          {{"x-chat-request", "1"}, {"content-type", "application/json"},
+           {"cookie", cookie.substr(0, cookie.find(';'))}}}, response);
+
+  EXPECT_EQ(wakes, 1u);
+  const auto wire = HttpResponseTestPeer::Output(*response);
+  EXPECT_NE(wire.find("event: error\n"), wire.npos);
+  EXPECT_NE(wire.find("处理回复失败，请重试。"), wire.npos);
+  EXPECT_EQ(wire.find("private fixture wake detail"), wire.npos);
+  const auto stored = user.Get("/api/conversation?id=" + id);
+  ASSERT_EQ(stored.status, 200) << stored.body;
+  const auto view = stored.Json();
+  EXPECT_TRUE(view.at("conversation").at("active_message_id").is_null());
+  ASSERT_EQ(view.at("messages").size(), 2u);
+  const auto &reply = view.at("messages").back();
+  EXPECT_EQ(reply.at("state"), "failed");
+  EXPECT_EQ(reply.at("error"), "处理回复失败，请重试。");
+  EXPECT_EQ(reply.at("content"), "");
+
+  notify::ServiceTestPeer::ProcessPending(notifications);
+  ASSERT_EQ(recorded->alerts.size(), 1u);
+  const auto &event = recorded->alerts.front().event;
+  EXPECT_EQ(event.event_code, "unhandled_internal_error");
+  EXPECT_EQ(event.http_method, "POST");
+  EXPECT_EQ(event.http_path, "/api/chat");
+  EXPECT_EQ(event.provider, "local-test");
+  EXPECT_EQ(event.model, "fixture");
+  EXPECT_EQ(event.http_status, 500);
 }
 
 class AdminHttp : public testing::Test

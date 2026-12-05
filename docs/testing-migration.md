@@ -86,12 +86,12 @@
 | `net` | `integration.net.UringFaultDeathTest.*` 在隔离子进程拒绝内核的 `io_uring_enter`，分别验证提交和等待错误。 |
 | `http`、`net`、`core` | `integration.net.sse_idle` 验证内核发送队列、背压和停滞超时。 `integration.net.disconnect` 通过 FIN、RST 和浏览器式流取消触发上游释放及工作队列恢复。 |
 | `main`、`net` | `integration.config.startup` 检查命令行错误、地址绑定、端口占用、启动依赖及 io_uring 初始化。单独验证后台管理和续写迁移缺失时，进程提示执行对应 SQL。`integration.http.safe_defaults` 检查测试路由开关和进程报告的网络后端。 |
-| `ai` | `integration.protocol.*` 使用回环上游验证 libcurl HTTP 状态、超时、传输回调和协议收尾。验证续写保留网关路径，并在消费者抛异常时停止交付新内容、保留上游已报告的用量。`integration.ai.context_limit` 和 `integration.ai.thinking_effort` 检查真实 HTTP 请求流转到上游及失败历史。 |
+| `ai` | `integration.protocol.*` 使用回环上游验证 libcurl HTTP 状态、超时、传输回调和协议收尾。验证续写保留网关路径、截断的错误响应不关闭续写能力、流中断后保留已确认用量，以及取消或消费者异常后停止交付。`integration.ai.context_limit` 和 `integration.ai.thinking_effort` 检查真实 HTTP 请求流转到上游及失败历史。 |
 | `core` | `integration.chat.*` 用真实 HTTP、模拟上游与数据库验证首段、截断、停止、重放与续写结果。 |
-| `auth`、`core` | `integration.core.api` 验证账户写入、改名后保留设备会话、密码变更、会话失效、设备撤销及同更新时间的对话列表分页。旧会话标识与当前 Cookie 不一致时返回 HTTP 409。业务队列拒绝请求时，验证 HTTP 503 及告警中去掉查询参数的路径。`integration.core.multi_instance` 验证两进程使用同一 MySQL 和 Redis。 |
+| `auth`、`core` | `integration.core.api` 验证账户写入、改名后保留设备会话、密码变更、会话失效、设备撤销及同更新时间的对话列表分页。旧会话标识与当前 Cookie 不一致时返回 HTTP 409。业务队列拒绝请求时，验证 HTTP 503 及告警中去掉查询参数的路径。流响应唤醒抛异常时，验证失败状态写入 MySQL，并产生脱敏告警。`integration.core.multi_instance` 验证两进程使用同一 MySQL 和 Redis。 |
 | `auth`、`core` | `integration.auth.admin_accounts` 验证管理会话隔离、用户搜索与分页、账号停用与恢复、改名及全设备退出。 |
 | `auth` | `integration.auth.login_window`、`integration.auth.session_expiry`、`integration.auth.account_switch` 验证 Redis 限流、续期、过期和原子会话切换。会话切换用例还验证首次写入生效但响应丢失时，Redis 脚本重放返回同一到期时间，以及重试无法确认首次结果时的显式恢复。 |
-| `auth` | `integration.auth.registration`、`integration.auth.admin_login`、`integration.auth.login`、`integration.auth.credential` 连接模拟 Siteverify 和真实 Redis，验证单次核销、短期许可、扣次和账号绑定。 |
+| `auth` | `integration.auth.registration`、`integration.auth.admin_login`、`integration.auth.login`、`integration.auth.credential` 连接模拟 Siteverify 和真实 Redis，验证单次核销、短期许可、扣次和账号绑定。凭证预检期间断开连接或入队授权前收到停止请求时，验证保留额度、回滚临时历史，并允许用同一请求标识重试。 |
 | `auth`、`notify` | `integration.auth.email`、`integration.auth.email_tls` 运行 SMTP 测试服务器，验证身份认证、发件人名称编码、投递、TLS 信任、绑定与验证码到期。 |
 | `db` | `integration.history.progress` 下的 `StorageIntegration` 验证实际 SQL 绑定、SQL 模式限制、事务回滚和结果大小。主动关闭测试连接验证开始事务、提交及回滚时的断连处理和连接池恢复。Redis 用例验证二进制参数、启动超时、收到不支持的响应类型后恢复执行，以及移动连接时归还旧租约。 |
 | `db`、`auth`、`core` | `integration.db.mysql_idle` 在独立 MySQL 8.4 上验证服务端关闭空闲连接后的事务、查询和写入恢复、连接池主动淘汰，以及服务端杀掉连接后最多一次 HTTP 503。 |
@@ -108,7 +108,7 @@
 | 模块 | 行为与 GoogleTest 套件 |
 | --- | --- |
 | 配置 | `ServerConfigTest` 校验服务器和依赖配置，`ModelManagerTest` 校验模型和协议配置。 |
-| 模型 | `SseParserTest` 校验解析缓冲和事件边界。`ChatCompletionsProtocol`、`MessagesProtocol`、`ResponsesProtocol` 直接验证 JSON 序列化、回复解析、结束状态和用量合并。`ModelClientTest` 验证上游调用前拒绝的输入，以及协议构造抛出异常时返回脱敏的内部错误。`ModelHttpError` 验证上游状态码、上下文上限和不支持思考续写的分类。 |
+| 模型 | `SseParserTest` 校验解析缓冲和事件边界。`ChatCompletionsProtocol`、`MessagesProtocol`、`ResponsesProtocol` 直接验证 JSON 序列化、回复解析、结束状态和用量合并。`ModelClientTest` 验证上游调用前拒绝的输入，以及协议构造抛出异常时返回脱敏的内部错误。`ModelClientDeathTest` 通过 libcurl 分配回调验证创建请求与构造认证头失败。`ModelHttpError` 验证上游状态码、上下文上限和不支持思考续写的分类。 |
 | 鉴权 | `AuthInput`、`AuthPassword`、`AuthResults`、`AuthUser`、`AuthMailer` 验证鉴权配置、密码、标识、游标、验证码、存储字段及错误。`Siteverify` 验证挑战长度、来源、动作和上游响应分类。`ChatGrant` 验证 Redis 短期凭证和准入状态。`AuthSession` 验证普通会话参数、替换结果和原样重试。 |
 | HTTP | `HttpParser`、`HttpRouter`、`HttpResponse` 验证 HTTP 解析和分发、固定长度回复、SSE 分块、队列限额、心跳和取消。 |
 | 路由与响应 | `ApiInput`、`ApiOutput`、`ApiSessionToken`、`ApiRequestPolicy`、`ApiErrors` 验证请求字段和头部、Cookie、跨源策略、业务状态映射、错误脱敏和通知分类。`ChatGenerationResult` 验证生成完成和失败、保存错误优先级、取消、终止事件，以及进度与终态均写入失败时通知采用的错误来源。`ChatRequest` 和 `ChatRequestModels` 验证动作、模型参数、上下文长度和续写资格。`ChatQuota` 验证额度优先级、恢复时间查询失败、Redis 不可用的安全响应和站点额度通知。`ChatReplay` 验证历史回复的 JSON 与 SSE 输出、UTF-8 分块、续写快照与发送队列已满。`ChatWorkers` 验证任务预留、授权失败归还名额、流式初始化、队列取消、关停以及线程创建失败后回收已启动的线程。 |
@@ -122,25 +122,26 @@
 
 ## 单测覆盖记录
 
-GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 236 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 239 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
 | ServerConfig | 272/274 (99.3%) | 522/542 (96.3%) | 272/274 (99.3%) | 522/542 (96.3%) |
-| ai | 690/900 (76.7%) | 1249/1688 (74.0%) | 690/900 (76.7%) | 1249/1688 (74.0%) |
+| ai | 692/900 (76.9%) | 1254/1688 (74.3%) | 692/900 (76.9%) | 1254/1688 (74.3%) |
 | auth | 217/804 (27.0%) | 412/1841 (22.4%) | 217/812 (26.7%) | 412/1856 (22.2%) |
 | common | 57/60 (95.0%) | 45/61 (73.8%) | 57/60 (95.0%) | 45/64 (70.3%) |
-| core | 857/1490 (57.5%) | 1132/3098 (36.5%) | 857/1490 (57.5%) | 1132/3098 (36.5%) |
-| db | 161/393 (41.0%) | 192/477 (40.3%) | 158/393 (40.2%) | 191/477 (40.0%) |
-| history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/498 (21.3%) | 237/1121 (21.1%) |
-| http | 183/289 (63.3%) | 171/296 (57.8%) | 183/289 (63.3%) | 172/302 (57.0%) |
+| core | 857/1490 (57.5%) | 1132/3098 (36.5%) | 857/1490 (57.5%) | 1131/3098 (36.5%) |
+| db | 161/393 (41.0%) | 192/477 (40.3%) | 161/393 (41.0%) | 192/477 (40.3%) |
+| history | 103/496 (20.8%) | 231/1121 (20.6%) | 106/498 (21.3%) | 237/1121 (21.1%) |
+| http | 182/289 (63.0%) | 172/302 (57.0%) | 183/289 (63.3%) | 172/302 (57.0%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
 | net | 476/856 (55.6%) | 311/580 (53.6%) | 476/825 (57.7%) | 311/632 (49.2%) |
-| notify | 435/519 (83.8%) | 551/720 (76.5%) | 435/519 (83.8%) | 551/720 (76.5%) |
-| quota | 107/112 (95.5%) | 137/158 (86.7%) | 107/112 (95.5%) | 137/158 (86.7%) |
+| notify | 440/519 (84.8%) | 563/720 (78.2%) | 440/519 (84.8%) | 563/720 (78.2%) |
+| quota | 107/112 (95.5%) | 137/158 (86.7%) | 107/112 (95.5%) | 136/158 (86.1%) |
 
 ### 剩余核对
 
+- `FrontendTest.ServesOnlyRecognizedAssetsAndNumericConversationPaths` 逐项验证静态资源表中的 URL、响应类型和内容。GCC 将部分静态初始化的计数归到构造表达式，表内多行仍显示未命中。
 - `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
 - `InetAddress::GetIp` 只在识别到 IPv4 或 IPv6 时调用 `inet_ntop`，并提供 `INET6_ADDRSTRLEN` 字节的缓冲区。合法地址因此满足该调用的地址族和缓冲区要求，两个失败返回仍计入原始覆盖率。[Linux 手册 inet_ntop(3)](https://man7.org/linux/man-pages/man3/inet_ntop.3.html)

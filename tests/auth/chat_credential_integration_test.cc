@@ -1,5 +1,15 @@
 #include "auth_http_client.hpp"
 #include "../support/streaming_http_client.hpp"
+#include "ServerConfig.hpp"
+#include "ai/ModelManager.hpp"
+#include "auth/Auth.hpp"
+#include "core/src/ChatRoutes.hpp"
+#include "db/MySql.hpp"
+#include "db/Redis.hpp"
+#include "history/History.hpp"
+#include "http/HttpRouter.hpp"
+#include "quota/Ledger.hpp"
+#include "support/http_response_test_peer.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -661,6 +671,98 @@ TEST_F(ChatCredential, SiteQuotaMayReleaseAQueuedContinuationForRetry)
   Generate(client, held);
   EXPECT_EQ(Calls("continued-capped"), 1);
   EXPECT_EQ(Calls("held-by-quota"), 1);
+}
+
+TEST_F(ChatCredential, DisconnectBeforeDebitLeavesTheGrantAndTheConversationAvailable)
+{
+  auto client = Start({{"uses", 1}, {"redis_gate", "check"}, {"server", {{"io_threads", 1}}}});
+  SignIn(client);
+  ExpectAuthStatus(Issue(client), 200);
+  const auto request = client.Question("disconnected-before-debit");
+  StreamingHttpConnection connection(port_, 5);
+  connection.SendChat(client.cookie, request);
+  ASSERT_EQ(Control("wait_redis"), true) << "Redis did not receive the credential precheck";
+  connection.Reset();
+  // The server handles the next request on the same I/O loop as the disconnected stream.
+  EXPECT_EQ(client.Get("/api/models").status, 200);
+  Control("release_redis");
+
+  const auto renamed = client.Post("/api/conversation/rename",
+      {{"conversation_id", request.at("conversation_id")}, {"title", "Retry after disconnect"}});
+  ASSERT_EQ(renamed.status, 200) << renamed.body;
+  const auto deadline = Clock::now() + 3s;
+  bool restored = false;
+  while (Clock::now() < deadline)
+  {
+    const auto view = ReadHistory(client, request);
+    if (view.at("conversation").at("active_message_id").is_null() && view.at("messages").empty())
+    {
+      restored = true;
+      break;
+    }
+    std::this_thread::sleep_for(25ms);
+  }
+  ASSERT_TRUE(restored);
+  EXPECT_EQ(Control("debit_attempts"), 0);
+  EXPECT_EQ(Calls("disconnected-before-debit"), 0);
+  Generate(client, request);
+  EXPECT_EQ(Control("debit_attempts"), 1);
+  EXPECT_EQ(Calls("disconnected-before-debit"), 1);
+}
+
+TEST_F(ChatCredential, StoppingBeforeWorkerAuthorizationRollsBackTheNewTurnWithoutDebiting)
+{
+  auto client = Start({{"uses", 1}});
+  SignIn(client);
+  ExpectAuthStatus(Issue(client), 200);
+  const auto request = client.Question("stop-before-debit");
+  const auto path = Env("CHAT_TEST_CREDENTIAL_CONFIG");
+  const auto config = LoadServerConfig(path.c_str());
+  ASSERT_EQ(config.mysql.database.rfind("chatregression_", 0), 0u);
+  db::MySql mysql(config.mysql);
+  db::Redis redis(config.redis);
+  auth::Auth auth(mysql, redis, config.auth);
+  history::History history(mysql, config.generation_lease);
+  const ai::ModelManager models(path);
+  const quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota",
+                            config.personal_token_quota, config.site_token_quota);
+  const chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins,
+                                  config.auth.session_idle_timeout};
+  const std::vector<std::pair<std::string, std::string>> headers{
+      {"x-chat-request", "1"}, {"content-type", "application/json"}, {"cookie", client.cookie}};
+  HttpRouter router;
+  bool at_authorization = false;
+  chat::RegisterChatRoutes(router, auth, history, models, quota,
+      [](auto run) { run(); return true; },
+      [&](auto, auto authorize, const auto &, bool) {
+        EXPECT_TRUE(authorize);
+        const auto stopped = std::make_shared<HttpResponse>();
+        HttpResponseTestPeer::SetWake(*stopped);
+        const Json command{{"conversation_id", request.at("conversation_id")}, {"request_id", request.at("request_id")}};
+        router({"POST", "/api/chat/stop", command.dump(), headers}, stopped);
+        EXPECT_EQ(HttpResponseTestPeer::Output(*stopped).rfind("HTTP/1.1 200 OK\r\n", 0), 0u);
+        at_authorization = true;
+        authorize();
+        ADD_FAILURE() << "The stopped request was admitted";
+        return false;
+      }, http);
+  const auto response = std::make_shared<HttpResponse>();
+  HttpResponseTestPeer::SetWake(*response);
+  router({"POST", "/api/chat", request.dump(), headers}, response);
+
+  ASSERT_TRUE(at_authorization);
+  const auto wire = HttpResponseTestPeer::Output(*response);
+  EXPECT_EQ(wire.rfind("HTTP/1.1 503 Service Unavailable\r\n", 0), 0u);
+  EXPECT_NE(wire.find("请求在入队前已取消。"), wire.npos);
+  ExpectEmptyHistory(client, request);
+  EXPECT_EQ(Calls("stop-before-debit"), 0);
+
+  Generate(client, client.Question("other-request-after-stop"));
+  EXPECT_EQ(Calls("other-request-after-stop"), 1);
+  Reject(client, request);
+  ExpectAuthStatus(Issue(client), 200);
+  Generate(client, request);
+  EXPECT_EQ(Calls("stop-before-debit"), 1);
 }
 
 TEST_F(ChatCredential, DisconnectDuringAdmissionRollsBackTheProvisionalHistory)

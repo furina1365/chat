@@ -71,6 +71,12 @@ TEST_F(FrontendTest, ServesOnlyRecognizedAssetsAndNumericConversationPaths)
   Write("index.html", "chat home");
   Write("admin.html", "admin page");
   Write("src/app.js", "app script");
+  Write("src/admin.js", "admin script");
+  Write("src/styles.css", "app styles");
+  Write("src/admin.css", "admin styles");
+  Write("vendor/markdown.js", "markdown script");
+  Write("vendor/katex.css", "katex styles");
+  Write("favicon.svg", "<svg/>");
   const std::string font("wOF2\0font", 9);
   Write("vendor/fonts/KaTeX_Main.woff2", font);
 
@@ -83,8 +89,15 @@ TEST_F(FrontendTest, ServesOnlyRecognizedAssetsAndNumericConversationPaths)
       {"/", "text/html; charset=utf-8", "chat home"},
       {"/index.html?lang=zh", "text/html; charset=utf-8", "chat home"},
       {"/c/123456?from=history", "text/html; charset=utf-8", "chat home"},
+      {"/admin", "text/html; charset=utf-8", "admin page"},
       {"/admin/", "text/html; charset=utf-8", "admin page"},
       {"/src/app.js", "text/javascript; charset=utf-8", "app script"},
+      {"/src/admin.js", "text/javascript; charset=utf-8", "admin script"},
+      {"/src/styles.css", "text/css; charset=utf-8", "app styles"},
+      {"/src/admin.css", "text/css; charset=utf-8", "admin styles"},
+      {"/vendor/markdown.js", "text/javascript; charset=utf-8", "markdown script"},
+      {"/vendor/katex.css", "text/css; charset=utf-8", "katex styles"},
+      {"/favicon.svg", "image/svg+xml", "<svg/>"},
       {"/vendor/fonts/KaTeX_Main.woff2", "font/woff2", font},
   };
   for (const auto &item : cases)

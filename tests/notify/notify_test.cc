@@ -1,6 +1,7 @@
 #include "common/BuildInfo.hpp"
 #include "notify/Notify.hpp"
 #include "notify/src/FeishuPayload.hpp"
+#include "support/curl_allocation_fault.hpp"
 #include "support/notification_test_peer.hpp"
 #include "support/syscall_fault.hpp"
 
@@ -225,6 +226,23 @@ TEST(NotificationDeliveryDeathTest, LoggingFailureDoesNotAbortAFailedDelivery)
     std::cerr.clear();
     std::exit(delivered ? 1 : 0);
   }, ::testing::ExitedWithCode(0), "");
+}
+
+TEST(NotificationDeliveryDeathTest, ReportsFailureWhenCurlCannotAllocateARequest)
+{
+  EXPECT_EXIT({
+    using chat::test::CurlAllocationFault;
+    if (!CurlAllocationFault::Install()) std::_Exit(2);
+    ChannelConfig config;
+    config.webhook_url = "http://";
+    const auto channel = MakeChannel(config, std::chrono::milliseconds(200), "warning");
+    if (!channel) std::_Exit(2);
+    CurlAllocationFault::fail = true;
+    const bool delivered = channel->SendAlert({}, std::atomic<bool>{false});
+    CurlAllocationFault::fail = false;
+    curl_global_cleanup();
+    std::exit(delivered ? 1 : 0);
+  }, ::testing::ExitedWithCode(0), "reason=curl_init_failed");
 }
 
 TEST(NotificationServiceTest, SupportsIndependentChannelsAndIdempotentShutdown)

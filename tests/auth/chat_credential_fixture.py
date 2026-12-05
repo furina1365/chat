@@ -4,10 +4,12 @@ import argparse
 from collections import Counter
 from contextlib import ExitStack
 from http.server import ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import socket
 from socketserver import StreamRequestHandler, ThreadingTCPServer
+import tempfile
 import threading
 
 from tests.support import gtest
@@ -36,13 +38,21 @@ class RedisAdmissionGate(StreamRequestHandler):
                         argument = self.rfile.read(int(size[1:]) + 2)
                         arguments.append(argument[:-2])
                         wire.extend((size, argument))
-                    if (arguments[0] == b"EVAL" and len(arguments) > 7 and b":chat-admission:" in arguments[5]
-                            and arguments[-2] == b"1" and not self.server.blocked.is_set()):
-                        self.server.blocked.set()
+                    admission = arguments[0] == b"EVAL" and len(arguments) > 7 and b":chat-admission:" in arguments[5]
+                    held = False
+                    if admission:
+                        with self.server.lock:
+                            if arguments[-2] == b"1":
+                                self.server.debit_attempts += 1
+                            held = arguments[-2] == self.server.gated_flag and not self.server.blocked.is_set()
+                            if held:
+                                self.server.blocked.set()
+                    if held:
                         self.server.release.wait(5)
-                        self.request.sendall(b"-ERR injected admission failure\r\n")
-                    else:
-                        upstream.sendall(b"".join(wire))
+                        if self.server.gated_flag == b"1":
+                            self.request.sendall(b"-ERR injected admission failure\r\n")
+                            continue
+                    upstream.sendall(b"".join(wire))
             except OSError:
                 pass
             finally:
@@ -51,7 +61,7 @@ class RedisAdmissionGate(StreamRequestHandler):
 
 
 class Fixture:
-    def __init__(self, stack, server, databases, model, siteverify):
+    def __init__(self, stack, server, databases, model, siteverify, native_config=None):
         self.server = server
         self.databases = databases
         self.model = model
@@ -62,6 +72,7 @@ class Fixture:
         self.stack = stack
         self.config = None
         self.log = None
+        self.native_config = native_config
 
     def start(self, options):
         self.process.close()
@@ -81,18 +92,24 @@ class Fixture:
             target = turnstile["chat"] if section == "chat" else turnstile
             target[field] = value
         config["server"].update(options.get("server", {}))
-        if options.get("redis_gate"):
+        gate = options.get("redis_gate")
+        if gate:
             self.redis = self.dependencies.enter_context(registration.fixture(
                 ThreadingTCPServer((HOST, 0), RedisAdmissionGate)))
             self.redis.redis_port = self.databases.redis_port
             self.redis.blocked = threading.Event()
             self.redis.release = threading.Event()
+            self.redis.gated_flag = b"0" if gate == "check" else b"1"
+            self.redis.debit_attempts = 0
+            self.redis.lock = threading.Lock()
             self.stack.callback(self.redis.release.set)
             config["redis"]["port"] = self.redis.server_address[1]
         self.config = config
         return self.launch(expect_error="invalid_config" in options or "legacy" in options)
 
     def launch(self, *, expect_error=False):
+        if self.native_config is not None:
+            self.native_config.write_text(json.dumps(self.config), encoding="utf-8")
         env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(self.siteverify.server_port)}
         port, child, self.log = self.process.enter_context(http.server_process(self.server, self.config, env=env))
         if expect_error:
@@ -139,6 +156,9 @@ class Fixture:
         if action == "release_redis":
             self.redis.release.set()
             return {}
+        if action == "debit_attempts":
+            with self.redis.lock:
+                return self.redis.debit_attempts
         if action == "redacted_log":
             self.log.seek(0)
             return registration.SECRET not in self.log.read()
@@ -168,6 +188,8 @@ CASES = {
     "simultaneous_admissions": "SimultaneousAdmissionsConsumeTheGrantExactlyOnce",
     "queue_and_history": "FullWorkerQueueLeavesCreditsAndHistoryUnchanged",
     "quota_retry": "SiteQuotaMayReleaseAQueuedContinuationForRetry",
+    "disconnected_before_debit": "DisconnectBeforeDebitLeavesTheGrantAndTheConversationAvailable",
+    "stop_before_debit": "StoppingBeforeWorkerAuthorizationRollsBackTheNewTurnWithoutDebiting",
     "disconnected_during_admission": "DisconnectDuringAdmissionRollsBackTheProvisionalHistory",
 }
 
@@ -192,11 +214,15 @@ def main():
                 siteverify.release = threading.Event()
                 siteverify.duplicate = threading.Barrier(2)
                 trial.callback(siteverify.release.set)
-                fixture = Fixture(trial, args.server.resolve(), databases, model, siteverify)
-                siteverify.control = fixture.control
                 env = {**os.environ, "CHAT_TEST_CREDENTIAL_FIXTURE_PORT": str(siteverify.server_port),
                        "CHAT_TEST_USER_PASSWORD": registration.PASSWORD, "CHAT_TEST_ADMIN_PASSWORD": admin.PASSWORD,
                        "CHAT_TEST_SITE_KEY": registration.SITE_KEY}
+                native_config = None
+                if case == "stop_before_debit":
+                    native_config = Path(trial.enter_context(tempfile.TemporaryDirectory())) / "config.json"
+                    env["CHAT_TEST_CREDENTIAL_CONFIG"] = str(native_config)
+                fixture = Fixture(trial, args.server.resolve(), databases, model, siteverify, native_config)
+                siteverify.control = fixture.control
                 result = gtest.run(
                     [args.tests.resolve(), f"--gtest_filter=ChatCredential.{CASES[case]}"],
                     env=env, timeout=50,

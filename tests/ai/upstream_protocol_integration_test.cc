@@ -301,6 +301,54 @@ TEST(UpstreamProtocolTest, MapsHttpErrorsWithoutLeakingTheUpstreamErrorBody)
   }
 }
 
+TEST(UpstreamProtocolTest, DoesNotDisableReasoningContinuationAfterAnIncompleteErrorResponse)
+{
+  const std::string body = R"({"error":{"code":"unsupported_reasoning_prefix","message":"private-upstream-detail"}})";
+  LoopbackHttp upstream(LoopbackHttp::RawResponse{},
+      "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: " +
+      std::to_string(body.size() + 10) + "\r\nConnection: close\r\n\r\n" + body);
+  ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions, "deepseek", "deepseek-v4-flash"), "test-key");
+  auto request = Prompt();
+  request.prefix = AssistantPrefix{"", "saved reasoning"};
+
+  ExpectError(client.Generate(request, nullptr), ErrorCode::Upstream, 422);
+  EXPECT_EQ(upstream.Request().headers.find("POST /beta/chat/completions HTTP/1.1\r\n"), 0u);
+}
+
+TEST(UpstreamProtocolTest, PreservesUsageAndReportsTransportFailureWhenThePeerTruncatesAnSseReply)
+{
+  const auto body = Sse({
+      R"({"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}})",
+      R"({"choices":[{"delta":{"content":"verified prefix"}}]})",
+  });
+  LoopbackHttp upstream(LoopbackHttp::RawResponse{},
+      "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: " +
+      std::to_string(body.size() + 10) + "\r\nConnection: close\r\n\r\n" + body);
+  const ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
+  std::string delivered;
+  const auto result = client.Stream(Prompt(), SaveTo(delivered), nullptr);
+
+  ExpectError(result, ErrorCode::Transport);
+  const auto *error = std::get_if<Error>(&result);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->usage.ConfirmedTokens(), 7u);
+  EXPECT_EQ(delivered, "verified prefix");
+}
+
+TEST(UpstreamProtocolTest, CancellationAfterSendingTheRequestPreventsResponseDelivery)
+{
+  const auto cancel = std::make_shared<std::atomic<bool>>(false);
+  const auto body = Sse({R"({"choices":[{"delta":{"content":"late reply"},"finish_reason":"stop"}]})",
+                         "[DONE]"});
+  LoopbackHttp upstream({body, 200, "text/event-stream"}, [&] { cancel->store(true); });
+  const ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
+  std::string delivered;
+  const auto result = client.Stream(Prompt(), SaveTo(delivered), cancel);
+  ExpectError(result, ErrorCode::Cancelled);
+  EXPECT_TRUE(delivered.empty());
+  EXPECT_EQ(upstream.Request().headers.find("POST /v1/chat/completions HTTP/1.1\r\n"), 0u);
+}
+
 TEST(UpstreamProtocolTest, RejectsMalformedUnsupportedAndIncompleteEvents)
 {
   const std::pair<const char *, ErrorCode> bad_chat_events[] = {
