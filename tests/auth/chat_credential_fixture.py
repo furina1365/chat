@@ -76,6 +76,18 @@ class Fixture:
 
     def start(self, options):
         self.process.close()
+        gate = options.get("redis_gate")
+        if gate:
+            # Bind the Redis proxy before configuration selects the HTTP port.
+            self.redis = self.dependencies.enter_context(registration.fixture(
+                ThreadingTCPServer((HOST, 0), RedisAdmissionGate)))
+            self.redis.redis_port = self.databases.redis_port
+            self.redis.blocked = threading.Event()
+            self.redis.release = threading.Event()
+            self.redis.gated_flag = b"0" if gate == "check" else b"1"
+            self.redis.debit_attempts = 0
+            self.redis.lock = threading.Lock()
+            self.stack.callback(self.redis.release.set)
         config = credential.configuration(
             self.databases, self.model,
             enabled=options.get("enabled", True), ttl=options.get("ttl", 30), uses=options.get("uses", 2),
@@ -92,17 +104,7 @@ class Fixture:
             target = turnstile["chat"] if section == "chat" else turnstile
             target[field] = value
         config["server"].update(options.get("server", {}))
-        gate = options.get("redis_gate")
         if gate:
-            self.redis = self.dependencies.enter_context(registration.fixture(
-                ThreadingTCPServer((HOST, 0), RedisAdmissionGate)))
-            self.redis.redis_port = self.databases.redis_port
-            self.redis.blocked = threading.Event()
-            self.redis.release = threading.Event()
-            self.redis.gated_flag = b"0" if gate == "check" else b"1"
-            self.redis.debit_attempts = 0
-            self.redis.lock = threading.Lock()
-            self.stack.callback(self.redis.release.set)
             config["redis"]["port"] = self.redis.server_address[1]
         self.config = config
         return self.launch(expect_error="invalid_config" in options or "legacy" in options)
