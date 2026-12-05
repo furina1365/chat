@@ -7,46 +7,27 @@
 #include "net/src/common/LoopBase.hpp"
 #include "net/src/common/LoopThreadPool.hpp"
 #include "net/src/common/Socket.hpp"
+#include "support/syscall_fault.hpp"
 
 #include <gtest/gtest.h>
 
 #include <arpa/inet.h>
 #include <climits>
-#include <cstddef>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
-#include <linux/filter.h>
-#include <linux/seccomp.h>
 #include <mutex>
 #include <poll.h>
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <vector>
 
 namespace
 {
-bool DenySocketSyscall(unsigned int number, int fcntl_command = -1)
-{
-  // Restrict only the child and leave gcov's descriptor locks available on exit.
-  sock_filter instructions[] = {
-      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
-      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, number, 0, 3),
-      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[1])),
-      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, static_cast<unsigned int>(fcntl_command), 0, 1),
-      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
-      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-  };
-  if (fcntl_command < 0)
-    instructions[3] = BPF_STMT(BPF_JMP | BPF_JA, 0);
-  sock_fprog program{static_cast<unsigned short>(sizeof(instructions) / sizeof(instructions[0])), instructions};
-  return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
-         prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
-}
+using chat::test::DenySyscall;
 
 TEST(SocketDeathTest, ReturnsInvalidSocketsWhenTheProcessCannotAllocateDescriptors)
 {
@@ -73,7 +54,7 @@ TEST(SocketDeathTest, KeepsWorkingWhenTheReuseOptionsAreUnavailable)
 {
   EXPECT_EXIT({
     const InetAddress loopback(0, "127.0.0.1");
-    if (!loopback.IsValid() || !DenySocketSyscall(__NR_setsockopt)) std::_Exit(2);
+    if (!loopback.IsValid() || !DenySyscall(__NR_setsockopt)) std::_Exit(2);
     const auto listener = Socket::CreateListen(loopback);
     int accepting = 0;
     socklen_t length = sizeof(accepting);
@@ -89,7 +70,7 @@ TEST(SocketDeathTest, ReleasesTheDescriptorWhenNonblockingSetupFails)
     const InetAddress loopback(0, "127.0.0.1");
     Socket probe(socket(AF_INET, SOCK_STREAM, 0));
     const int available = probe.fd();
-    if (!loopback.IsValid() || available < 0 || !DenySocketSyscall(__NR_fcntl, F_SETFL)) std::_Exit(2);
+    if (!loopback.IsValid() || available < 0 || !DenySyscall(__NR_fcntl, F_SETFL)) std::_Exit(2);
     probe.Close();
     bool connected = true;
     const auto listener = Socket::CreateListen(loopback);
@@ -106,7 +87,7 @@ TEST(SocketDeathTest, ReleasesTheDescriptorWhenListenFails)
     const InetAddress loopback(0, "127.0.0.1");
     Socket probe(socket(AF_INET, SOCK_STREAM, 0));
     const int available = probe.fd();
-    if (!loopback.IsValid() || available < 0 || !DenySocketSyscall(__NR_listen)) std::_Exit(2);
+    if (!loopback.IsValid() || available < 0 || !DenySyscall(__NR_listen)) std::_Exit(2);
     probe.Close();
     const auto listener = Socket::CreateListen(loopback);
     probe = Socket(socket(AF_INET, SOCK_STREAM, 0));
@@ -118,7 +99,7 @@ TEST(SocketDeathTest, RejectsImmediateNonblockingConnectErrors)
 {
   EXPECT_EXIT({
     const InetAddress loopback(0, "127.0.0.1");
-    if (!loopback.IsValid() || !DenySocketSyscall(__NR_connect)) std::_Exit(2);
+    if (!loopback.IsValid() || !DenySyscall(__NR_connect)) std::_Exit(2);
     bool connected = true;
     const auto client = Socket::CreateNonBlockingConnect(loopback, connected);
     std::exit(client.fd() < 0 && !connected ? 0 : 1);

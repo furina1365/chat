@@ -1,14 +1,26 @@
+#include "net/Config.hpp"
 #include "net/EventLoop.hpp"
 #include "net/Runtime.hpp"
 #include "net/TcpConnection.hpp"
 #include "net/src/common/Socket.hpp"
+#include "support/syscall_fault.hpp"
+#if CHAT_NET_PROACTOR
+#include "net/src/proactor/Uring.hpp"
+#endif
 
 #include <gtest/gtest.h>
 
 #include <array>
+#include <chrono>
 #include <csignal>
+#include <cstdlib>
+#include <filesystem>
+#include <iterator>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <string_view>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 
 namespace
 {
@@ -113,4 +125,77 @@ TEST_F(ConnectionLifecycle, RetiresAConnectionWhenThePeerStopsReading)
   EXPECT_TRUE(connection.IsClosed());
   EXPECT_EQ(send(peer_.fd(), "more", 4, MSG_NOSIGNAL), -1);
 }
+
+TEST(LoopStartupDeathTest, ReleasesTheKernelResourcesWhenWakeupDescriptorCreationFails)
+{
+  EXPECT_EXIT({
+    {
+      EventLoop ready;
+      if (!ready.Init()) std::_Exit(2);
+    }
+    if (!chat::test::DenySyscall(__NR_eventfd2)) std::_Exit(2);
+    if (eventfd(0, EFD_CLOEXEC) != -1 || errno != EPERM) std::_Exit(2);
+
+    const auto open_descriptors = [] {
+      return std::distance(std::filesystem::directory_iterator("/proc/self/fd"),
+                           std::filesystem::directory_iterator());
+    };
+    const auto before = open_descriptors();
+    bool initialized;
+    {
+      EventLoop unavailable;
+      initialized = unavailable.Init();
+    }
+    std::exit(!initialized && open_descriptors() == before ? 0 : 1);
+  }, ::testing::ExitedWithCode(0), "");
+}
+
+#if CHAT_NET_PROACTOR
+TEST(UringCapacity, ReservesRoomForCancellationWhenTheIoLimitIsReached)
+{
+  int descriptors[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, descriptors), 0);
+  Socket socket(descriptors[0]), peer(descriptors[1]);
+  std::size_t completed = 0;
+  std::size_t cancelled = 0;
+  net::proactor::Uring ring;
+  ASSERT_TRUE(ring.Init());
+  const auto poll_readable = [&](io_uring_sqe *entry, net::proactor::Operation &) {
+    io_uring_prep_poll_add(entry, socket.fd(), POLLIN);
+  };
+  const auto receive = [&](int result, net::proactor::Operation &) {
+    if (result == -ECANCELED)
+      ++cancelled;
+    else
+    {
+      EXPECT_GT(result, 0);
+      EXPECT_NE(result & POLLIN, 0);
+      ++completed;
+    }
+  };
+
+  constexpr std::size_t capacity = 4096;
+  const auto first = ring.Submit(poll_readable, receive);
+  ASSERT_NE(first, 0u);
+  for (std::size_t i = 1; i < capacity; ++i)
+    ASSERT_NE(ring.Submit(poll_readable, receive), 0u) << i;
+  EXPECT_EQ(ring.Submit(poll_readable, receive), 0u);
+
+  ASSERT_NO_THROW(ring.Cancel(first));
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!cancelled && std::chrono::steady_clock::now() < deadline)
+    ring.Wait(50);
+  ASSERT_EQ(cancelled, 1u);
+  EXPECT_EQ(completed, 0u);
+  EXPECT_NE(ring.Submit(poll_readable, receive), 0u);
+  ASSERT_EQ(send(peer.fd(), "x", 1, MSG_NOSIGNAL), 1);
+
+  deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!ring.empty() && std::chrono::steady_clock::now() < deadline)
+    ring.Wait(50);
+  EXPECT_TRUE(ring.empty());
+  EXPECT_EQ(cancelled, 1u);
+  EXPECT_EQ(completed, capacity);
+}
+#endif
 } // namespace

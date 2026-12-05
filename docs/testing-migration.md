@@ -82,7 +82,7 @@
 | 模块 | 行为与自动化入口 |
 | --- | --- |
 | `http`、`net` | `integration.http.transport` 使用套接字验证请求分块、EOF、半关闭和连接回收。 |
-| `net` | `integration.net.ConnectionLifecycle.*` 使用真实 epoll 或 io_uring 和本地套接字验证对端半关闭后先发完输出再回收连接、对端停止读取后的发送失败，以及重复停止时取消和回收待处理操作。 |
+| `net` | `integration.net.ConnectionLifecycle.*` 使用真实 epoll 或 io_uring 和本地套接字验证对端半关闭后先发完输出再回收连接、对端停止读取后的发送失败，以及重复停止时取消和回收待处理操作。`integration.net.LoopStartupDeathTest.*` 验证事件循环创建唤醒描述符失败后释放内核资源。`integration.net.UringCapacity.*` 在 Proactor 达到 IO 操作上限后验证还能取消请求并接收新操作。 |
 | `http`、`net`、`core` | `integration.net.sse_idle` 验证内核发送队列、背压和停滞超时。 `integration.net.disconnect` 通过 FIN、RST 和浏览器式流取消触发上游释放及工作队列恢复。 |
 | `main`、`net` | `integration.config.startup` 检查命令行错误、地址绑定、端口占用、启动依赖及 io_uring 初始化。单独验证后台管理和续写迁移缺失时，进程提示执行对应 SQL。`integration.http.safe_defaults` 检查测试路由开关和进程报告的网络后端。 |
 | `ai` | `integration.protocol.*` 使用回环上游验证 libcurl HTTP 状态、超时、传输回调和协议收尾。验证续写保留网关路径，并在消费者抛异常时停止交付新内容、保留上游已报告的用量。`integration.ai.context_limit` 和 `integration.ai.thinking_effort` 检查真实 HTTP 请求流转到上游及失败历史。 |

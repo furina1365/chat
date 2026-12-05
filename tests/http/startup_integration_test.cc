@@ -2,15 +2,13 @@
 #include "common/BuildInfo.hpp"
 #include "net/Config.hpp"
 #include "../support/http_client.hpp"
+#include "support/syscall_fault.hpp"
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
 #include <arpa/inet.h>
 #include <fcntl.h>
-#include <linux/filter.h>
-#include <linux/seccomp.h>
-#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -84,21 +82,6 @@ private:
   std::uint16_t port_ = 0;
 };
 
-#if CHAT_NET_PROACTOR
-bool DenyIoUringSetup()
-{
-  sock_filter instructions[] = {
-      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
-      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_io_uring_setup, 0, 1),
-      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
-      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-  };
-  sock_fprog program{static_cast<unsigned short>(sizeof(instructions) / sizeof(instructions[0])), instructions};
-  return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
-         prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
-}
-#endif
-
 class StartedProcess
 {
 public:
@@ -121,7 +104,7 @@ public:
       if (dup2(log, STDOUT_FILENO) < 0 || dup2(log, STDERR_FILENO) < 0 || chdir(directory.c_str()) < 0)
         _exit(125);
 #if CHAT_NET_PROACTOR
-      if (deny_uring && !DenyIoUringSetup())
+      if (deny_uring && !chat::test::DenySyscall(__NR_io_uring_setup))
         _exit(124);
 #else
       (void)deny_uring;
