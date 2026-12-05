@@ -99,4 +99,18 @@ TEST(ModelClientTest, MessagesRejectsDeveloperAndNonLeadingSystemRoles)
   request.messages.push_back({Role::System, "late system"});
   ExpectRejected(client.Generate(request, nullptr), ErrorCode::UnsupportedFeature);
 }
+
+TEST(ModelClientTest, RejectsMalformedBaseUrlsBeforeSendingAContinuation)
+{
+  auto config = LocalConfig(Api::OpenAICompletions, "deepseek", "deepseek-v4-flash");
+  auto request = Prompt();
+  request.prefix = AssistantPrefix{"saved body", ""};
+  for (const auto *url : {"", "http://", "http://[broken"})
+  {
+    SCOPED_TRACE(url);
+    config.base_url = url;
+    ChatCompletionsClient client(config, "test-key");
+    ExpectRejected(client.Generate(request, nullptr), ErrorCode::InvalidRequest);
+  }
+}
 } // namespace

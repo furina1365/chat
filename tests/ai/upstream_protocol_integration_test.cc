@@ -471,15 +471,57 @@ TEST(UpstreamProtocolTest, EnforcesTransportLimitsAndHandlesConsumerStop)
     ExpectError(client.Stream(Prompt(), [](const std::string &) { return false; }, nullptr), ErrorCode::Cancelled);
   }
   {
-    LoopbackHttp upstream({body, 200, "text/event-stream"});
-    ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
-    const TextSink fail = [](const std::string &) -> bool { throw std::runtime_error("test failure"); };
-    ExpectError(client.Stream(Prompt(), fail, nullptr), ErrorCode::Internal);
-  }
-  {
     LoopbackHttp upstream({R"({"choices":[]})"});
     ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
     ExpectError(client.Stream(Prompt(), accept, nullptr), ErrorCode::InvalidResponse);
+  }
+}
+
+TEST(UpstreamProtocolTest, StopsAfterAConsumerThrowsAndPreservesReportedUsage)
+{
+  const auto body = Sse({
+      R"({"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}})",
+      R"({"choices":[{"delta":{"content":"first chunk"}}]})",
+      R"({"choices":[{"delta":{"content":"must not be delivered"},"finish_reason":"stop"}],
+          "usage":{"prompt_tokens":5,"completion_tokens":9,"total_tokens":14}})",
+      "[DONE]",
+  });
+  LoopbackHttp upstream({body, 200, "text/event-stream"});
+  ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
+  std::vector<std::string> delivered;
+  const auto result = client.Stream(Prompt(), [&](const std::string &chunk) -> bool {
+    delivered.push_back(chunk);
+    throw std::runtime_error("private callback detail");
+  }, nullptr);
+
+  ExpectError(result, ErrorCode::Internal);
+  const auto *error = std::get_if<Error>(&result);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(delivered, (std::vector<std::string>{"first chunk"}));
+  EXPECT_EQ(error->message.find("private callback detail"), std::string::npos);
+  EXPECT_EQ(error->usage.ConfirmedTokens(), 7u);
+  EXPECT_FALSE(error->usage.Missing());
+}
+
+TEST(UpstreamProtocolTest, PreservesGatewayPathsWhenBuildingContinuationEndpoints)
+{
+  struct Case { const char *base; const char *endpoint; };
+  for (const auto &test : {Case{"", "/beta/chat/completions"},
+                           Case{"/gateway/v1", "/gateway/beta/chat/completions"},
+                           Case{"/gateway/beta", "/gateway/beta/chat/completions"}})
+  {
+    SCOPED_TRACE(test.base);
+    LoopbackHttp upstream({R"({"choices":[{"message":{"content":"continuation"},"finish_reason":"stop"}]})"});
+    auto config = Config(upstream, Api::OpenAICompletions, "deepseek", "deepseek-v4-flash");
+    config.base_url = upstream.Url(test.base);
+    ChatCompletionsClient client(config, "test-key");
+    auto request = Prompt();
+    request.prefix = AssistantPrefix{"saved", ""};
+    const auto result = client.Generate(request, nullptr);
+    const auto *reply = std::get_if<ChatResponse>(&result);
+    ASSERT_NE(reply, nullptr);
+    EXPECT_EQ(reply->reply, "continuation");
+    EXPECT_EQ(upstream.Request().headers.find(std::string("POST ") + test.endpoint + " HTTP/1.1\r\n"), 0u);
   }
 }
 } // namespace
