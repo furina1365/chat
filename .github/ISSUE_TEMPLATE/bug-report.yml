@@ -1,0 +1,72 @@
+name: Bug 反馈
+description: 反馈 Chat 网页、Qt 桌面端或服务端的异常。
+labels: [bug, needs-triage]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: 受影响的功能
+      options:
+        - Web 对话页面
+        - Qt 桌面客户端
+        - 登录、注册与设备管理
+        - 管理后台
+        - 模型接入、API 与流式回复
+        - 部署与升级
+        - 文档
+        - 其他或不确定
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请按顺序列出操作，并说明问题是每次出现还是偶发。
+      placeholder: |
+        1. 打开一个已有对话。
+        2. 选择模型并发送一条消息。
+        3. 等回复开始后点击停止生成。
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 说明发生了什么。如果有报错，请贴出提示文字。
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为
+      description: 说明执行相同步骤时应该发生什么。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: 服务端运行方式
+      options:
+        - 项目在线版
+        - 自建服务（Docker Compose）
+        - 自建服务（Linux 二进制或源码构建）
+        - 其他或不确定
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 版本与环境
+      description: |
+        网页问题请注明系统、设备和浏览器版本。桌面端问题请注明系统和 Chat Qt 版本。
+        自建服务可补充镜像标签或提交号、Reactor 或 Proactor，以及是否经由 Nginx 等反向代理。
+        模型相关问题可补充提供商、模型名称和所用 API 协议。
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 日志、截图或录屏
+      description: 请提供相关错误行或画面，并移除 API Key、Cookie、密码和私人对话内容。
