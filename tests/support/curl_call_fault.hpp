@@ -7,12 +7,13 @@
 namespace chat::test
 {
 enum class CurlMultiCall { AddHandle, Perform, Poll };
+enum class CurlUrlCall { Create };
 
 // The empty alternative selects curl_global_init, and a URL part selects curl_url_get.
 class CurlCallFault
 {
 public:
-  using Call = std::variant<std::monostate, CURLUPart, CurlMultiCall>;
+  using Call = std::variant<std::monostate, CURLUPart, CurlMultiCall, CurlUrlCall>;
 
   explicit CurlCallFault(Call call)
       : call_(call), previous_(active_)

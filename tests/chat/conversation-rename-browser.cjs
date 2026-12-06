@@ -3,6 +3,38 @@ const { chromium } = require('playwright-core');
 
 const [url, executablePath] = process.argv.slice(2);
 
+async function checkOverlappingHistoryPages(context) {
+  const created = await context.request.post(url + 'api/conversations', {
+    headers: { 'X-Chat-Request': '1' },
+    data: { title: 'Another conversation for pagination' },
+  });
+  assert.equal(created.status(), 201);
+  const page = await context.newPage();
+  let firstPageItem;
+  await page.route(/\/api\/conversations(?:\?.*)?$/, async (route) => {
+    const endpoint = new URL(route.request().url());
+    const more = endpoint.searchParams.has('before_id');
+    endpoint.searchParams.set('limit', '2');
+    const response = await route.fetch({ url: endpoint.href });
+    const data = await response.json();
+    // Simulate a later page repeating a conversation the browser already rendered.
+    if (more) data.items.unshift(firstPageItem);
+    else firstPageItem = data.items[0];
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto(url);
+  const more = page.locator('#more-history');
+  await more.waitFor();
+  const links = page.locator('#conversation-list .conversation-link');
+  assert.equal(await links.count(), 2);
+  await more.click();
+  await more.waitFor({ state: 'hidden' });
+  const titles = await links.allTextContents();
+  assert.equal(titles.length, 3);
+  assert.equal(new Set(titles).size, 3);
+  await page.close();
+}
+
 async function main() {
   const browser = await chromium.launch({ executablePath });
   try {
@@ -175,6 +207,7 @@ async function main() {
     assert.equal(await mobileActiveRow.locator('.conversation-link').textContent(), mobileTitle);
     assert.equal(await mobile.locator('#conversation-title').textContent(), mobileTitle);
     await mobile.close();
+    await checkOverlappingHistoryPages(context);
   } finally {
     await browser.close();
   }

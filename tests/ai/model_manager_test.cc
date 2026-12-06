@@ -218,12 +218,22 @@ TEST_F(ModelManagerTest, RestrictsUpstreamAddressesAndApis)
   ExpectRejected("Unknown model API");
 }
 
-TEST_F(ModelManagerTest, RejectsAnUpstreamWhenCurlCannotReadItsScheme)
+TEST_F(ModelManagerTest, RejectsAnUpstreamWhenCurlCannotCreateItsAddressOrReadTheScheme)
 {
+  using chat::test::CurlCallFault;
+  using chat::test::CurlUrlCall;
   WriteModels(Json::array({ValidModel()}));
-  chat::test::CurlCallFault fault(CURLUPART_SCHEME);
-  ExpectRejected("Model base_url is missing a scheme");
-  EXPECT_TRUE(fault.Triggered());
+  const std::pair<CurlCallFault::Call, const char *> cases[] = {
+      {CurlUrlCall::Create, "Invalid model base_url"},
+      {CURLUPART_SCHEME, "Model base_url is missing a scheme"},
+  };
+  for (const auto &[call, diagnostic] : cases)
+  {
+    SCOPED_TRACE(diagnostic);
+    CurlCallFault fault(call);
+    ExpectRejected(diagnostic);
+    EXPECT_TRUE(fault.Triggered());
+  }
   EXPECT_NO_THROW(ModelManager{config_});
 }
 

@@ -359,16 +359,21 @@ TEST_F(ServerConfigTest, ValidatesNotificationBoundsAndWebhookUrls)
   ExpectRejected(R"({"notifications":{"instance":")" + std::string(129, 'x') + R"("}})", "notifications.instance");
 }
 
-TEST_F(ServerConfigTest, RejectsAWebhookWhenCurlCannotReadItsSchemeOrHost)
+TEST_F(ServerConfigTest, RejectsAWebhookWhenCurlCannotCreateOrInspectItsAddress)
 {
+  using chat::test::CurlCallFault;
+  using chat::test::CurlUrlCall;
   constexpr auto config = R"({"notifications":{"channels":{"critical":{"webhook_url":"https://example.invalid/private-path"}}}})";
-  for (const auto &[part, diagnostic] : {
-      std::pair{CURLUPART_SCHEME, "is missing a URL scheme"},
-      std::pair{CURLUPART_HOST, "must include a host"}})
+  const std::pair<CurlCallFault::Call, const char *> cases[] = {
+      {CurlUrlCall::Create, "must be a valid HTTP(S) URL"},
+      {CURLUPART_SCHEME, "is missing a URL scheme"},
+      {CURLUPART_HOST, "must include a host"},
+  };
+  for (const auto &[call, diagnostic] : cases)
   {
     SCOPED_TRACE(diagnostic);
     const std::string message = std::string("notifications.channels.critical.webhook_url ") + diagnostic;
-    chat::test::CurlCallFault fault(part);
+    CurlCallFault fault(call);
     ExpectRejected(config, message, "private-path");
     EXPECT_TRUE(fault.Triggered());
   }

@@ -232,6 +232,29 @@ protected:
   ChatClient chat = ChatClient::FromEnvironment();
 };
 
+TEST_F(ContextBoundary, CHAT15_Accepts80000Utf8BytesAndRejectsOneMore)
+{
+  std::string question;
+  for (int index = 0; index < 26666; ++index)
+    question += "问";
+  question += "ok";
+  ASSERT_EQ(question.size(), 80000u);
+  const auto conversation = chat.Conversation("UTF-8 message boundary");
+  const auto before = CallCount();
+  const auto rejected = Generate(conversation, question + "!", 400);
+  EXPECT_EQ(rejected.at("code"), "invalid_request");
+  EXPECT_EQ(CallCount(), before);
+  EXPECT_TRUE(chat.History(conversation).at("messages").empty());
+
+  const auto accepted = Generate(conversation, question);
+  EXPECT_TRUE(accepted.at("reply") == "reply[gpt-alt|none]: " + question);
+  EXPECT_EQ(CallCount(), before + 1u);
+  const auto messages = chat.History(conversation).at("messages");
+  ASSERT_EQ(messages.size(), 2u);
+  EXPECT_TRUE(messages.front().at("content") == question);
+  EXPECT_EQ(messages.back().at("state"), "completed");
+}
+
 TEST_F(ContextBoundary, CHAT18_AllowsExactly240KiBOfCumulativeUserText)
 {
   const auto conversation = chat.Conversation("user text limit");

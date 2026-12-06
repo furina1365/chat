@@ -120,16 +120,22 @@ TEST(ModelClientTest, RejectsMalformedBaseUrlsBeforeSendingAContinuation)
 
 TEST(ModelClientTest, RejectsContinuationWhenCurlCannotAssembleTheFinalAddress)
 {
+  using chat::test::CurlCallFault;
+  using chat::test::CurlUrlCall;
   const auto config = LocalConfig(Api::OpenAICompletions, "deepseek", "deepseek-v4-flash");
   const ChatCompletionsClient client(config, "test-key");
   auto request = Prompt();
   request.prefix = AssistantPrefix{"saved body", ""};
 
-  chat::test::CurlCallFault fault(CURLUPART_URL);
-  const auto result = client.Generate(request, nullptr);
-  ASSERT_NO_FATAL_FAILURE(ExpectRejected(result, ErrorCode::InvalidRequest));
-  EXPECT_TRUE(fault.Triggered());
-  EXPECT_EQ(std::get<Error>(result).message, "消息格式无效。");
+  const CurlCallFault::Call calls[] = {CurlUrlCall::Create, CURLUPART_URL};
+  for (const auto &call : calls)
+  {
+    CurlCallFault fault(call);
+    const auto result = client.Generate(request, nullptr);
+    ASSERT_NO_FATAL_FAILURE(ExpectRejected(result, ErrorCode::InvalidRequest));
+    EXPECT_TRUE(fault.Triggered());
+    EXPECT_EQ(std::get<Error>(result).message, "消息格式无效。");
+  }
 }
 
 TEST(ModelClientTest, ReportsTransportFailureWhenCurlCannotRegisterOrRunTheTransfer)

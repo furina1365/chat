@@ -62,9 +62,9 @@
 | CHAT-04–05 | `integration.chat.model_restore`、`integration.chat.first_output`、`integration.chat.continue_reply`、新增 `integration.protocol.*` | 各协议真实供应商联调 |
 | CHAT-06–08 | `integration.auth.credential`、`integration.chat.continue_reply`、`integration.net.disconnect`；新增 `integration.history.progress` | `integration.chat.model_restore` 验证跨流式与非流式模式重放及上游调用次数 |
 | CHAT-09–10 | `integration.chat.first_output`、`integration.chat.continue_reply`、`browser.model_restore`；新增 `integration.history.progress` | `integration.chat.model_restore` 验证无效消息角色与跨会话消息 |
-| CHAT-11–13 | `integration.net.disconnect`、`integration.chat.continue_reply`、`integration.history.generation_lease` | 完成回复后跨实例读取的独立断言 |
-| CHAT-14 | 新增 `integration.history.progress` 验证分页和排序 | 浏览器遍历时去重 |
-| CHAT-15–17 | 新增 `integration.core.api` 验证标题、会话 ID、分页、聊天输入及动作互斥；`integration.chat.continue_reply` 验证续写版本 | 成功生成时的精确正文上限 |
+| CHAT-11–13 | `integration.net.disconnect`、`integration.chat.continue_reply`、`integration.history.generation_lease`。续写完成后两个实例读取同一轮的消息、正文和终态 | |
+| CHAT-14 | 新增 `integration.history.progress` 验证分页和排序。`browser.conversation_rename` 验证加载重叠的下一页时按 ID 去重 | |
+| CHAT-15–17 | 新增 `integration.core.api` 验证标题、会话 ID、分页、聊天输入及动作互斥，`integration.chat.continue_reply` 验证续写版本，`integration.chat.model_restore` 验证 80000 字节的 UTF-8 正文可以生成，80001 字节被拒绝 | |
 | CHAT-18 | 新增 `integration.chat.model_restore` 验证 240 KiB 用户正文、4 MiB 助手正文和 200 条分支边界，`integration.ai.context_limit` 验证上游上下文错误 | |
 | CHAT-19 | 新增 `integration.history.progress` 直接调 History 验证 2、1、3、终态、租约过期及新任务接管 | |
 | AI-01–02 | 新增 `unit.SseParserTest.*`，覆盖拆包、换行、UTF-8、BOM、多行与注释 | |
@@ -134,16 +134,16 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
-| ServerConfig | 274/274 (100.0%) | 529/542 (97.6%) | 274/274 (100.0%) | 529/542 (97.6%) |
-| ai | 762/900 (84.7%) | 1348/1688 (79.9%) | 762/900 (84.7%) | 1348/1688 (79.9%) |
+| ServerConfig | 274/274 (100.0%) | 530/542 (97.8%) | 274/274 (100.0%) | 530/542 (97.8%) |
+| ai | 762/900 (84.7%) | 1350/1688 (80.0%) | 762/900 (84.7%) | 1350/1688 (80.0%) |
 | auth | 230/806 (28.5%) | 437/1843 (23.7%) | 230/814 (28.3%) | 437/1858 (23.5%) |
 | common | 59/60 (98.3%) | 54/61 (88.5%) | 59/60 (98.3%) | 54/61 (88.5%) |
-| core | 858/1490 (57.6%) | 1133/3098 (36.6%) | 858/1490 (57.6%) | 1133/3098 (36.6%) |
-| db | 190/393 (48.3%) | 226/477 (47.4%) | 190/393 (48.3%) | 226/477 (47.4%) |
+| core | 858/1490 (57.6%) | 1135/3098 (36.6%) | 858/1490 (57.6%) | 1135/3098 (36.6%) |
+| db | 190/393 (48.3%) | 227/477 (47.6%) | 190/393 (48.3%) | 227/477 (47.6%) |
 | history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/496 (21.4%) | 237/1121 (21.1%) |
 | http | 244/415 (58.8%) | 213/444 (48.0%) | 244/415 (58.8%) | 213/444 (48.0%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
-| net | 491/857 (57.3%) | 319/584 (54.6%) | 491/825 (59.5%) | 319/636 (50.2%) |
+| net | 491/857 (57.3%) | 320/584 (54.8%) | 491/825 (59.5%) | 320/636 (50.3%) |
 | notify | 458/519 (88.2%) | 573/720 (79.6%) | 458/519 (88.2%) | 573/720 (79.6%) |
 | quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 136/158 (86.1%) |
 

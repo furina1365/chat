@@ -1,6 +1,7 @@
 #include "curl_call_fault.hpp"
 
 extern "C" CURLcode __real_curl_global_init(long flags);
+extern "C" CURLU *__real_curl_url();
 extern "C" CURLUcode __real_curl_url_get(const CURLU *url, CURLUPart part, char **content, unsigned int flags);
 extern "C" CURLMcode __real_curl_multi_add_handle(CURLM *multi, CURL *easy);
 extern "C" CURLMcode __real_curl_multi_perform(CURLM *multi, int *running);
@@ -12,6 +13,13 @@ extern "C" CURLcode __wrap_curl_global_init(long flags)
   if (chat::test::CurlCallFault::Consume(std::monostate{}))
     return CURLE_FAILED_INIT;
   return __real_curl_global_init(flags);
+}
+
+extern "C" CURLU *__wrap_curl_url()
+{
+  if (chat::test::CurlCallFault::Consume(chat::test::CurlUrlCall::Create))
+    return nullptr;
+  return __real_curl_url();
 }
 
 extern "C" CURLUcode __wrap_curl_url_get(const CURLU *url, CURLUPart part, char **content, unsigned int flags)

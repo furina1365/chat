@@ -143,6 +143,7 @@ TEST_F(ContinueReply, ResumesTheSameReplyAndReplaysBothOriginalAndContinuedReque
   EXPECT_EQ(saved.at("id"), partial.at("id"));
   EXPECT_EQ(saved.at("content"), "Before after");
   EXPECT_EQ(saved.at("reasoning"), "thought");
+  EXPECT_EQ(saved.at("state"), "completed");
   EXPECT_FALSE(partial.at("continue_from").get<std::string>().empty());
   EXPECT_FALSE(saved.contains("continue_from"));
 
@@ -537,7 +538,11 @@ TEST_F(ContinueReply, RejectsAStaleWritersDeltaAfterAnotherServerReopensTheReply
     EXPECT_EQ(current.Read().first, "done");
   }
 
-  EXPECT_EQ(primary.Latest(conversation).at("content"), "Before fresh");
+  const auto messages = second.History(conversation).at("messages");
+  ASSERT_EQ(messages.size(), 2u);
+  EXPECT_EQ(messages.back().at("content"), "Before fresh");
+  EXPECT_EQ(messages.back().at("state"), "completed");
+  EXPECT_EQ(primary.History(conversation).at("messages"), messages);
   EXPECT_EQ(ProviderCalls(question).size(), 2u);
 }
 } // namespace

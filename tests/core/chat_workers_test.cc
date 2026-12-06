@@ -140,31 +140,48 @@ TEST(ChatWorkers, MarksStreamSetupFailuresCancelledAndCancelsTrackedTokensOnShut
   EXPECT_TRUE(tracked->load());
 }
 
-TEST(ChatWorkers, WaitsForReservedSubmissionsBeforeStopping)
+TEST(ChatWorkers, WaitsForAllReservedSubmissionsBeforeStopping)
 {
-  ChatWorkers workers(0, 1);
+  ChatWorkers workers(0, 3);
   const auto tracked = std::make_shared<std::atomic<bool>>(false);
   workers.Track(tracked);
-  std::promise<void> entered, release, shutdown;
-  auto authorization_ready = entered.get_future();
-  auto unblock = release.get_future();
+  struct Authorization
+  {
+    std::promise<void> entered, release;
+  } failed, first, last;
+  std::promise<void> shutdown;
   auto stopping = shutdown.get_future();
-  auto submit = std::async(std::launch::async, [&] {
-    return workers.Submit([] {}, [&] {
-      entered.set_value();
-      if (unblock.wait_for(10s) != std::future_status::ready)
-        throw std::runtime_error("authorization stayed blocked");
+  const auto submit = [&](Authorization &authorization, bool reject) {
+    return std::async(std::launch::async, [&, reject] {
+      return workers.Submit([] {}, [&] {
+        authorization.entered.set_value();
+        if (authorization.release.get_future().wait_for(10s) != std::future_status::ready)
+          throw std::logic_error("authorization stayed blocked");
+        if (reject)
+          throw std::runtime_error("authorization rejected");
+      });
     });
-  });
-  EXPECT_EQ(authorization_ready.wait_for(5s), std::future_status::ready);
+  };
+  auto failed_submit = submit(failed, true);
+  auto first_submit = submit(first, false);
+  auto last_submit = submit(last, false);
+  for (auto *authorization : {&failed, &first, &last})
+    EXPECT_EQ(authorization->entered.get_future().wait_for(5s), std::future_status::ready);
+
   auto stopped = std::async(std::launch::async, [&] {
     shutdown.set_value();
     workers.Stop();
   });
   EXPECT_EQ(stopping.wait_for(5s), std::future_status::ready);
   EXPECT_EQ(stopped.wait_for(20ms), std::future_status::timeout);
-  release.set_value();
-  EXPECT_TRUE(submit.get());
+  failed.release.set_value();
+  EXPECT_THROW(failed_submit.get(), std::runtime_error);
+  first.release.set_value();
+  EXPECT_TRUE(first_submit.get());
+  EXPECT_EQ(stopped.wait_for(20ms), std::future_status::timeout);
+  EXPECT_FALSE(tracked->load());
+  last.release.set_value();
+  EXPECT_TRUE(last_submit.get());
   stopped.get();
   EXPECT_TRUE(tracked->load());
   EXPECT_FALSE(workers.Submit([] {}));

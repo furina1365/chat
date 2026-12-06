@@ -197,6 +197,11 @@ TEST(SocketTest, MoveAssignmentClosesTheOldDescriptorAndTransfersOwnership)
   EXPECT_EQ(target.fd(), pair[1]);
   EXPECT_EQ(fcntl(pair[0], F_GETFD), -1);
   EXPECT_GE(fcntl(target.fd(), F_GETFD), 0);
+
+  auto *same_socket = &target;
+  target = std::move(*same_socket);
+  EXPECT_EQ(target.fd(), pair[1]);
+  EXPECT_GE(fcntl(target.fd(), F_GETFD), 0);
 }
 
 TEST(SocketTest, EstablishesBlockingAndNonblockingLoopbackConnections)

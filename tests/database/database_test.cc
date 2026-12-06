@@ -60,6 +60,9 @@ TEST(MySqlArguments, CountsOnlyQuestionMarksOutsideQuotedSql)
   EXPECT_EQ(Placeholders(query, 2), R"sql(SELECT :p0, '?', "?", `?`, 'a''?b', 'a\'?b', :p1)sql");
   EXPECT_THROW(Placeholders(query, 1), db::Error);
   EXPECT_THROW(Placeholders(query, 3), db::Error);
+
+  // Preserve malformed quoted text for MySQL to reject without reading beyond the string.
+  EXPECT_EQ(Placeholders(R"(SELECT '\)", 0), R"(SELECT '\)");
 }
 
 TEST(MySqlArguments, ReportsAnInvalidClientTimeoutAsUnavailable)
