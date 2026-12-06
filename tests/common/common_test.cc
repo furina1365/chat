@@ -105,7 +105,7 @@ TEST(CurlRuntimeDeathTest, ReportsInitializationFailureAndAllowsRetry)
 {
   GTEST_FLAG_SET(death_test_style, "threadsafe");
   EXPECT_EXIT({
-    chat::test::CurlCallFault fault(std::nullopt);
+    chat::test::CurlCallFault fault(std::monostate{});
     try
     {
       transport::InitCurl();
@@ -141,5 +141,11 @@ TEST(BuildInfo, FormatsTheConfiguredTagAndOptionalCommit)
   {
     EXPECT_EQ(build::VersionString(), tag + " (" + commit + ")");
   }
+}
+TEST(BuildInfo, FormatsTagsWithAndWithoutACommit)
+{
+  EXPECT_EQ(build::FormatVersion("v1.2.0", "a1b2c3d4"), "v1.2.0 (a1b2c3d4)");
+  EXPECT_EQ(build::FormatVersion("v1.2.0", "unknown"), "v1.2.0");
+  EXPECT_EQ(build::FormatVersion("v1.2.0", ""), "v1.2.0");
 }
 } // namespace

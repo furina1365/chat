@@ -410,6 +410,8 @@ GRANT ALL ON `chatregression%`.* TO 'chat_regression'@'127.0.0.1';
 
 本机服务不可用时，脚本在 Docker 中启动一组专用 MySQL 8.4 和 Redis 8.0 容器，端口绑定到回环地址。后续脚本复用同一组容器和端口。每轮导入自己的 MySQL 测试库，用独有前缀写入 Redis，并在退出时清理本轮数据。可设置 `CHAT_TEST_DATABASES=local` 或 `CHAT_TEST_DATABASES=docker` 单独验证某种依赖来源。
 
+本机模式下，`integration.db.mysql_idle` 和 `integration.notify.chat_save_failure` 用本机安装的 `mysqld` 启动独立实例。实例监听回环端口，关闭二进制日志，并在用例结束时回收临时数据目录。测试可以修改这台实例的超时或停止它。
+
 ```bash
 # 验证两轮并行使用与退出清理
 ctest --test-dir build-reactor -L '^database$' --output-on-failure

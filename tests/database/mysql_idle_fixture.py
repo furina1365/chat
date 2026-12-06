@@ -8,19 +8,15 @@ from pathlib import Path
 
 from tests.notify.webhook_fixture import NativeFixture, WebhookControl
 from tests.support import gtest, http
-from tests.support.databases import command, start_databases, start_fault_mysql
+from tests.support.databases import start_databases, start_fault_mysql
 from tests.support.notify import mock_feishu
 from tests.support.registration import fixture
 
 
 class MySqlIdleFixture(NativeFixture):
-    def mysql_root(self, sql):
-        env = {**os.environ, "MYSQL_PWD": self.databases.mysql_password, "MYSQL_TEST_LOGIN_FILE": os.devnull}
-        return command([
-            "docker", "exec", "-i", "-e", "MYSQL_PWD", "-e", "MYSQL_TEST_LOGIN_FILE",
-            self.databases.mysql_container, "mysql", "--no-defaults", "--protocol=tcp",
-            "-h", http.HOST, "-P", "3306", "-uroot", "-N", "-B",
-        ], input=sql, env=env)
+    def __init__(self, binary, mysql, feishu):
+        super().__init__(binary, mysql.databases, feishu)
+        self.mysql_root = mysql.root
 
     def configuration(self, request):
         self.mysql_root(f"SET GLOBAL wait_timeout = {int(request['wait_timeout'])};")
@@ -57,10 +53,10 @@ def main():
     parser.add_argument("tests", type=Path)
     args = parser.parse_args()
     with ExitStack() as stack:
-        databases = start_fault_mysql(stack, start_databases(stack))
+        mysql = start_fault_mysql(stack, start_databases(stack))
         feishu = stack.enter_context(mock_feishu())
         control = stack.enter_context(fixture(ThreadingHTTPServer((http.HOST, 0), WebhookControl)))
-        control.control = MySqlIdleFixture(args.server.resolve(), databases, feishu)
+        control.control = MySqlIdleFixture(args.server.resolve(), mysql, feishu)
         stack.callback(control.control.close)
         env = {
             **os.environ,

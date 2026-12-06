@@ -2,10 +2,13 @@
 
 extern "C" CURLcode __real_curl_global_init(long flags);
 extern "C" CURLUcode __real_curl_url_get(const CURLU *url, CURLUPart part, char **content, unsigned int flags);
+extern "C" CURLMcode __real_curl_multi_perform(CURLM *multi, int *running);
+extern "C" CURLMcode __real_curl_multi_poll(CURLM *multi, struct curl_waitfd extra_fds[],
+                                           unsigned int extra_nfds, int timeout_ms, int *numfds);
 
 extern "C" CURLcode __wrap_curl_global_init(long flags)
 {
-  if (chat::test::CurlCallFault::Consume(std::nullopt))
+  if (chat::test::CurlCallFault::Consume(std::monostate{}))
     return CURLE_FAILED_INIT;
   return __real_curl_global_init(flags);
 }
@@ -15,4 +18,27 @@ extern "C" CURLUcode __wrap_curl_url_get(const CURLU *url, CURLUPart part, char 
   if (chat::test::CurlCallFault::Consume(part))
     return CURLUE_OUT_OF_MEMORY;
   return __real_curl_url_get(url, part, content, flags);
+}
+
+extern "C" CURLMcode __wrap_curl_multi_perform(CURLM *multi, int *running)
+{
+  using chat::test::CurlCallFault;
+  using chat::test::CurlMultiCall;
+  if (CurlCallFault::Consume(CurlMultiCall::Perform))
+    return CURLM_INTERNAL_ERROR;
+  if (CurlCallFault::Pending(CurlMultiCall::Poll))
+  {
+    // Keep the transfer pending without network I/O so the caller reaches curl_multi_poll.
+    *running = 1;
+    return CURLM_OK;
+  }
+  return __real_curl_multi_perform(multi, running);
+}
+
+extern "C" CURLMcode __wrap_curl_multi_poll(CURLM *multi, struct curl_waitfd extra_fds[],
+                                           unsigned int extra_nfds, int timeout_ms, int *numfds)
+{
+  if (chat::test::CurlCallFault::Consume(chat::test::CurlMultiCall::Poll))
+    return CURLM_INTERNAL_ERROR;
+  return __real_curl_multi_poll(multi, extra_fds, extra_nfds, timeout_ms, numfds);
 }

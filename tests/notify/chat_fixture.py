@@ -14,7 +14,7 @@ import uuid
 
 from tests.support import gtest
 from tests.support import http as SUITE
-from tests.support.databases import HOST, docker, start_databases, start_fault_mysql
+from tests.support.databases import HOST, start_databases, start_fault_mysql
 from tests.support.notify import mock_feishu, wait_for_server
 
 
@@ -388,7 +388,7 @@ class FixtureControl(BaseHTTPRequestHandler):
                         f"CHECK (conversation_id <> {conversation} OR {rule});"
                     )
             elif self.path == "/fixture/stop-mysql" and self.server.fault_mysql:
-                docker("stop", "-t", "2", self.server.fault_mysql)
+                self.server.fault_mysql()
             elif self.path == "/fixture/webhooks/clear":
                 self.server.feishu.clear()
             else:
@@ -446,11 +446,14 @@ def run_case(binary, command, scenario):
     with ExitStack() as stack:
         databases = start_databases(stack)
         outage = scenario == "ReplySaveFailed"
+        stop_mysql = None
         if outage:
-            databases = start_fault_mysql(stack, databases)
+            mysql = start_fault_mysql(stack, databases)
+            databases = mysql.databases
+            stop_mysql = mysql.stop
         model = stack.enter_context(mock_model_server())
         feishu = stack.enter_context(mock_feishu())
-        control = stack.enter_context(fixture_control(databases, model, feishu, databases.mysql_container if outage else None))
+        control = stack.enter_context(fixture_control(databases, model, feishu, stop_mysql))
         config = build_chat_config(databases, model.server_port, feishu, server_overrides=SCENARIOS[scenario])
         if outage:
             config["mysql"].update(connect_timeout_seconds=1, io_timeout_seconds=2)

@@ -2,16 +2,20 @@
 
 #include <curl/curl.h>
 
-#include <optional>
+#include <variant>
 
 namespace chat::test
 {
-// A URL part selects curl_url_get. An empty part selects curl_global_init.
+enum class CurlMultiCall { Perform, Poll };
+
+// The empty alternative selects curl_global_init, and a URL part selects curl_url_get.
 class CurlCallFault
 {
 public:
-  explicit CurlCallFault(std::optional<CURLUPart> part)
-      : part_(part), previous_(active_)
+  using Call = std::variant<std::monostate, CURLUPart, CurlMultiCall>;
+
+  explicit CurlCallFault(Call call)
+      : call_(call), previous_(active_)
   {
     active_ = this;
   }
@@ -22,16 +26,21 @@ public:
 
   bool Triggered() const { return triggered_; }
 
-  static bool Consume(std::optional<CURLUPart> part)
+  static bool Pending(Call call)
   {
-    if (!active_ || active_->triggered_ || active_->part_ != part)
+    return active_ && !active_->triggered_ && active_->call_ == call;
+  }
+
+  static bool Consume(Call call)
+  {
+    if (!Pending(call))
       return false;
     active_->triggered_ = true;
     return true;
   }
 
 private:
-  const std::optional<CURLUPart> part_;
+  const Call call_;
   CurlCallFault *const previous_;
   bool triggered_ = false;
   inline static thread_local CurlCallFault *active_ = nullptr;

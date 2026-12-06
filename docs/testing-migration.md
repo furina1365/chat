@@ -101,7 +101,7 @@
 | `auth`、`notify` | `integration.auth.email`、`integration.auth.email_tls` 运行 SMTP 测试服务器，验证身份认证、发件人名称编码、投递、TLS 信任、绑定与验证码到期。`integration.auth.registration` 在 TLS SMTP 确认收信前提交账号停用或密码凭据变更，验证注册请求拒绝自动登录且不签发会话。 |
 | `db` | `integration.history.progress` 下的 `StorageIntegration` 验证实际 SQL 绑定、SQL 模式限制、事务回滚和结果大小。主动关闭测试连接验证开始事务、提交及回滚时的断连处理和连接池恢复。另验证客户端参数绑定失败后在原事务内继续写入和提交，以及行锁等待超时后复用原连接。Redis 用例验证二进制参数、启动超时、收到不支持的响应类型后恢复执行，移动连接时归还旧租约，以及连接池重连被拒绝后恢复执行。 |
 | `db` | `StorageIntegration.MySqlReportsThreadInitializationFailuresBeforeAcquireAndBegin` 在实际 MySQL 连接池上验证借用和开始事务时的线程初始化失败，随后确认连接可继续使用。`StorageIntegration.MySqlDiscardsTheLeaseWhenCommitCannotInitializeTheClientThread` 验证提交返回结果未知、故障连接被淘汰、未提交写入被回滚以及新连接可正常提交。 |
-| `db`、`auth`、`core` | `integration.db.mysql_idle` 在独立 MySQL 8.4 上验证服务端关闭空闲连接后的事务、查询和写入恢复、连接池主动淘汰，以及服务端杀掉连接后最多一次 HTTP 503。 |
+| `db`、`auth`、`core` | `integration.db.mysql_idle` 在独立 MySQL 8.4 上验证服务端关闭空闲连接后的事务、查询和写入恢复、连接池主动淘汰，以及服务端杀掉连接后最多一次 HTTP 503。本机模式下，该用例和 `integration.notify.chat_save_failure` 都使用 APT 或系统安装的 `mysqld` 创建隔离实例。 |
 | `history` | `integration.history.progress` 下的 `HistoryIntegration` 直接写入真实 MySQL，验证序列、版本、回放、租约时长校验、过期拒绝及撤销准入后的重试。包含重新生成撤销后保留原问题与原回复、未准入的续写撤销后复用请求标识、停在原问题时只允许重试、续写拒绝错误的父消息，以及拒绝切换到形成环的回复链。 |
 | `history`、`core` | `integration.history.generation_lease` 验证长时间无输出、断开取消、跨进程接管与进程关停后保留已提交进度。 |
 | `quota` | `integration.quota.ledger` 在 Redis 执行滚动窗口 Lua，验证两级额度去重、清理、恢复时间和写入失败重试。各协议额度用例验证从模拟模型用量到额度再到 API 拒绝。 |
@@ -117,7 +117,7 @@
 | 配置 | `ServerConfigTest` 校验服务器和依赖配置，`ModelManagerTest` 校验模型和协议配置。两组单测均验证 libcurl 解析 URL 后读取协议失败的诊断，通知配置还验证读取主机失败。 |
 | 模型 | `SseParserTest` 校验解析缓冲和事件边界。`ChatCompletionsProtocol`、`MessagesProtocol`、`ResponsesProtocol` 直接验证 JSON 序列化、回复解析、结束状态和用量合并。`ModelClientTest` 验证上游调用前拒绝的输入，以及协议构造抛出异常时返回脱敏的内部错误。`ModelClientDeathTest` 通过 libcurl 分配回调验证请求句柄、认证头和传输句柄分配失败，并检查上游调用标记。`ModelHttpError` 验证上游状态码、上下文上限和不支持思考续写的分类。 |
 | 鉴权 | `AuthInput`、`AuthPassword`、`AuthResults`、`AuthUser`、`AuthMailer` 验证鉴权配置、密码、标识、游标、验证码、存储字段及错误。`AuthRateLimit` 验证允许最后一次操作、超过上限后的重试提示、登录 TTL 未知和 Redis 返回非整数时的错误。`AuthPasswordDeathTest` 验证 OpenSSL 无法提供 scrypt 时密码派生会报错。`Siteverify` 验证挑战长度、来源、动作和上游响应分类。`ChatGrant` 验证 Redis 短期凭证和准入状态。`AuthSession` 验证普通会话参数、替换结果和原样重试。 |
-| 公共组件 | `CryptoDeathTest` 验证 OpenSSL 无法计算摘要或生成随机字节时返回错误。`CurlRuntimeDeathTest` 验证 libcurl 初始化失败后可以重试。 |
+| 公共组件 | `CryptoDeathTest` 验证 OpenSSL 无法计算摘要或生成随机字节时返回错误。`CurlRuntimeDeathTest` 验证 libcurl 初始化失败后可以重试。`BuildInfo` 验证正常、未知和空提交号的版本显示。 |
 | HTTP | `HttpParser`、`HttpRouter`、`HttpResponse` 验证 HTTP 解析和分发、固定长度回复、SSE 分块、队列限额、心跳和取消。 |
 | 路由与响应 | `ApiInput`、`ApiOutput`、`ApiSessionToken`、`ApiRequestPolicy`、`ApiErrors` 验证请求字段和头部、Cookie、跨源策略、业务状态映射、错误脱敏和通知分类。`ChatGenerationResult` 验证生成完成和失败、保存错误优先级、取消、终止事件，以及进度与终态均写入失败时通知采用的错误来源。`ChatRequest` 和 `ChatRequestModels` 验证动作、模型参数、上下文长度和续写资格。`ChatQuota` 验证额度优先级、恢复时间查询失败、Redis 不可用的安全响应和站点额度通知。`ChatReplay` 验证历史回复的 JSON 与 SSE 输出、UTF-8 分块、续写快照与发送队列已满。`ChatWorkers` 验证任务预留、授权失败归还名额、流式初始化、队列取消、关停以及线程创建失败后回收已启动的线程。 |
 | 页面与启动诊断 | `FrontendTest` 验证页面与文件路由、内容类型和 404 区分。`AdminPayload` 验证搜索解码、账户状态和时间戳。`StartupFailure` 验证通知采用的启动摘要。 |
@@ -130,14 +130,14 @@
 
 ## 单测覆盖记录
 
-GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 254 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 256 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
 | ServerConfig | 274/274 (100.0%) | 529/542 (97.6%) | 274/274 (100.0%) | 529/542 (97.6%) |
-| ai | 749/900 (83.2%) | 1321/1688 (78.3%) | 749/900 (83.2%) | 1321/1688 (78.3%) |
+| ai | 762/900 (84.7%) | 1336/1688 (79.1%) | 762/900 (84.7%) | 1336/1688 (79.1%) |
 | auth | 230/806 (28.5%) | 437/1843 (23.7%) | 230/814 (28.3%) | 437/1858 (23.5%) |
-| common | 58/60 (96.7%) | 50/61 (82.0%) | 58/60 (96.7%) | 50/64 (78.1%) |
+| common | 59/60 (98.3%) | 54/61 (88.5%) | 59/60 (98.3%) | 54/64 (84.4%) |
 | core | 858/1490 (57.6%) | 1133/3098 (36.6%) | 858/1490 (57.6%) | 1133/3098 (36.6%) |
 | db | 190/393 (48.3%) | 226/477 (47.4%) | 190/393 (48.3%) | 226/477 (47.4%) |
 | history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/498 (21.3%) | 237/1121 (21.1%) |
@@ -159,5 +159,10 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - Proactor 的 `Receive` 每次提交时按输入缓冲的剩余容量限制读入字节数。HTTP 业务只消费已有输入，未完成读操作的返回值受提交长度约束。输入满载、延迟消费及恢复读取由 `ConnectionLifecycle.ResumesReadingAfterTheInputBufferFills` 验证。
 - `InetAddress::GetIp` 只在识别到 IPv4 或 IPv6 时调用 `inet_ntop`，并提供 `INET6_ADDRSTRLEN` 字节的缓冲区。合法地址因此满足该调用的地址族和缓冲区要求，两个失败返回仍计入原始覆盖率。[Linux 手册 inet_ntop(3)](https://man7.org/linux/man-pages/man3/inet_ntop.3.html)
 - `ServerConfigTest.RejectsAWebhookWhenCurlCannotReadItsSchemeOrHost` 和 `ModelManagerTest.RejectsAnUpstreamWhenCurlCannotReadItsScheme` 将 libcurl 读取 URL 字段的失败限定在单测程序中，检查配置诊断及后续有效配置能否正常加载。`ModelClientTest.RejectsContinuationWhenCurlCannotAssembleTheFinalAddress` 验证续写地址组装失败在发起上游请求前结束。
+- `ModelClientTest.ReportsTransportFailureWhenCurlCannotAdvanceOrPollTheTransfer` 分别在 libcurl 推进传输和等待事件时注入失败，确认调用返回传输错误并保留未发出上游请求的状态。
+- `AuthSession.SendsHashedReplacementKeysAndExplicitRecoveryFlag` 校验 `Session.cc` 中 Redis 参数的 TTL 和恢复标志。`AuthResults.PreservesApplicationErrorsAndTranslatesDependencyOutcomes` 与 `HistoryResults.PreservesDependencyMetadataUnlessTheFailureIsAConflict` 断言两类错误包装的消息与元数据，覆盖报告把部分聚合初始化行留作未命中。
+- `QuotaLedger.UsesBothScopeKeysAndSerializesChecksReadsAndSettlements` 逐项验证 `Ledger::Arguments` 返回的命令、两级键和额度。`ApiOutput.UsesStringIdentifiersAndPreservesOnlyPublicMetadata` 验证消息的 `error`、`interrupted` 和 `truncated` 字段。两组代码的跨行初始化在 GCC 报告中仍有逐行计数缺口。
+- `integration.history.progress` 的 `HistoryIntegration.ExpiredTaskCannotWriteOrOverwriteContinuationOnTheSameReply` 通过真实 MySQL 验证续租和更新当前回复的结果，对应 `History.cc` 中两个跨行 SQL 参数表达式。
+- `SendStartupFailure` 和 `MakeChannel` 对同一份只读配置使用相同的 `Enabled()` 条件。配置启用后，`MakeChannel` 返回一个通道或抛异常，空通道返回只在未启用配置时发生。
 - Redis 会话续期、列表读取和设备撤销的命令错误已有 `integration.notify.infra`。其余运行时失败和可独立测试业务分支仍需逐项核对。
 - #101 的逐行和可达业务分支验收尚未完成。

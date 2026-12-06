@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import tempfile
 import time
+from typing import Callable
 import uuid
 
 
@@ -226,15 +228,87 @@ def shared_container(name, image, port, *options):
     return container["Id"]
 
 
-def prepare_container_mysql(container):
-    root = ["docker", "exec", "-i", "-e", "MYSQL_PWD", container, "mysql", "--no-defaults",
-            "--protocol=tcp", "-h", HOST, "-u", "root", "--connect-timeout=2"]
-    env = {**os.environ, "MYSQL_PWD": MYSQL_PASSWORD}
-    wait_until_ready("Docker MySQL", lambda: command(root, input="SELECT 1;", env=env), 60)
-    command(root, input=f"""
+def regression_account_sql():
+    return f"""
         CREATE USER IF NOT EXISTS '{MYSQL_USER}'@'%' IDENTIFIED BY '{MYSQL_PASSWORD}';
         GRANT ALL ON `chatregression%`.* TO '{MYSQL_USER}'@'%';
-    """, env=env)
+    """
+
+
+def mysql_root_command(connection, password, sql):
+    env = {**os.environ, "MYSQL_PWD": password, "MYSQL_TEST_LOGIN_FILE": os.devnull}
+    return command([*connection, "-uroot", "--connect-timeout=2", "-N", "-B"], input=sql, env=env)
+
+
+def container_mysql_root(container, sql):
+    return mysql_root_command(
+        ["docker", "exec", "-i", "-e", "MYSQL_PWD", "-e", "MYSQL_TEST_LOGIN_FILE", container,
+         "mysql", "--no-defaults", "--protocol=tcp", "-h", HOST, "-P", "3306"], MYSQL_PASSWORD, sql)
+
+
+def prepare_container_mysql(container):
+    wait_until_ready("Docker MySQL", lambda: container_mysql_root(container, "SELECT 1;"), 60)
+    container_mysql_root(container, regression_account_sql())
+
+
+@dataclass(frozen=True)
+class NativeMySql:
+    port: int
+    socket_path: Path
+    password: str = field(repr=False)
+    process: subprocess.Popen = field(repr=False)
+
+    def root(self, sql):
+        return mysql_root_command(
+            ["mysql", "--no-defaults", "--protocol=socket", "--socket", str(self.socket_path)], self.password, sql)
+
+    def stop(self):
+        if self.process.poll() is None:
+            # AppArmor may restrict signals between the test runner and mysqld profiles.
+            try:
+                self.root("SHUTDOWN;")
+            except RuntimeError:
+                if self.process.poll() is None:
+                    self.process.terminate()
+            try:
+                self.process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+
+
+@contextmanager
+def native_mysql():
+    # An APT installation can restrict mysqld with AppArmor. Its profile permits user temp directories.
+    with tempfile.TemporaryDirectory(prefix="chat-mysql-") as directory:
+        root = Path(directory)
+        data = root / "data"
+        socket_path = root / "mysql.sock"
+        bootstrap = root / "bootstrap.sql"
+        password = uuid.uuid4().hex
+        bootstrap.write_text(f"ALTER USER 'root'@'localhost' IDENTIFIED BY '{password}';\n" + regression_account_sql())
+        base = ["mysqld", "--no-defaults", f"--datadir={data}", "--skip-log-bin", "--secure-file-priv=NULL"]
+        command([*base, "--initialize-insecure", f"--log-error={root / 'init.log'}"], timeout=45)
+        with socket.socket() as reservation:
+            reservation.bind((HOST, 0))
+            port = reservation.getsockname()[1]
+        log = root / "mysql.log"
+        process = subprocess.Popen([*base, f"--bind-address={HOST}", f"--port={port}", "--mysqlx=OFF",
+                                    f"--socket={socket_path}", f"--pid-file={root / 'mysql.pid'}",
+                                    f"--init-file={bootstrap}", f"--log-error={log}"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        instance = NativeMySql(port, socket_path, password, process)
+        try:
+            def ready():
+                if process.poll() is not None:
+                    raise RuntimeError(f"mysqld exited with status {process.returncode}; see {log}")
+                return instance.root("SELECT 1;")
+
+            wait_until_ready("Private MySQL", ready, 15)
+            bootstrap.unlink()
+            yield instance
+        finally:
+            instance.stop()
 
 
 def docker_databases(stack):
@@ -284,16 +358,30 @@ def start_databases(stack, *, redis_acl=False):
     return databases
 
 
+@dataclass(frozen=True)
+class FaultMySql:
+    databases: Databases
+    root: Callable[[str], str]
+    stop: Callable[[], None]
+
+
 def start_fault_mysql(stack, databases):
-    """Start a private MySQL container for a test that stops the server."""
-    container = docker("run", "-d", "-p", f"{HOST}::3306", "-e", f"MYSQL_ROOT_PASSWORD={MYSQL_PASSWORD}",
-                       "mysql:8.4", timeout=180)
-    stack.callback(docker, "rm", "-f", "-v", container)
-    prepare_container_mysql(container)
-    fault = replace(databases, mysql_port=published_port(container, 3306), mysql_container=container,
-                    mysql_password=MYSQL_PASSWORD, run_id=uuid.uuid4().hex)
-    fault.prepare(stack, drop_mysql=False)
-    return fault
+    """Start a private MySQL instance for a test that changes globals or stops it."""
+    if databases.mysql_container:
+        container = docker("run", "-d", "-p", f"{HOST}::3306", "-e", f"MYSQL_ROOT_PASSWORD={MYSQL_PASSWORD}",
+                           "mysql:8.4", timeout=180)
+        stack.callback(docker, "rm", "-f", "-v", container)
+        prepare_container_mysql(container)
+        fault = replace(databases, mysql_port=published_port(container, 3306), mysql_container=container,
+                        mysql_password=MYSQL_PASSWORD, run_id=uuid.uuid4().hex)
+        instance = FaultMySql(fault, lambda sql: container_mysql_root(container, sql),
+                              lambda: docker("stop", "-t", "2", container))
+    else:
+        native = stack.enter_context(native_mysql())
+        fault = replace(databases, mysql_port=native.port, mysql_password=MYSQL_PASSWORD, run_id=uuid.uuid4().hex)
+        instance = FaultMySql(fault, native.root, native.stop)
+    instance.databases.prepare(stack, drop_mysql=False)
+    return instance
 
 
 def cleanup_docker():

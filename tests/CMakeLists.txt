@@ -12,7 +12,8 @@ file(GLOB_RECURSE CHAT_UNIT_SOURCES CONFIGURE_DEPENDS "*_test.cc")
 list(FILTER CHAT_UNIT_SOURCES EXCLUDE REGEX "_integration_test\\.cc$")
 chat_test_executable(chat_unit_tests ${CHAT_UNIT_SOURCES} support/curl_call_fault.cc)
 target_link_options(chat_unit_tests PRIVATE
-  "LINKER:--wrap=curl_global_init" "LINKER:--wrap=curl_url_get" "LINKER:--wrap=EVP_EncodeBlock")
+  "LINKER:--wrap=curl_global_init" "LINKER:--wrap=curl_url_get" "LINKER:--wrap=curl_multi_perform"
+  "LINKER:--wrap=curl_multi_poll" "LINKER:--wrap=EVP_EncodeBlock")
 gtest_discover_tests(chat_unit_tests
   DISCOVERY_MODE POST_BUILD
   TEST_PREFIX unit.

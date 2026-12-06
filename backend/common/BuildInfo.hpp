@@ -32,10 +32,8 @@ inline constexpr std::string_view SourceRoot() noexcept
   return CHAT_SOURCE_ROOT;
 }
 
-inline std::string VersionString()
+inline std::string FormatVersion(std::string_view tag, std::string_view commit)
 {
-  const auto tag = Tag();
-  const auto commit = Commit();
   if (commit.empty() || commit == "unknown")
     return std::string(tag);
   std::string value;
@@ -45,5 +43,10 @@ inline std::string VersionString()
   value.append(commit);
   value.push_back(')');
   return value;
+}
+
+inline std::string VersionString()
+{
+  return FormatVersion(Tag(), Commit());
 }
 } // namespace build
