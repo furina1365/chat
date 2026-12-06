@@ -9,6 +9,7 @@
 #include "src/HttpSupport.hpp"
 #include "src/LibraryRoutes.hpp"
 #include "auth/Auth.hpp"
+#include "common/BuildInfo.hpp"
 #include "db/src/Support.hpp"
 #include "history/History.hpp"
 #include "library/Library.hpp"
@@ -19,6 +20,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
 namespace
 {
@@ -46,6 +48,29 @@ namespace
       pos = amp + 1;
     }
     return false;
+  }
+
+  void InsertBuildTag(std::string &html)
+  {
+    constexpr std::string_view marker = "<!-- CHAT_BUILD_TAG -->";
+    static const std::string tag = []
+    {
+      std::string escaped;
+      for (const char ch : build::Tag())
+      {
+        switch (ch)
+        {
+          case '&': escaped += "&amp;"; break;
+          case '<': escaped += "&lt;"; break;
+          case '>': escaped += "&gt;"; break;
+          default: escaped += ch; break;
+        }
+      }
+      return escaped;
+    }();
+
+    for (auto pos = html.find(marker); pos != std::string::npos; pos = html.find(marker, pos + tag.size()))
+      html.replace(pos, marker.size(), tag);
   }
 }
 
@@ -106,6 +131,8 @@ namespace chat::detail
       return;
     }
     std::string body((std::istreambuf_iterator<char>(file)), {});
+    if (asset.filename == "index.html")
+      InsertBuildTag(body);
     std::string cache_control = "no-cache";
     if (asset.content_type == "font/woff2")
       cache_control = "public, max-age=604800";

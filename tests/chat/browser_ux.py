@@ -133,6 +133,7 @@ def main():
     parser.add_argument("--chromium", type=Path, required=True)
     parser.add_argument("case", choices=("landing-page", "conversation-rename", "scroll-top-anchor", "thinking-toggle", "composer-and-sidebar"))
     args = parser.parse_args()
+    server = args.server.resolve()
 
     with ExitStack() as stack:
         databases = start_databases(stack)
@@ -152,14 +153,16 @@ def main():
             env["CHAT_UPSTREAM_CONTROL_URL"] = f"http://{HOST}:{upstream.server_port}"
         else:
             upstream = stack.enter_context(model_server())
-        chat = stack.enter_context(chat_server(args.server.resolve(), upstream, databases,
+        chat = stack.enter_context(chat_server(server, upstream, databases,
                                               model_options=model_options, serve_frontend=True))
         env["CHAT_TEST_SESSION_COOKIE"] = chat.cookie
         if args.case == "landing-page":
             username = f"landing_{uuid.uuid4().hex[:12]}"
             password = "landing-page-regression-pw"
             chat.api("/api/auth/register", 201, {"username": username, "password": password})
-            env.update(CHAT_LANDING_USER=username, CHAT_LANDING_PASSWORD=password)
+            version = subprocess.check_output([server, "--version"], text=True, timeout=5)
+            tag = version.strip().rsplit(" (", 1)[0]
+            env.update(CHAT_LANDING_USER=username, CHAT_LANDING_PASSWORD=password, CHAT_LANDING_TAG=tag)
 
         browser = Path(__file__).with_name(f"{args.case}-browser.cjs")
         return subprocess.run(["node", browser, f"http://{HOST}:{chat.port}/", args.chromium],
