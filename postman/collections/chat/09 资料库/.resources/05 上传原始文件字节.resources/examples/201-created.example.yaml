@@ -1,0 +1,38 @@
+$kind: http-example
+name: 201 Created
+request:
+  method: POST
+  url: '{{base_url}}/api/library/items?kind=file&name=%E8%B5%84%E6%96%99%E5%BA%93%E6%A0%B7%E4%BE%8B%20%22%E6%96%87%E4%BB%B6%22.bin&request_id=library_file_1'
+  headers:
+    - key: Cookie
+      value: '{{library_cookie_a}}'
+    - key: Content-Type
+      value: 'application/octet-stream'
+    - key: X-Chat-Request
+      value: '1'
+  body:
+    type: text
+    content: "A\u0000B\n尾"
+response:
+  statusCode: 201
+  statusText: Created
+  headers:
+    - key: Content-Type
+      value: application/json; charset=utf-8
+    - key: Cache-Control
+      value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "item": {
+          "id": "42",
+          "kind": "file",
+          "name": "资料库样例 \"文件\".bin",
+          "size": 7,
+          "created_at": 1733200000000,
+          "expires_at": 1733200600000,
+          "access_override": null
+        }
+      }
+order: 1000

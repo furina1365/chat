@@ -1,0 +1,21 @@
+$kind: http-request
+url: '{{base_url}}/api/library/share?id={{library_text_id}}'
+method: GET
+headers:
+  Cookie: '{{library_cookie_b}}'
+queryParams:
+  - key: id
+    value: '{{library_text_id}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 404", () => pm.response.to.have.status(404));
+      pm.test("其他账号无法读取分享设置", () => {
+        const response = pm.response.json();
+        pm.expect(response).to.have.all.keys("code", "error");
+        pm.expect(response.code).to.eql("not_found");
+      });
+settings:
+  disableCookies: true
+order: 30200

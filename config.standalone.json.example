@@ -12,6 +12,14 @@
     "personal_token_quota": 1000000,
     "site_token_quota": 2000000
   },
+  "library": {
+    "storage_dir": "data/library",
+    "account_quota_mib": 256,
+    "site_quota_mib": 2048,
+    "retention_seconds": 600,
+    "share_ttl_seconds": 600,
+    "share_base_url": ""
+  },
   "mysql": {
     "host": "mysql",
     "port": 3306,

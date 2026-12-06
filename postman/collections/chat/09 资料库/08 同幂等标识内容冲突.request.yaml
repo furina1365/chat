@@ -1,0 +1,31 @@
+$kind: http-request
+url: '{{base_url}}/api/library/items?kind=file&name=%E8%B5%84%E6%96%99%E5%BA%93%E6%A0%B7%E4%BE%8B%20%22%E6%96%87%E4%BB%B6%22.bin&request_id=library_file_1'
+method: POST
+headers:
+  Cookie: '{{library_cookie_a}}'
+  Content-Type: 'application/octet-stream'
+  X-Chat-Request: '1'
+queryParams:
+  - key: kind
+    value: 'file'
+  - key: name
+    value: '%E8%B5%84%E6%96%99%E5%BA%93%E6%A0%B7%E4%BE%8B%20%22%E6%96%87%E4%BB%B6%22.bin'
+  - key: request_id
+    value: 'library_file_1'
+body:
+  type: text
+  content: |-
+    different bytes
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 409", () => pm.response.to.have.status(409));
+      pm.test("稳定错误码", () => {
+        const response = pm.response.json();
+        pm.expect(response.code).to.eql("conflict");
+        pm.expect(response.error).to.be.a("string").and.not.empty;
+      });
+settings:
+  disableCookies: true
+order: 8000

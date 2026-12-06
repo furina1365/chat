@@ -43,7 +43,9 @@ services:
       - "${CHAT_LISTEN_ADDR:-127.0.0.1}:${CHAT_PORT:-53411}:53411"
     volumes:
       - ./config.json:/app/config.json:ro
+      - library_data:/app/data/library
 
 volumes:
   mysql_data: {}
   redis_data: {}
+  library_data: {}

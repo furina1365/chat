@@ -1,0 +1,40 @@
+$kind: http-example
+name: 201 Created
+request:
+  method: POST
+  url: '{{base_url}}/api/library/items?kind=text&request_id=library_text_1'
+  headers:
+    - key: Cookie
+      value: '{{library_cookie_a}}'
+    - key: Content-Type
+      value: 'application/octet-stream'
+    - key: X-Chat-Request
+      value: '1'
+  body:
+    type: text
+    content: |-
+      第一行
+      正文检索词：资料库
+response:
+  statusCode: 201
+  statusText: Created
+  headers:
+    - key: Content-Type
+      value: application/json; charset=utf-8
+    - key: Cache-Control
+      value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "item": {
+          "id": "43",
+          "kind": "text",
+          "name": "第一行",
+          "size": 37,
+          "created_at": 1733200001000,
+          "expires_at": 1733200601000,
+          "access_override": null
+        }
+      }
+order: 1000

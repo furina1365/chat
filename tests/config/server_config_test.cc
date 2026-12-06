@@ -79,6 +79,10 @@ TEST_F(ServerConfigTest, UsesLocalAndSecureDefaultsWithoutConfigurationOverrides
   EXPECT_EQ(config.generation_lease.count(), 300000);
   EXPECT_EQ(config.personal_token_quota, 1000000);
   EXPECT_EQ(config.site_token_quota, 2000000);
+  EXPECT_EQ(config.library.account_quota_mib, 256);
+  EXPECT_EQ(config.library.site_quota_mib, 2048);
+  EXPECT_EQ(config.library.retention.count(), 600);
+  EXPECT_EQ(config.library.share_ttl.count(), 600);
   EXPECT_TRUE(config.secure_cookie);
   EXPECT_EQ(config.cookie_name, "session");
   EXPECT_TRUE(config.allowed_origins.empty());
@@ -147,6 +151,46 @@ TEST_F(ServerConfigTest, LoadsServerAndDatabaseOverridesAtBoundaryValues)
   EXPECT_EQ(config.redis.acquire_timeout.count(), 11);
   EXPECT_EQ(config.redis.connect_timeout.count(), 22);
   EXPECT_EQ(config.redis.io_timeout.count(), 33);
+}
+
+TEST_F(ServerConfigTest, LoadsLibraryLimitsAndRejectsInvalidOverrides)
+{
+  const auto defaults = Read("{}");
+  EXPECT_EQ(defaults.library.retention.count(), 600);
+  EXPECT_EQ(defaults.library.legacy_retention.count(), 0);
+  EXPECT_EQ(defaults.library.storage_dir, "data/library");
+  const auto config = Read(R"({"library":{
+    "account_quota_mib":12,"site_quota_mib":50,"retention_seconds":1800,"share_ttl_seconds":45,
+    "storage_dir":"/srv/chat/library"
+  }})");
+  EXPECT_EQ(config.library.account_quota_mib, 12);
+  EXPECT_EQ(config.library.site_quota_mib, 50);
+  EXPECT_EQ(config.library.retention.count(), 1800);
+  EXPECT_EQ(config.library.legacy_retention.count(), 1800);
+  EXPECT_EQ(Read(R"({"library":{"retention_seconds":0}})").library.retention.count(), 0);
+  EXPECT_EQ(config.library.share_ttl.count(), 45);
+  EXPECT_EQ(config.library.storage_dir, "/srv/chat/library");
+  EXPECT_THROW(Read(R"({"library":{"account_quota_mib":0}})"), std::runtime_error);
+  EXPECT_THROW(Read(R"({"library":{"site_quota_mib":0}})"), std::runtime_error);
+  EXPECT_THROW(Read(R"({"library":{"retention_seconds":-1}})"), std::runtime_error);
+  EXPECT_THROW(Read(R"({"library":{"share_ttl_seconds":0}})"), std::runtime_error);
+  EXPECT_THROW(Read(R"({"library":{"storage_dir":""}})"), std::runtime_error);
+  EXPECT_THROW(Read(R"({"library":{"storage_dir":"bad\u0000path"}})"), std::runtime_error);
+}
+
+TEST_F(ServerConfigTest, AcceptsOnlyOriginsForTheLibraryShareBase)
+{
+  EXPECT_TRUE(Read("{}").library.share_base_url.empty());
+  EXPECT_EQ(Read(R"({"library":{"share_base_url":"https://files.example.test:8443/"}})")
+      .library.share_base_url, "https://files.example.test:8443");
+  EXPECT_EQ(Read(R"({"library":{"share_base_url":"http://[fd00::1]:53411"}})")
+      .library.share_base_url, "http://[fd00::1]:53411");
+  for (const auto *url : {
+      "file:///tmp/share", "https://files.example.test/app", "https://files.example.test?x=1",
+      "https://files.example.test/#share", "https://user@files.example.test", "https://files.example.test:0"})
+  {
+    EXPECT_THROW(Read(std::string("{\"library\":{\"share_base_url\":\"") + url + "\"}}"), std::runtime_error) << url;
+  }
 }
 
 TEST_F(ServerConfigTest, LoadsSharedTurnstileAndAuthSettings)

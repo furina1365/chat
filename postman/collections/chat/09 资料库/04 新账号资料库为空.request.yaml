@@ -1,0 +1,32 @@
+$kind: http-request
+url: '{{base_url}}/api/library/items'
+method: GET
+headers:
+  Cookie: '{{library_cookie_a}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("空列表和账号容量", () => {
+        const response = pm.response.json();
+        pm.expect(response).to.have.all.keys(
+          "items", "next_before", "used_bytes", "quota_bytes", "max_file_bytes", "max_text_bytes", "server_now",
+          "default_access", "retention_seconds"
+        );
+        pm.expect(Number.isSafeInteger(response.server_now)).to.eql(true);
+        pm.expect(response.server_now).to.be.above(0);
+        pm.expect(response.items).to.eql([]);
+        pm.expect(response.next_before).to.eql(null);
+        pm.expect(response.used_bytes).to.eql(0);
+        pm.expect(response.quota_bytes).to.be.a("number").and.above(0);
+        pm.expect(response.max_file_bytes).to.eql(8 * 1024 * 1024);
+        pm.expect(response.max_text_bytes).to.eql(1024 * 1024);
+        pm.expect(response.default_access).to.eql("owner");
+        pm.expect(Number.isSafeInteger(response.retention_seconds)).to.eql(true);
+        pm.expect(response.retention_seconds).to.be.at.least(0);
+        pm.variables.set("library_retention_seconds", response.retention_seconds);
+      });
+settings:
+  disableCookies: true
+order: 4000

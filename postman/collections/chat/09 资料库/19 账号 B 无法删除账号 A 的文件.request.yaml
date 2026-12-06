@@ -1,0 +1,26 @@
+$kind: http-request
+url: '{{base_url}}/api/library/delete'
+method: POST
+headers:
+  Cookie: '{{library_cookie_b}}'
+  Content-Type: 'application/json'
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "id": "{{library_file_id}}"
+    }
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 404", () => pm.response.to.have.status(404));
+      pm.test("稳定错误码", () => {
+        const response = pm.response.json();
+        pm.expect(response.code).to.eql("not_found");
+        pm.expect(response.error).to.be.a("string").and.not.empty;
+      });
+settings:
+  disableCookies: true
+order: 19000

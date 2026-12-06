@@ -181,7 +181,7 @@ cmake --build build --target proactor
 ```bash
 sudo apt update
 sudo apt install -y build-essential ca-certificates cmake pkg-config \
-  libcurl4-openssl-dev libssl-dev libmysqlclient-dev liburing-dev mysql-client
+  libcurl4-openssl-dev libicu-dev libssl-dev libmysqlclient-dev liburing-dev mysql-client
 ```
 
 > CMake 首次配置会自动通过 `FetchContent` 下载并校验 SHA-256，静态链接 `SOCI 4.1.4`、`redis-plus-plus 1.3.15`、`hiredis 1.3.0` 与 `fmt 11.2.0`；`llhttp 9.4.3` 与 `nlohmann/json 3.12.0` 已内嵌在 `backend/` 中，无需额外安装。

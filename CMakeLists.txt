@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.23)
 project(chat LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 find_package(OpenSSL REQUIRED)
+find_package(ICU REQUIRED COMPONENTS i18n uc)
 include(FetchContent)
 set(BUILD_SHARED_LIBS OFF)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
@@ -115,6 +116,7 @@ target_include_directories(llhttp PUBLIC backend/llhttp/include)
 target_compile_options(llhttp PRIVATE -Wno-unused-parameter)
 add_library(chat_backend STATIC ${SERVER_SOURCES})
 target_link_libraries(chat_backend PUBLIC chat_net curl llhttp SOCI::MySQL redis++::redis++_static OpenSSL::Crypto)
+target_link_libraries(chat_backend PRIVATE ICU::i18n ICU::uc)
 target_compile_definitions(chat_backend PUBLIC
   CHAT_BUILD_TAG="${CHAT_BUILD_TAG_VALUE}"
   CHAT_BUILD_COMMIT="${CHAT_BUILD_COMMIT_VALUE}"

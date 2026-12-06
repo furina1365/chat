@@ -1,11 +1,11 @@
-# 账号与聊天接口
+# 账号、聊天与资料库接口
 
 机器可读的 OpenAPI 3.1 接口定义见 [chat.openapi.yaml](../postman/specs/chat.openapi.yaml)，本地 Git 原生 Postman v3 请求集合与测试用例见 [postman/](../postman/README.md)。
 
-业务接口使用 JSON；ID 以十进制字符串表示。错误为 `{ "code": "稳定错误码", "error": "说明" }`。
+业务接口默认使用 JSON，ID 以十进制字符串表示。错误为 `{ "code": "稳定错误码", "error": "说明" }`。
 缺少登录为 401，参数错误为 400，来源或 CSRF 校验失败为 403，归属不符与不存在统一为 404，并发冲突为 409，限流为 429，内部故障为 500 `internal`，依赖故障为 503，超时为 504。SSE 开始后的错误以 `error` 事件结束流。`outcome_unknown` 表示写入结果需通过查询确认，不能直接重复写入。未匹配静态路径的 404 与不支持方法的 405 返回 `{ "error": "说明" }`。
 
-浏览器携带 `credentials: 'include'`。业务 POST 使用 `Content-Type: application/json` 和 `X-Chat-Request: 1`。浏览器通过 `Sec-Fetch-Site: same-origin` 标记的同源请求可通过来源检查，兼容反向代理改写 Host 和终止 TLS；其他请求的非空 Origin 必须匹配服务来源或 `auth.allowed_origins`。缺少 Fetch Metadata 的客户端沿用 Origin 检查，服务来源按 `auth.secure_cookie` 对应协议和 Host 组成。通过检查的非空 Origin 获得带凭据 CORS 响应。会话 Cookie 使用 HttpOnly、SameSite=Lax，Secure 由部署配置决定。静态资源允许匿名，业务 API 响应禁止缓存。
+浏览器携带 `credentials: 'include'`。业务 POST 使用 `X-Chat-Request: 1`，默认以 `Content-Type: application/json` 发送请求体。资料库上传使用 `application/octet-stream`。浏览器通过 `Sec-Fetch-Site: same-origin` 标记的同源请求可通过来源检查，兼容反向代理改写 Host 和终止 TLS；其他请求的非空 Origin 必须匹配服务来源或 `auth.allowed_origins`。缺少 Fetch Metadata 的客户端沿用 Origin 检查，服务来源按 `auth.secure_cookie` 对应协议和 Host 组成。通过检查的非空 Origin 获得带凭据 CORS 响应。会话 Cookie 使用 HttpOnly、SameSite=Lax，Secure 由部署配置决定。静态资源允许匿名，业务 API 响应禁止缓存。
 
 ## 测试路由
 
@@ -87,6 +87,46 @@
 除管理登录外均需管理会话，所有 POST 沿用来源和 CSRF 校验。用户列表包含 id、username、email、disabled、created_at、updated_at，时间为 Unix 毫秒。search 按用户名、邮箱包含匹配或 ID 完全匹配；next_before_id 为 null 时结束。管理密码未配置返回 403，错误密码返回 401，登录尝试受限流控制。停用账号后普通登录返回 403，已有会话鉴权返回 401；启用后须重新登录。
 
 管理登录读取 `/api/auth/config` 的 `turnstile.enabled` 和 `turnstile.site_key`。启用时每次提交都需要新取得的 `admin_login` 动作令牌。挑战无效返回 403 `turnstile_failed`，验证服务不可用返回 503 `turnstile_unavailable` 并带 `Retry-After: 1`。已有管理会话可通过 `/api/admin/me` 恢复。管理登录只签发管理会话，普通登录会话及其短期访问凭证独立有效。
+
+## 资料库
+
+| 接口 | 输入 | 成功结果 |
+| --- | --- | --- |
+| GET /api/library/items | 查询参数 `q`、`before` 均可选 | 200，`items`、`next_before`、`used_bytes`、`quota_bytes`、`max_file_bytes`、`max_text_bytes`、`server_now`、`default_access`、`retention_seconds` |
+| POST /api/library/items | 查询参数 `kind`、`request_id`，文件须传 `name`，文本可省略 `name`，原始字节请求体 | 201，`item` |
+| POST /api/library/settings | JSON `default_access`（`public` 或 `owner`） | 200，`default_access` |
+| POST /api/library/item/access | JSON `id`、`access`（`public`、`owner` 或 `null`） | 200，`access_override` |
+| GET /api/library/content | 查询参数 `id` | 200，文件原始字节或 UTF-8 文本 |
+| POST /api/library/delete | JSON `{"id": "42"}` | 200，`{"ok": true}` |
+| GET /api/library/share | 查询参数 `id` | 200，`share` 为当前有效分享或 `null` |
+| POST /api/library/share | JSON `id`，可选 `access` | 200，`token`、`access`、`expires_at`、`share_base_url`、`lan_origins`、`server_now` |
+| GET /api/library/shared | 查询参数 `token`，可选 `download=1` | 200，默认返回 `item`、`expires_at`、`server_now`，下载时返回原始内容 |
+
+除共享读取接口外均要求普通登录会话，所有 POST 应携带 `X-Chat-Request: 1`。未登录返回 `401 unauthenticated`，访问、删除或分享其他账号的条目返回 `404 not_found`。
+
+列表按 ID 降序排列，每页最多 50 条。下一页带上 `next_before` 作为 `before`，返回 ID 小于该值的条目，`next_before: null` 表示列表结束。`q` 是经 URL 编码的 UTF-8 搜索词，匹配条目名称和文本内容。列表和上传响应中的条目包含十进制字符串 `id`、`kind`（`file` 或 `text`）、`name`、`size`（字节）、`created_at`、`expires_at` 和 `access_override`。时间以 Unix 毫秒表示，`expires_at: null` 表示条目保留至删除。用量字段按账号统计并以字节计。
+
+上传把文件或 UTF-8 文本原样放入 `application/octet-stream` 请求体。文件须指定 `name`，文本可沿用自定义标题，也可省略 `name`，由服务从第一条非空行生成短预览作为名称。自定义名称经 URL 编码，解码后为 1–255 个 UTF-8 字节，禁止控制字符、斜杠和反斜杠。`request_id` 为 1–80 位 ASCII 字母、数字、下划线或连字符。原条目仍有效时，同一账号用同一标识重试且类型、名称、内容相同会返回原条目和 201，改变任意一项会返回 `409 conflict`。原条目删除或过期后，再次上传会创建新条目。
+
+文件允许为空，每个文件最多 8 MiB。文本必须为非空且有效的 UTF-8，每条最多 1 MiB。无效输入返回 `400 invalid_request`，内容超限返回 413。每账号最多保存 1000 条。账号默认容量为 256 MiB（`library.account_quota_mib`），全站默认容量为 2 GiB（`library.site_quota_mib`）。超过账号容量、全站容量或条目数分别返回 409 `library_quota_exceeded`、`library_site_quota_exceeded` 或 `library_item_limit`。
+
+列表中的 `retention_seconds` 表示新条目采用的 `library.retention_seconds`，默认 600 秒，配置为 0 时保留至删除。条目的绝对到期时间在保存时确定。升级前已有条目的到期时间按原先配置固定，原保留期为 0 时继续保留至删除。条目到期后从列表移除，分享链接失效，服务清理相关数据后释放全站容量。
+
+文件以 `application/octet-stream` 返回，带 `Content-Disposition: attachment` 和安全编码的文件名。文本以 `text/plain; charset=utf-8` 返回。内容响应携带 `X-Content-Type-Options: nosniff`。
+
+`public` 允许持有链接的任何人访问，`owner` 仅允许条目所有者访问。新账号的 `default_access` 为 `owner`，可通过账号设置接口修改。新条目的 `access_override` 为 `null`，有效权限跟随账号默认值。单条权限接口可设为 `public` 或 `owner`，传入 `null` 恢复继承。升级前已选择分享权限的条目保留各自的选择。
+
+条目有效权限变化时，旧链接立即失效。修改账号默认值只影响跟随默认且有效权限发生变化的条目。通常先按需设置权限，再用 `{"id": "42"}` 创建或复用链接。兼容调用者可以在创建分享时传 `access`，同时写入单条权限并生成或复用链接。
+
+分享令牌为 64 位小写十六进制字符串，`expires_at` 为到期 Unix 毫秒。链接默认有效 10 分钟，可用 `library.share_ttl_seconds` 调整，条目先于链接到期时链接提前失效。条目所有者可以查询当前有效分享，`share` 与创建分享的响应结构一致。没有有效分享时返回 `{"share": null}`。
+
+列表、创建分享和共享元数据的响应均包含 `server_now`（服务器当前时间，Unix 毫秒）。所有者查询有效分享时可在 `share` 中读取该字段。客户端可用 `expires_at - server_now` 作为倒计时的初始剩余毫秒数。
+
+`share_base_url` 是 `library.share_base_url` 配置指定的标准 HTTP(S) 来源，包含协议、主机及非默认端口，例如 `https://chat.example.com:8443`。配置默认为空，响应字段为 `null`。`lan_origins` 是服务监听允许局域网访问时，为直连本机 HTTP 请求提供的候选来源数组，例如 `["http://192.168.1.20:53411"]`。其他情况下返回空数组。
+
+浏览器按以下顺序选择链接来源并拼接 `/#library-share=<token>`。优先使用 `share_base_url`，其次使用当前非本机页面的来源，保留用户访问反向代理时使用的协议、域名和端口。本机、回环或通配地址打开的页面可使用 `lan_origins` 中的候选来源。只剩本机来源时，页面将链接标为仅本机可用并隐藏二维码。
+
+公开链接支持匿名读取。读取元数据和下载采用相同的校验规则。仅所有者链接的匿名访问返回 `401 share_login_required`，其他已登录账号收到 `403 share_access_denied`，响应只含错误信息。授权后，共享元数据的 `item` 只包含 `kind`、`name` 和 `size`。指定 `download=1` 时沿用私有内容接口的响应格式和下载响应头。令牌缺失、无效、过期、已替换，或条目已删除、到期时返回 `404 not_found`。不支持的查询参数或下载值返回 `400 invalid_request`。
 
 ## 历史与聊天
 

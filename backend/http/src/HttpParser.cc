@@ -1,4 +1,5 @@
 #include "HttpParser.hpp"
+#include "library/Config.hpp"
 #include <algorithm>
 
 HttpParser::HttpParser()
@@ -18,11 +19,15 @@ void HttpParser::Reset()
 {
   request_.method.clear();
   request_.path.clear();
-  request_.body.clear();
+  if (request_.body.capacity() > kMaxBody)
+    std::string{}.swap(request_.body);
+  else
+    request_.body.clear();
   request_.headers.clear();
   header_name_.clear();
   header_value_.clear();
   header_bytes_ = 0;
+  body_limit_ = kMaxBody;
   headers_done_ = false;
   complete_ = false;
   has_bytes_ = false;
@@ -133,7 +138,10 @@ int HttpParser::OnHeadersComplete(llhttp_t *parser)
   self.request_.method = llhttp_method_name(static_cast<llhttp_method_t>(parser->method));
   if (self.request_.method == "POST" && !(parser->flags & F_CONTENT_LENGTH))
     return self.Fail(411, "缺少 Content-Length。");
-  if (parser->content_length > kMaxBody)
+  const std::string_view path(self.request_.path);
+  if (self.request_.method == "POST" && path.substr(0, path.find('?')) == "/api/library/items")
+    self.body_limit_ = library::MaxFileBytes;
+  if (parser->content_length > self.body_limit_)
     return self.Fail(413, "请求内容过大。");
   self.headers_done_ = true;
   return HPE_PAUSED;
@@ -142,7 +150,7 @@ int HttpParser::OnHeadersComplete(llhttp_t *parser)
 int HttpParser::OnBody(llhttp_t *parser, const char *data, std::size_t size)
 {
   auto &self = *static_cast<HttpParser *>(parser->data);
-  if (size > kMaxBody - self.request_.body.size())
+  if (size > self.body_limit_ - self.request_.body.size())
     return self.Fail(413, "请求内容过大。");
   self.request_.body.append(data, size);
   return 0;

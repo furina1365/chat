@@ -1,4 +1,5 @@
 #include "ServerConfig.hpp"
+#include "library/ShareAddress.hpp"
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -74,6 +75,25 @@ void LoadServer(const Json &object, ServerConfig &config)
       ReadNumber(object, "generation_lease_ms", static_cast<int>(config.generation_lease.count()), 1000, "server."));
   config.personal_token_quota = ReadNumber(object, "personal_token_quota", config.personal_token_quota, 1, "server.");
   config.site_token_quota = ReadNumber(object, "site_token_quota", config.site_token_quota, 1, "server.");
+}
+
+void LoadLibrary(const Json &object, library::Config &config)
+{
+  CheckFields(object, "library", {"account_quota_mib", "site_quota_mib", "retention_seconds",
+                                  "share_ttl_seconds", "share_base_url", "storage_dir"});
+  config.account_quota_mib = ReadNumber(object, "account_quota_mib", config.account_quota_mib, 1, "library.");
+  config.site_quota_mib = ReadNumber(object, "site_quota_mib", config.site_quota_mib, 1, "library.");
+  if (object.contains("retention_seconds"))
+  {
+    config.retention = std::chrono::seconds(ReadNumber(object, "retention_seconds", 0, 0, "library."));
+    config.legacy_retention = config.retention;
+  }
+  config.share_ttl = std::chrono::seconds(
+      ReadNumber(object, "share_ttl_seconds", config.share_ttl.count(), 1, "library."));
+  config.storage_dir = ReadString(object, "storage_dir", config.storage_dir, "library.");
+  if (config.storage_dir.find('\0') != std::string::npos)
+    throw std::runtime_error("library.storage_dir must be a valid filesystem path");
+  config.share_base_url = library::ParseShareBaseUrl(ReadString(object, "share_base_url", "", "library.", true));
 }
 
 void LoadTurnstile(const Json &object, auth::TurnstileConfig &config)
@@ -329,7 +349,7 @@ ServerConfig LoadServerConfig(const char *path)
         throw std::runtime_error("Duplicate configuration field: " + value.get<std::string>());
       return true;
     });
-    CheckFields(root, "", {"server", "mysql", "redis", "auth", "email", "models", "docker", "notifications"});
+    CheckFields(root, "", {"server", "mysql", "redis", "auth", "email", "library", "models", "docker", "notifications"});
 
     if (root.contains("docker"))
     {
@@ -348,6 +368,7 @@ ServerConfig LoadServerConfig(const char *path)
       LoadRedis(root.at("redis"), config.redis);
     if (root.contains("auth")) LoadAuth(root.at("auth"), config);
     if (root.contains("email")) LoadEmail(root.at("email"), config.auth);
+    if (root.contains("library")) LoadLibrary(root.at("library"), config.library);
     if (root.contains("notifications")) LoadNotifications(root.at("notifications"), config.notifications);
     return config;
   }

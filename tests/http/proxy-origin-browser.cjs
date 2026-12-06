@@ -3,6 +3,39 @@ const { chromium } = require('playwright-core');
 
 const [executablePath, httpPort, httpsPort] = process.argv.slice(2);
 
+async function libraryShareThroughProxy(browser, owner, base) {
+  await owner.reload();
+  await owner.getByRole('button', { name: 'Library', exact: true }).click();
+  await owner.getByRole('button', { name: '权限设置', exact: true }).click();
+  const permissions = owner.getByRole('dialog', { name: '权限设置', exact: true });
+  await permissions.getByRole('combobox', { name: '默认访问范围' }).selectOption('public');
+  await permissions.getByRole('button', { name: '保存', exact: true }).click();
+  await permissions.waitFor({ state: 'hidden' });
+  await owner.getByRole('button', { name: '粘贴文本', exact: true }).click();
+  const editor = owner.getByRole('dialog');
+  const title = 'HTTPS 反代分享';
+  await editor.getByLabel('文本内容').fill(`${title}\n从访客浏览器打开分享`);
+  await editor.getByRole('button', { name: '保存', exact: true }).click();
+  const item = owner.getByRole('listitem').filter({ has: owner.getByText(title, { exact: true }) });
+  await item.getByRole('button', { name: '分享', exact: true }).click();
+  const share = owner.getByRole('dialog', { name: '分享', exact: true });
+  await share.getByRole('button', { name: '生成链接', exact: true }).click();
+  await share.getByRole('img', { name: '分享链接二维码' }).waitFor();
+  const link = new URL(await share.getByRole('textbox', { name: '分享链接', exact: true }).inputValue());
+  assert.equal(link.origin, base);
+  assert.match(link.hash, /^#library-share=[a-f0-9]{64}$/);
+
+  const guest = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const page = await guest.newPage();
+    await page.goto(link.href);
+    await page.getByRole('heading', { name: title, exact: true }).waitFor();
+    await page.getByRole('button', { name: '复制文本', exact: true }).waitFor();
+  } finally {
+    await guest.close();
+  }
+}
+
 async function signedInThroughProxy(browser, base, secure, username, allowedOrigin) {
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
@@ -37,6 +70,7 @@ async function signedInThroughProxy(browser, base, secure, username, allowedOrig
     assert.equal(cookie.httpOnly, true);
     assert.equal(cookie.sameSite, 'Lax');
     assert.equal(cookie.path, '/');
+    if (secure) await libraryShareThroughProxy(browser, page, base);
     if (allowedOrigin) {
       await page.goto(allowedOrigin);
       const crossOrigin = await page.evaluate(async (target) => {
@@ -87,10 +121,10 @@ async function rejectedPreflight(browser, source, target) {
 async function main() {
   const browser = await chromium.launch({ executablePath, headless: true, args: [
     '--no-proxy-server',
-    '--host-resolver-rules=MAP *.example.test 127.0.0.1, MAP outside.test 127.0.0.1',
+    `--host-resolver-rules=MAP chat.example.test:8000 127.0.0.1:${httpsPort}, MAP *.example.test 127.0.0.1, MAP outside.test 127.0.0.1`,
   ] });
   try {
-    const https = `https://chat.example.test:${httpsPort}`;
+    const https = 'https://chat.example.test:8000';
     await signedInThroughProxy(browser, `http://localhost:${httpPort}`, false, 'nginx_http_fixture');
     await signedInThroughProxy(browser, https, true, 'nginx_tls_fixture', `https://allowed.example.test:${httpsPort}`);
     await rejectedPreflight(browser, `https://other.example.test:${httpsPort}`, https + '/api/auth/login');

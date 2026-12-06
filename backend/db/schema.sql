@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash VARCHAR(255) CHARACTER SET ascii NOT NULL,
   email VARCHAR(254) CHARACTER SET ascii COLLATE ascii_bin NULL,
   disabled BOOLEAN NOT NULL DEFAULT FALSE,
+  library_share_access ENUM('public','owner') NOT NULL DEFAULT 'owner',
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL,
   UNIQUE KEY users_username (username),
@@ -57,3 +58,32 @@ CREATE TABLE IF NOT EXISTS turn_requests (
   PRIMARY KEY (conversation_id, request_id),
   CONSTRAINT requests_conversation FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS library_items (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT UNSIGNED NOT NULL,
+  kind ENUM('file','text') NOT NULL,
+  name VARCHAR(255) NOT NULL,
+  storage_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  size_bytes INT UNSIGNED NOT NULL,
+  created_at BIGINT NOT NULL,
+  expires_at BIGINT NULL,
+  request_id VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  content_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  share_token CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  share_expires_at BIGINT NULL,
+  share_access ENUM('public','owner') NULL DEFAULT NULL,
+  UNIQUE KEY library_owner_request (user_id, request_id),
+  UNIQUE KEY library_share_token (share_token),
+  UNIQUE KEY library_storage_key (storage_key),
+  KEY library_owner_page (user_id, id),
+  KEY library_expiry (expires_at),
+  CONSTRAINT library_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS library_quota_guard (
+  id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+  storage_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL
+) ENGINE=InnoDB;
+
+INSERT IGNORE INTO library_quota_guard (id) VALUES (1);

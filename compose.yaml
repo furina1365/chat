@@ -7,3 +7,7 @@ services:
     network_mode: host
     volumes:
       - ./config.json:/app/config.json:ro
+      - library_data:/app/data/library
+
+volumes:
+  library_data: {}

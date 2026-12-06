@@ -1,0 +1,40 @@
+$kind: http-request
+url: '{{base_url}}/api/library/items?kind=text&request_id=library_text_1'
+method: POST
+headers:
+  Cookie: '{{library_cookie_a}}'
+  Content-Type: 'application/octet-stream'
+  X-Chat-Request: '1'
+queryParams:
+  - key: kind
+    value: 'text'
+  - key: request_id
+    value: 'library_text_1'
+body:
+  type: text
+  content: |-
+    第一行
+    正文检索词：资料库
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 201", () => pm.response.to.have.status(201));
+      pm.test("省略名称时使用第一条非空行", () => {
+        const item = pm.response.json().item;
+        pm.expect(item).to.have.all.keys("id", "kind", "name", "size", "created_at", "expires_at", "access_override");
+        pm.expect(item.id).to.match(/^[1-9][0-9]*$/);
+        pm.expect(item.kind).to.eql("text");
+        pm.expect(item.name).to.eql("第一行");
+        pm.expect(item.size).to.eql(37);
+        pm.expect(Number.isSafeInteger(item.created_at)).to.eql(true);
+        pm.expect(item.created_at).to.be.above(0);
+        const retention = Number(pm.variables.get("library_retention_seconds"));
+        pm.expect(item.expires_at).to.eql(retention ? item.created_at + retention * 1000 : null);
+        pm.expect(item.access_override).to.eql(null);
+        pm.variables.set("library_text_id", item.id);
+        pm.variables.set("library_text_item", JSON.stringify(item));
+      });
+settings:
+  disableCookies: true
+order: 6000

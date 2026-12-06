@@ -8,6 +8,7 @@ const VERSIONED_ASSETS = [
   ['/favicon.svg', 'favicon.svg'],
   ['/vendor/katex.css', 'vendor/katex.css'],
   ['/src/styles.css', 'src/styles.css'],
+  ['/src/library-tools.css', 'src/library-tools.css'],
   ['/src/admin.css', 'src/admin.css'],
   ['/vendor/markdown.js', 'vendor/markdown.js'],
   ['/src/app.js', 'src/app.js'],
@@ -57,6 +58,17 @@ async function build() {
   });
   await esbuild.build({
     absWorkingDir: root,
+    entryPoints: ['src/library-tools.ts'],
+    outfile: 'vendor/library-tools.js',
+    bundle: true,
+    format: 'esm',
+    target: ['es2020'],
+    supported: { 'template-literal': false },
+    minify: true,
+    legalComments: 'inline',
+  });
+  await esbuild.build({
+    absWorkingDir: root,
     entryPoints: ['src/app.ts'],
     outfile: 'src/app.js',
     bundle: true,
@@ -88,7 +100,8 @@ async function build() {
     if (!name || info.dev) continue;
     const folder = path.join(root, name);
     const license = fs.readdirSync(folder).find((file) => /^licen[sc]e(?:[.-].*)?$/i.test(file));
-    notices.push(`${name} ${info.version}\n${info.resolved}\n${license ? fs.readFileSync(path.join(folder, license), 'utf8') : `License: ${info.license}`}\n`);
+    const licenseText = license ? fs.readFileSync(path.join(folder, license), 'utf8') : `License: ${info.license}`;
+    notices.push(`${name} ${info.version}\n${info.resolved}\n${licenseText.replace(/[ \t\r]+(?=\n|$)/g, '')}\n`);
   }
   fs.writeFileSync(path.join(vendor, 'THIRD-PARTY-NOTICES.txt'), notices.join('\n--------------------\n\n'));
   stampHtmlAssetVersions(root);

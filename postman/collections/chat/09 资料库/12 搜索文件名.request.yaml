@@ -1,0 +1,22 @@
+$kind: http-request
+url: '{{base_url}}/api/library/items?q=%E8%B5%84%E6%96%99%E5%BA%93%E6%A0%B7%E4%BE%8B'
+method: GET
+headers:
+  Cookie: '{{library_cookie_a}}'
+queryParams:
+  - key: q
+    value: '%E8%B5%84%E6%96%99%E5%BA%93%E6%A0%B7%E4%BE%8B'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("按搜索词返回对应条目，保留账号总用量", () => {
+        const response = pm.response.json();
+        pm.expect(response.items).to.eql([JSON.parse(pm.variables.get("library_file_item"))]);
+        pm.expect(response.next_before).to.eql(null);
+        pm.expect(response.used_bytes).to.eql(44);
+      });
+settings:
+  disableCookies: true
+order: 12000

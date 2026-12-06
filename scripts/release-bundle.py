@@ -57,7 +57,9 @@ REQUIRED_FRONTEND_FILES = (
     "frontend/src/styles.css",
     "frontend/src/admin.js",
     "frontend/src/admin.css",
+    "frontend/src/library-tools.css",
     "frontend/vendor/markdown.js",
+    "frontend/vendor/library-tools.js",
     "frontend/vendor/katex.css",
     "frontend/vendor/THIRD-PARTY-NOTICES.txt",
 )
@@ -67,6 +69,7 @@ VERSIONED_HTML_ASSETS = {
     "/vendor/katex.css": "frontend/vendor/katex.css",
     "/src/styles.css": "frontend/src/styles.css",
     "/src/admin.css": "frontend/src/admin.css",
+    "/src/library-tools.css": "frontend/src/library-tools.css",
     "/vendor/markdown.js": "frontend/vendor/markdown.js",
     "/src/app.js": "frontend/src/app.js",
     "/src/admin.js": "frontend/src/admin.js",
@@ -234,6 +237,14 @@ def _check_config_sanitization(label: str, cfg: dict, errors: list[str], *, stan
             "generation_lease_ms": INTEGER_SETTING,
             "personal_token_quota": INTEGER_SETTING,
             "site_token_quota": INTEGER_SETTING,
+        },
+        "library": {
+            "storage_dir": "data/library",
+            "account_quota_mib": INTEGER_SETTING,
+            "site_quota_mib": INTEGER_SETTING,
+            "retention_seconds": INTEGER_SETTING,
+            "share_ttl_seconds": INTEGER_SETTING,
+            "share_base_url": "",
         },
         "mysql": {
             "host": host_fields["mysql.host"],
@@ -419,6 +430,10 @@ def _check_compose_files(root: Path, errors: list[str]) -> None:
         text = path.read_text(encoding="utf-8")
         if not re.search(rf"^\s*image:\s*{re.escape(expected_image)}\s*$", text, re.MULTILINE):
             errors.append(f"{name}: server image must reference {expected_image}")
+        if not re.search(r"^\s*-\s*library_data:/app/data/library\s*$", text, re.MULTILINE) or not re.search(
+            r"^\s*library_data:\s*\{\}\s*$", text, re.MULTILINE
+        ):
+            errors.append(f"{name}: must mount the library_data volume at /app/data/library with write access")
         if "3306:" in text or "6379:" in text:
             errors.append(f"{name}: must not map MySQL (3306:) or Redis (6379:) host ports")
         if name == "compose.yaml":
@@ -560,6 +575,10 @@ if [ ! -x /app/build/server ]; then
   echo "missing executable /app/build/server" >&2
   exit 1
 fi
+if [ ! -d /app/data/library ] || [ ! -w /app/data/library ]; then
+  echo "Library storage directory /app/data/library is not writable by uid $uid" >&2
+  exit 1
+fi
 for f in \
   /app/frontend/index.html \
   /app/frontend/admin.html \
@@ -568,7 +587,9 @@ for f in \
   /app/frontend/src/styles.css \
   /app/frontend/src/admin.js \
   /app/frontend/src/admin.css \
+  /app/frontend/src/library-tools.css \
   /app/frontend/vendor/markdown.js \
+  /app/frontend/vendor/library-tools.js \
   /app/frontend/vendor/katex.css \
   /app/frontend/vendor/THIRD-PARTY-NOTICES.txt; do
   if [ ! -s "$f" ]; then

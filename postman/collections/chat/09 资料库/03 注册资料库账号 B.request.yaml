@@ -1,0 +1,26 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/register'
+method: POST
+headers:
+  Content-Type: 'application/json'
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "username": "pm_lib_b_{{library_suffix}}",
+      "password": "{{library_password}}"
+    }
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 201", () => pm.response.to.have.status(201));
+      pm.test("记录独立测试会话", () => {
+        const cookie = pm.response.headers.get("Set-Cookie");
+        pm.expect(cookie).to.include("HttpOnly");
+        pm.variables.set("library_cookie_b", cookie.split(";")[0]);
+      });
+settings:
+  disableCookies: true
+order: 3000

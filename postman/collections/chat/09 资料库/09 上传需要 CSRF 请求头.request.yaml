@@ -1,0 +1,25 @@
+$kind: http-request
+url: '{{base_url}}/api/library/items?kind=text&name=%E6%9C%AA%E6%8F%90%E4%BA%A4&request_id=library_csrf'
+method: POST
+headers:
+  Cookie: '{{library_cookie_a}}'
+  Content-Type: 'application/octet-stream'
+queryParams:
+  - key: kind
+    value: 'text'
+  - key: name
+    value: '%E6%9C%AA%E6%8F%90%E4%BA%A4'
+  - key: request_id
+    value: 'library_csrf'
+body:
+  type: text
+  content: |-
+    rejected
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 403", () => pm.response.to.have.status(403));
+settings:
+  disableCookies: true
+order: 9000

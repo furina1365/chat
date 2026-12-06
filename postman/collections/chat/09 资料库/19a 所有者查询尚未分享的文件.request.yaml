@@ -1,0 +1,17 @@
+$kind: http-request
+url: '{{base_url}}/api/library/share?id={{library_file_id}}'
+method: GET
+headers:
+  Cookie: '{{library_cookie_a}}'
+queryParams:
+  - key: id
+    value: '{{library_file_id}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("条目尚未分享", () => pm.expect(pm.response.json()).to.eql({share: null}));
+settings:
+  disableCookies: true
+order: 19500

@@ -1,0 +1,21 @@
+$kind: http-request
+url: '{{base_url}}/api/library/items?before={{library_text_id}}'
+method: GET
+headers:
+  Cookie: '{{library_cookie_a}}'
+queryParams:
+  - key: before
+    value: '{{library_text_id}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("游标 ID 不会出现在结果中", () => {
+        const response = pm.response.json();
+        pm.expect(response.items).to.eql([JSON.parse(pm.variables.get("library_file_item"))]);
+        pm.expect(response.next_before).to.eql(null);
+      });
+settings:
+  disableCookies: true
+order: 13000

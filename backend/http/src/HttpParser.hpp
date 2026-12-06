@@ -42,6 +42,7 @@ private:
   HttpRequest request_;
   std::string header_name_, header_value_;
   std::size_t header_bytes_ = 0;
+  std::size_t body_limit_ = kMaxBody;
   bool headers_done_ = false, complete_ = false, has_bytes_ = false, keep_alive_ = false;
   int error_status_ = 0;
   const char *error_message_ = "";

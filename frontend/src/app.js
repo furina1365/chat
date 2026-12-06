@@ -17,6 +17,1097 @@
     return input;
   }
 
+  // src/library.ts
+  var dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+  var sizeFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
+  var sharedPrefix = "#library-share=";
+  var toolsPath = "/vendor/library-tools.js";
+  var LibraryError = class extends Error {
+    constructor(status2, code, message) {
+      super(message || "\u64CD\u4F5C\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
+      __publicField(this, "status", status2);
+      __publicField(this, "code", code);
+    }
+  };
+  function requestError(status2, body) {
+    const data = body;
+    return new LibraryError(status2, data?.code, data?.error);
+  }
+  function failure(error) {
+    return error instanceof LibraryError ? error.message : "\u65E0\u6CD5\u5B8C\u6210\u64CD\u4F5C\uFF0C\u8BF7\u91CD\u8BD5\u3002";
+  }
+  function formatSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 ** 2) return `${sizeFormat.format(bytes / 1024)} KiB`;
+    if (bytes < 1024 ** 3) return `${sizeFormat.format(bytes / 1024 ** 2)} MiB`;
+    return `${sizeFormat.format(bytes / 1024 ** 3)} GiB`;
+  }
+  function itemDetails(item) {
+    return `${item.kind === "file" ? "\u6587\u4EF6" : "\u6587\u672C"} \xB7 ${formatSize(item.size)}`;
+  }
+  function serverClock(serverNow) {
+    const start = performance.now();
+    const anchor = typeof serverNow === "number" && Number.isFinite(serverNow) ? serverNow : Date.now();
+    return () => anchor + (performance.now() - start);
+  }
+  function formatCountdown(ms) {
+    const seconds = Math.max(0, Math.ceil(ms / 1e3));
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor(seconds / 3600) % 24;
+    const pad = (unit) => String(unit).padStart(2, "0");
+    const time = `${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`;
+    return `${days ? `${days} \u5929 ` : ""}${days || hours ? `${pad(hours)}:` : ""}${time}`;
+  }
+  function formatRemaining(ms) {
+    return ms <= 0 ? "\u5DF2\u5230\u671F" : `\u5269\u4F59 ${formatCountdown(ms)}`;
+  }
+  function retentionDescription(seconds) {
+    if (!seconds) return "\u65B0\u6761\u76EE\u957F\u671F\u4FDD\u7559";
+    const units = [[86400, "\u5929"], [3600, "\u5C0F\u65F6"], [60, "\u5206\u949F"], [1, "\u79D2"]];
+    const parts = units.map(([divisor, label]) => {
+      const count = Math.floor(seconds / divisor);
+      seconds %= divisor;
+      return count ? `${count} ${label}` : "";
+    }).filter(Boolean);
+    return `\u65B0\u6761\u76EE\u5728 ${parts.join(" ")}\u540E\u81EA\u52A8\u6E05\u7406`;
+  }
+  function accessLabel(access) {
+    return access === "public" ? "\u77E5\u9053\u94FE\u63A5\u7684\u4EBA" : "\u4EC5\u81EA\u5DF1";
+  }
+  function countdown(update) {
+    let timer;
+    const tick = () => {
+      if (update()) timer = window.setTimeout(tick, 1e3);
+    };
+    tick();
+    return () => window.clearTimeout(timer);
+  }
+  function remainingTime(expiresAt, serverNow) {
+    const now = serverClock(serverNow);
+    const remaining = () => expiresAt - now();
+    if (serverNow === void 0 && remaining() <= 0) return void 0;
+    return remaining;
+  }
+  function httpOrigin(value) {
+    if (!value) return void 0;
+    try {
+      const url = new URL(value);
+      if ((url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password && url.href === `${url.origin}/`) return url;
+    } catch {
+      return void 0;
+    }
+  }
+  function localShareOrigin(url) {
+    const host2 = url.hostname.replace(/\.$/, "");
+    return host2 === "localhost" || host2.endsWith(".localhost") || /^127(?:\.\d{1,3}){3}$/.test(host2) || host2 === "0.0.0.0" || host2 === "[::]" || host2 === "[::1]" || /^\[::ffff:(?:0:0|7f[\da-f]{2}:[\da-f]{1,4})\]$/.test(host2);
+  }
+  function shareOrigins(share, apiBase2) {
+    const configured = httpOrigin(share.share_base_url);
+    if (configured) return [configured];
+    const current = httpOrigin(location.origin) ?? httpOrigin(apiBase2);
+    if (current && !localShareOrigin(current)) return [current];
+    const lan = /* @__PURE__ */ new Map();
+    for (const value of share.lan_origins ?? []) {
+      const origin = httpOrigin(value);
+      if (origin && !localShareOrigin(origin)) lan.set(origin.origin, origin);
+    }
+    if (lan.size) return [...lan.values()];
+    if (!current) return [];
+    if (current.hostname === "0.0.0.0") current.hostname = "127.0.0.1";
+    if (current.hostname === "[::]") current.hostname = "[::1]";
+    return [current];
+  }
+  async function requireSuccess(response) {
+    if (!response.ok) throw requestError(response.status, await response.json().catch(() => null));
+    return response;
+  }
+  async function readText(response) {
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(await response.arrayBuffer());
+  }
+  function clipboardText(text) {
+    if (typeof text !== "string" && navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+      const data = text.then((value) => new Blob([value], { type: "text/plain" }));
+      const writing = navigator.clipboard.write([new ClipboardItem({ "text/plain": data })]);
+      return Promise.all([text, writing]).then(() => {
+      });
+    }
+    if (typeof text === "string") return writeClipboardText(text);
+    return text.then(writeClipboardText);
+  }
+  async function writeClipboardText(text) {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.readOnly = true;
+    field.className = "library-copy-field";
+    const focused = document.activeElement;
+    (document.querySelector("dialog[open]") ?? document.body).append(field);
+    try {
+      field.select();
+      if (!document.execCommand("copy")) throw new Error("copy failed");
+    } finally {
+      field.remove();
+      if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+    }
+  }
+  function downloadBlob(blob, filename) {
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1e3);
+  }
+  function libraryButton(label, className, run) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = label;
+    button.addEventListener("click", run);
+    return button;
+  }
+  function libraryIcon(name) {
+    const icon2 = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const use = document.createElementNS(icon2.namespaceURI, "use");
+    use.setAttribute("href", `#icon-${name}`);
+    icon2.append(use);
+    icon2.setAttribute("aria-hidden", "true");
+    return icon2;
+  }
+  function itemIcon(kind) {
+    const tile = document.createElement("span");
+    tile.className = "library-file-icon";
+    tile.append(libraryIcon(kind));
+    return tile;
+  }
+  function bindLibrary(apiBase2, onSessionFailure) {
+    const page = $("#library-page");
+    const title = $("#library-title");
+    const navigation = $("#open-library");
+    const search = $("#library-search");
+    const list2 = $("#library-item-list");
+    const listMessage = $("#library-list-message");
+    const status2 = $("#library-status");
+    const quota = $("#library-quota");
+    const retention = $("#library-retention");
+    const permissions = $("#library-permissions");
+    const retryList = $("#library-retry-list");
+    const more = $("#library-more");
+    const files = $("#library-files");
+    const transfersPanel = $("#library-transfers");
+    const transfersList = $("#library-transfer-list");
+    const dropzone = $("#library-dropzone");
+    const textDialog = $("#library-text-dialog");
+    const textForm = $("#library-text-form");
+    const permissionDialog = $("#library-permission-dialog");
+    const permissionForm = $("#library-permission-form");
+    const permissionAccess = $("#library-permission-access");
+    const permissionSave = $("#library-permission-save");
+    const permissionStatus = $("#library-permission-status");
+    const shareDialog = $("#library-share-dialog");
+    const shareSave = $("#library-share-save");
+    const shareContent = $("#library-share-content");
+    const shareOriginsField = $("#library-share-origins");
+    const shareOriginSelect = $("#library-share-origin");
+    const shareLink = $("#library-share-link");
+    const shareCode = $("#library-share-code");
+    const shareLocal = $("#library-share-local");
+    const shareQrStatus = $("#library-share-qr-status");
+    const shareStatus = $("#library-share-status");
+    const shareExpiration = $("#library-share-expiration");
+    const copyShareLink = $("#library-copy-link");
+    const deleteDialog2 = $("#library-delete-dialog");
+    const deleteForm = $("#library-delete-form");
+    const fileLimit = $("#library-file-limit");
+    const textLimit = $("#library-text-limit");
+    let session;
+    let limits;
+    let listRequest;
+    let searchTimer;
+    let next = null;
+    let listLength = 0;
+    let dragDepth = 0;
+    let shareRequest;
+    let permissionTarget;
+    let defaultAccess;
+    let usedBytes = 0;
+    let quotaBytes = 0;
+    let shareVersion = 0;
+    let shareTime;
+    let stopShareCountdown;
+    let copyingShare = false;
+    let listNow = serverClock();
+    let stopListCountdown;
+    const itemExpirations = /* @__PURE__ */ new Map();
+    let deleting;
+    let deleteRequest;
+    let pdfOpening;
+    let tools;
+    const transfers = /* @__PURE__ */ new Set();
+    function requireCurrent(owner) {
+      owner.controller.signal.throwIfAborted();
+    }
+    function reportError(owner, error, target = status2) {
+      if (owner !== session) return;
+      if (error instanceof LibraryError && ["session_changed", "unauthenticated"].includes(error.code ?? "")) {
+        onSessionFailure(error.code);
+      } else {
+        target.textContent = failure(error);
+      }
+    }
+    async function ownerRequest(owner, path, body, signal = owner.controller.signal) {
+      requireCurrent(owner);
+      const headers = { "X-Chat-Session": owner.id };
+      if (body) {
+        headers["Content-Type"] = "application/json";
+        headers["X-Chat-Request"] = "1";
+      }
+      const response = await fetch(`${apiBase2}${path}`, {
+        credentials: "include",
+        signal,
+        headers,
+        method: body ? "POST" : "GET",
+        body: body ? JSON.stringify(body) : void 0
+      });
+      requireCurrent(owner);
+      return requireSuccess(response);
+    }
+    async function readOwnerItem(item, button, hasExpired) {
+      const owner = session;
+      if (!owner || page.hidden || hasExpired()) return;
+      button.disabled = true;
+      status2.textContent = "";
+      const content = ownerRequest(owner, `/api/library/content?id=${item.id}`);
+      try {
+        if (item.kind === "text") {
+          await clipboardText(content.then(readText).then((text) => {
+            requireCurrent(owner);
+            return text;
+          }));
+          if (owner === session) status2.textContent = "\u5DF2\u590D\u5236\u6587\u672C\u3002";
+        } else {
+          const blob = await (await content).blob();
+          requireCurrent(owner);
+          downloadBlob(blob, item.name);
+        }
+      } catch (error) {
+        reportError(owner, error);
+      } finally {
+        button.disabled = hasExpired();
+      }
+    }
+    function displayItem(item) {
+      const row = document.createElement("li");
+      const description = document.createElement("div");
+      description.className = "library-item-description";
+      const name = document.createElement("strong");
+      name.textContent = item.name;
+      name.title = item.name;
+      const metadata = document.createElement("span");
+      metadata.className = "library-muted";
+      metadata.textContent = itemDetails(item);
+      description.append(name, metadata);
+      const info = document.createElement("div");
+      info.className = "library-item-info";
+      info.append(itemIcon(item.kind), description);
+      const actions = document.createElement("div");
+      actions.className = "library-item-actions";
+      const expiresAt = item.expires_at;
+      const hasExpired = () => typeof expiresAt === "number" && expiresAt <= listNow();
+      const lifetime = document.createElement("div");
+      lifetime.className = "library-item-lifetime";
+      const timeLabel = document.createElement("span");
+      timeLabel.className = "library-time-label";
+      timeLabel.textContent = "\u5269\u4F59\u65F6\u95F4";
+      timeLabel.setAttribute("aria-hidden", "true");
+      const time = document.createElement("span");
+      lifetime.append(timeLabel, time);
+      const read = libraryButton(item.kind === "file" ? "\u4E0B\u8F7D" : "\u590D\u5236\u6587\u672C", "text-button", () => void readOwnerItem(item, read, hasExpired));
+      const share = libraryButton("\u5206\u4EAB", "text-button", () => {
+        if (!hasExpired()) void shareItem(item);
+      });
+      if (typeof expiresAt === "number" && Number.isFinite(expiresAt)) {
+        lifetime.classList.add("is-timed");
+        lifetime.setAttribute("role", "timer");
+        lifetime.setAttribute("aria-label", "\u5269\u4F59\u65F6\u95F4");
+        lifetime.title = `${dateFormat.format(expiresAt)} \u5230\u671F`;
+        lifetime.insertBefore(libraryIcon("clock"), time);
+        itemExpirations.set(item, { expiresAt, row, label: time });
+      } else {
+        time.textContent = "\u957F\u671F\u4FDD\u7559";
+      }
+      actions.append(
+        read,
+        share,
+        libraryButton("\u6743\u9650", "text-button", () => showPermissions(item)),
+        libraryButton("\u5220\u9664", "text-button danger-text", () => showDelete(item))
+      );
+      row.append(info, lifetime, actions);
+      return row;
+    }
+    function updateQuota() {
+      quota.textContent = `\u5DF2\u7528 ${formatSize(usedBytes)} / ${formatSize(quotaBytes)}`;
+    }
+    function updateListCountdown() {
+      const now = listNow();
+      let removed = false;
+      for (const [item, { expiresAt, row, label }] of itemExpirations) {
+        const remaining = expiresAt - now;
+        if (remaining <= 0) {
+          removed = true;
+          usedBytes = Math.max(0, usedBytes - item.size);
+          itemExpirations.delete(item);
+          const focused = row.contains(document.activeElement);
+          row.remove();
+          if (focused && !document.querySelector("dialog[open]")) search.focus({ preventScroll: true });
+          continue;
+        }
+        const text = formatCountdown(remaining);
+        if (label.textContent !== text) label.textContent = text;
+        row.querySelector(".library-item-lifetime")?.classList.toggle("is-expiring", remaining <= 6e4);
+      }
+      if (removed) {
+        updateQuota();
+        listLength = list2.childElementCount;
+        if (!listLength) listMessage.textContent = search.value.trim() ? "\u6CA1\u6709\u5339\u914D\u7684\u9879\u76EE\u3002" : "\u8FD8\u6CA1\u6709\u4FDD\u5B58\u9879\u76EE\u3002";
+      }
+      return itemExpirations.size > 0;
+    }
+    async function loadItems(append = false) {
+      const owner = session;
+      if (!owner || page.hidden || append && !next) return;
+      window.clearTimeout(searchTimer);
+      listRequest?.abort();
+      const controller = new AbortController();
+      listRequest = controller;
+      const params = new URLSearchParams();
+      const query = search.value.trim();
+      if (query) params.set("q", query);
+      if (append && next) params.set("before", next);
+      list2.setAttribute("aria-busy", "true");
+      retryList.hidden = true;
+      more.disabled = true;
+      listMessage.textContent = listLength ? "" : "\u6B63\u5728\u52A0\u8F7D\u2026";
+      try {
+        const response = await ownerRequest(owner, `/api/library/items${params.size ? `?${params}` : ""}`, void 0, controller.signal);
+        const data = await response.json();
+        if (listRequest !== controller || owner !== session) return;
+        stopListCountdown?.();
+        if (!append) itemExpirations.clear();
+        if (!append || data.server_now !== void 0) listNow = serverClock(data.server_now);
+        const rows = data.items.map(displayItem);
+        if (append) list2.append(...rows);
+        else list2.replaceChildren(...rows);
+        usedBytes = data.used_bytes;
+        quotaBytes = data.quota_bytes;
+        updateQuota();
+        quota.hidden = false;
+        stopListCountdown = countdown(updateListCountdown);
+        listLength = list2.childElementCount;
+        listMessage.textContent = listLength ? "" : query ? "\u6CA1\u6709\u5339\u914D\u7684\u9879\u76EE\u3002" : "\u8FD8\u6CA1\u6709\u4FDD\u5B58\u9879\u76EE\u3002";
+        next = data.next_before;
+        more.hidden = !next;
+        limits = { max_file_bytes: data.max_file_bytes, max_text_bytes: data.max_text_bytes };
+        defaultAccess = data.default_access;
+        permissions.disabled = !defaultAccess;
+        if (data.retention_seconds !== void 0) {
+          retention.textContent = retentionDescription(data.retention_seconds);
+          retention.hidden = false;
+        }
+        fileLimit.textContent = `\u5355\u4E2A\u6587\u4EF6\u4E0A\u9650 ${formatSize(data.max_file_bytes)}`;
+        fileLimit.hidden = false;
+        textLimit.textContent = `\u5355\u6761\u6587\u672C\u4E0A\u9650 ${formatSize(data.max_text_bytes)}`;
+        textLimit.hidden = false;
+      } catch (error) {
+        if (listRequest !== controller || owner !== session) return;
+        reportError(owner, error, listMessage);
+        if (owner === session) {
+          retryList.hidden = append;
+          if (append) more.hidden = false;
+        }
+      } finally {
+        if (listRequest === controller) {
+          listRequest = void 0;
+          list2.removeAttribute("aria-busy");
+          more.disabled = false;
+        }
+      }
+    }
+    function removeTransfer(transfer) {
+      const hadFocus = transfer.row.contains(document.activeElement);
+      transfer.row.remove();
+      transfers.delete(transfer);
+      transfersPanel.hidden = transfers.size === 0;
+      if (hadFocus && !page.hidden) $("#library-choose-files").focus({ preventScroll: true });
+    }
+    function updateTransfer(transfer, phase, message) {
+      const focused = document.activeElement;
+      const active = phase !== "idle";
+      transfer.phase = phase;
+      transfer.progress.hidden = !active;
+      transfer.cancel.hidden = phase !== "uploading";
+      transfer.retry.hidden = active;
+      transfer.remove.hidden = active;
+      transfer.status.textContent = message;
+      if (!page.hidden && focused instanceof HTMLElement && focused.hidden && transfer.row.contains(focused)) {
+        const target = phase === "saving" ? transfer.status : active ? transfer.cancel : transfer.retry;
+        target.focus({ preventScroll: true });
+      }
+    }
+    function transferRequest(owner, upload, request, progress) {
+      requireCurrent(owner);
+      const { signal } = owner.controller;
+      const abort = () => request.abort();
+      return new Promise((resolve, reject) => {
+        const params = new URLSearchParams({ kind: upload.kind });
+        if (upload.kind === "file") params.set("name", upload.name);
+        params.set("request_id", upload.requestId);
+        request.open("POST", `${apiBase2}/api/library/items?${params}`);
+        request.withCredentials = true;
+        request.responseType = "json";
+        request.setRequestHeader("Content-Type", "application/octet-stream");
+        request.setRequestHeader("X-Chat-Request", "1");
+        request.setRequestHeader("X-Chat-Session", owner.id);
+        if (progress) {
+          request.upload.addEventListener("progress", (event) => {
+            if (event.lengthComputable) progress(event.total ? event.loaded / event.total : 1);
+          });
+          request.upload.addEventListener("load", () => progress(1));
+        }
+        request.addEventListener("load", () => {
+          if (request.status === 201) resolve();
+          else reject(requestError(request.status, request.response));
+        });
+        request.addEventListener("error", () => reject(new LibraryError(0, void 0, "\u8FDE\u63A5\u5DF2\u65AD\u5F00\uFF0C\u4FDD\u5B58\u7ED3\u679C\u5C1A\u672A\u786E\u8BA4\uFF0C\u53EF\u4EE5\u91CD\u8BD5\u3002")));
+        request.addEventListener("abort", () => reject(new DOMException("Upload cancelled", "AbortError")));
+        signal.addEventListener("abort", abort, { once: true });
+        request.send(upload.body);
+      }).finally(() => signal.removeEventListener("abort", abort));
+    }
+    async function saveUpload(owner, upload, request, progress) {
+      try {
+        await transferRequest(owner, upload, request, progress);
+        requireCurrent(owner);
+        status2.textContent = `\u5DF2\u4FDD\u5B58 ${upload.name}`;
+        void loadItems();
+      } catch (error) {
+        if (owner === session) {
+          const cancelled = error instanceof DOMException && error.name === "AbortError";
+          if (error instanceof LibraryError && ["session_changed", "unauthenticated"].includes(error.code ?? "")) {
+            onSessionFailure(error.code);
+          } else if (cancelled || error instanceof LibraryError && (error.status === 0 || error.status >= 500)) {
+            void loadItems();
+          }
+        }
+        throw error;
+      }
+    }
+    async function startTransfer(owner, transfer) {
+      requireCurrent(owner);
+      const request = new XMLHttpRequest();
+      transfer.request = request;
+      transfer.progress.removeAttribute("value");
+      updateTransfer(transfer, "uploading", "\u6B63\u5728\u4E0A\u4F20\u2026");
+      try {
+        await saveUpload(owner, transfer, request, (ratio) => {
+          if (owner !== session || transfer.phase !== "uploading") return;
+          transfer.progress.value = ratio;
+          if (ratio >= 1) updateTransfer(transfer, "saving", "\u6B63\u5728\u4FDD\u5B58\u2026");
+          else transfer.status.textContent = `${Math.floor(100 * ratio)}%`;
+        });
+        removeTransfer(transfer);
+      } catch (error) {
+        if (owner === session) {
+          const cancelled = error instanceof DOMException && error.name === "AbortError";
+          updateTransfer(transfer, "idle", cancelled ? "\u5DF2\u53D6\u6D88\u4E0A\u4F20\uFF0C\u53EF\u4EE5\u91CD\u8BD5\u3002" : failure(error));
+        }
+        throw error;
+      } finally {
+        transfer.request = void 0;
+      }
+    }
+    function prepareUpload(owner, kind, name, body) {
+      requireCurrent(owner);
+      if (kind === "file" && (!name.trim() || new TextEncoder().encode(name).byteLength > 255 || /[/\\\u0000-\u001f\u007f]/.test(name))) {
+        throw new LibraryError(0, void 0, "\u540D\u79F0\u4E0D\u80FD\u4E3A\u7A7A\uFF0C\u4E0D\u5F97\u8D85\u8FC7 255 \u5B57\u8282\u6216\u5305\u542B\u659C\u6760\u548C\u63A7\u5236\u5B57\u7B26\u3002");
+      }
+      const limit = kind === "file" ? limits?.max_file_bytes : limits?.max_text_bytes;
+      if (limit !== void 0 && body.size > limit) {
+        throw new LibraryError(0, void 0, `${name} \u8D85\u8FC7 ${formatSize(limit)} \u4E0A\u9650\u3002`);
+      }
+      const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      return { kind, name, body, requestId };
+    }
+    function queueTransfer(owner, kind, name, body) {
+      const upload = prepareUpload(owner, kind, name, body);
+      const row = document.createElement("li");
+      const label = document.createElement("strong");
+      label.textContent = name;
+      const progress = document.createElement("progress");
+      progress.max = 1;
+      progress.setAttribute("aria-label", `${name} \u4E0A\u4F20\u8FDB\u5EA6`);
+      const state = document.createElement("span");
+      state.className = "library-muted";
+      state.setAttribute("role", "status");
+      state.tabIndex = -1;
+      const cancel = libraryButton("\u53D6\u6D88", "text-button", () => {
+        if (transfer.phase === "uploading") transfer.request?.abort();
+      });
+      cancel.setAttribute("aria-label", `\u53D6\u6D88 ${name}`);
+      const retry = libraryButton("\u91CD\u8BD5", "text-button", () => void startTransfer(owner, transfer).catch(() => {
+      }));
+      retry.setAttribute("aria-label", `\u91CD\u8BD5 ${name}`);
+      const remove = libraryButton("\u79FB\u9664", "text-button", () => removeTransfer(transfer));
+      remove.setAttribute("aria-label", `\u79FB\u9664 ${name}`);
+      const actions = document.createElement("div");
+      actions.className = "library-item-actions";
+      actions.append(cancel, retry, remove);
+      const main = document.createElement("div");
+      main.className = "library-item-description";
+      main.append(label, progress, state);
+      row.append(itemIcon(kind), main, actions);
+      const transfer = { ...upload, row, progress, status: state, cancel, retry, remove, phase: "idle" };
+      transfers.add(transfer);
+      transfersList.append(row);
+      transfersPanel.hidden = false;
+      return startTransfer(owner, transfer);
+    }
+    function queueFiles(selected) {
+      const owner = session;
+      if (!owner || page.hidden) return;
+      status2.textContent = "";
+      for (const file of selected) {
+        try {
+          void queueTransfer(owner, "file", file.name, file).catch(() => {
+          });
+        } catch (error) {
+          reportError(owner, error);
+        }
+      }
+    }
+    async function shareItem(item) {
+      const owner = session;
+      if (!owner || page.hidden || shareDialog.open) return;
+      clearShare();
+      const action = { owner, item };
+      shareRequest = action;
+      $("#library-share-name").textContent = item.name;
+      const effective = item.access_override ?? defaultAccess;
+      $("#library-share-access-hint").textContent = effective ? `\u8BBF\u95EE\u8303\u56F4\uFF1A${accessLabel(effective)}` : "";
+      shareStatus.textContent = "\u6B63\u5728\u8BFB\u53D6\u5206\u4EAB\u94FE\u63A5\u2026";
+      shareDialog.showModal();
+      try {
+        const response = await ownerRequest(owner, `/api/library/share?${new URLSearchParams({ id: item.id })}`);
+        const { share } = await response.json();
+        if (shareRequest !== action || !shareDialog.open) return;
+        shareStatus.textContent = "";
+        if (share) useSavedShare(share);
+        shareSave.disabled = false;
+      } catch (error) {
+        if (shareRequest === action && shareDialog.open) reportError(owner, error, shareStatus);
+      }
+    }
+    async function createShareLink() {
+      const action = shareRequest;
+      if (!action || shareSave.disabled) return;
+      const { owner, item } = action;
+      shareSave.disabled = true;
+      shareStatus.textContent = "\u6B63\u5728\u751F\u6210\u5206\u4EAB\u94FE\u63A5\u2026";
+      try {
+        const response = await ownerRequest(owner, "/api/library/share", { id: item.id });
+        const share = await response.json();
+        if (shareRequest !== action || !shareDialog.open) return;
+        useSavedShare(share);
+      } catch (error) {
+        if (shareRequest === action && shareDialog.open) reportError(owner, error, shareStatus);
+      } finally {
+        if (shareRequest === action && shareDialog.open) shareSave.disabled = false;
+      }
+    }
+    function useSavedShare(shared) {
+      clearShareLink();
+      $("#library-share-access-hint").textContent = `\u8BBF\u95EE\u8303\u56F4\uFF1A${accessLabel(shared.access)}`;
+      const origins = shareOrigins(shared, apiBase2);
+      const initial = origins[0];
+      if (!initial) {
+        shareStatus.textContent = "\u65E0\u6CD5\u786E\u5B9A\u5206\u4EAB\u5730\u5740\u3002\u8BF7\u4ECE\u53EF\u8BBF\u95EE\u7684 Library \u7F51\u7AD9\u91CD\u65B0\u5206\u4EAB\u3002";
+        return;
+      }
+      shareOriginSelect.replaceChildren(...origins.map((origin) => new Option(origin.origin, origin.origin)));
+      shareOriginsField.hidden = origins.length < 2;
+      shareOriginSelect.onchange = () => {
+        const selected = origins.find((origin) => origin.origin === shareOriginSelect.value);
+        if (selected) void setShareLink(selected, shared.token);
+      };
+      shareExpiration.title = `${dateFormat.format(shared.expires_at)} \u5230\u671F`;
+      shareTime = remainingTime(shared.expires_at, shared.server_now);
+      shareExpiration.textContent = shareExpiration.title;
+      shareOriginSelect.disabled = false;
+      shareLink.disabled = false;
+      copyShareLink.disabled = copyingShare;
+      shareContent.hidden = false;
+      shareSave.hidden = true;
+      if (shareTime) {
+        stopShareCountdown = countdown(() => {
+          if (!shareDialog.open || !shareTime) return false;
+          const remaining = shareTime();
+          shareExpiration.textContent = formatRemaining(remaining);
+          if (remaining > 0) return true;
+          expireShare();
+          return false;
+        });
+      }
+      void setShareLink(initial, shared.token);
+    }
+    function expireShare() {
+      ++shareVersion;
+      stopShareCountdown?.();
+      shareExpiration.textContent = "\u5DF2\u5230\u671F";
+      shareOriginSelect.disabled = true;
+      shareLink.disabled = true;
+      copyShareLink.disabled = true;
+      shareCode.hidden = true;
+      shareCode.removeAttribute("src");
+      shareQrStatus.textContent = "";
+      shareStatus.textContent = "\u5206\u4EAB\u94FE\u63A5\u5DF2\u5230\u671F\u3002";
+      shareSave.textContent = "\u91CD\u65B0\u751F\u6210\u94FE\u63A5";
+      shareSave.hidden = false;
+    }
+    async function setShareLink(origin, token) {
+      if (shareTime && shareTime() <= 0) {
+        expireShare();
+        return;
+      }
+      const version = ++shareVersion;
+      const url = new URL(`/${sharedPrefix}${token}`, origin).href;
+      shareLink.value = url;
+      shareStatus.textContent = "";
+      shareQrStatus.textContent = "";
+      shareCode.hidden = true;
+      shareCode.removeAttribute("src");
+      shareLocal.hidden = !localShareOrigin(origin);
+      if (!shareLocal.hidden) return;
+      try {
+        tools ?? (tools = await import(toolsPath));
+        const code = await tools.makeLibraryQrCode(url);
+        if (shareVersion !== version || !shareDialog.open) return;
+        if (shareTime && shareTime() <= 0) {
+          expireShare();
+          return;
+        }
+        shareCode.src = code;
+        shareCode.hidden = false;
+      } catch {
+        if (shareVersion === version && shareDialog.open) shareQrStatus.textContent = "\u65E0\u6CD5\u751F\u6210\u4E8C\u7EF4\u7801\uFF0C\u53EF\u4EE5\u76F4\u63A5\u590D\u5236\u94FE\u63A5\u3002";
+      }
+    }
+    function clearShareLink() {
+      ++shareVersion;
+      stopShareCountdown?.();
+      stopShareCountdown = void 0;
+      shareTime = void 0;
+      shareContent.hidden = true;
+      shareOriginsField.hidden = true;
+      shareOriginSelect.replaceChildren();
+      shareOriginSelect.onchange = null;
+      shareCode.hidden = true;
+      shareCode.removeAttribute("src");
+      shareLocal.hidden = true;
+      shareLink.value = "";
+      shareStatus.textContent = "";
+      shareQrStatus.textContent = "";
+      shareExpiration.textContent = "";
+      shareExpiration.removeAttribute("title");
+    }
+    function clearShare() {
+      shareRequest = void 0;
+      clearShareLink();
+      shareSave.textContent = "\u751F\u6210\u94FE\u63A5";
+      shareSave.disabled = true;
+      shareSave.hidden = false;
+      $("#library-share-name").textContent = "";
+      $("#library-share-access-hint").textContent = "";
+    }
+    function showPermissions(item) {
+      const owner = session;
+      if (!owner || !defaultAccess || page.hidden || permissionDialog.open) return;
+      permissionTarget = { owner, item };
+      $("#library-permission-title").textContent = item ? "\u9879\u76EE\u6743\u9650" : "\u6743\u9650\u8BBE\u7F6E";
+      const name = $("#library-permission-item");
+      name.textContent = item?.name ?? "";
+      name.hidden = !item;
+      $("#library-permission-label").textContent = item ? "\u8BBF\u95EE\u8303\u56F4" : "\u9ED8\u8BA4\u8BBF\u95EE\u8303\u56F4";
+      const choices = [new Option(accessLabel("owner"), "owner"), new Option(accessLabel("public"), "public")];
+      if (item) choices.unshift(new Option(`\u8DDF\u968F Library \u9ED8\u8BA4\u6743\u9650\uFF08${accessLabel(defaultAccess)}\uFF09`, "default"));
+      permissionAccess.replaceChildren(...choices);
+      permissionAccess.value = item ? item.access_override ?? "default" : defaultAccess;
+      permissionAccess.disabled = false;
+      permissionSave.disabled = false;
+      permissionStatus.textContent = "";
+      $("#library-permission-hint").textContent = item ? "\u8BBF\u95EE\u8303\u56F4\u6539\u53D8\u540E\uFF0C\u6B64\u9879\u76EE\u4E4B\u524D\u7684\u94FE\u63A5\u4F1A\u5931\u6548\u3002" : "\u9ED8\u8BA4\u6743\u9650\u9002\u7528\u4E8E\u672A\u5355\u72EC\u8BBE\u7F6E\u7684\u9879\u76EE\u3002\u8BBF\u95EE\u8303\u56F4\u6539\u53D8\u540E\uFF0C\u8FD9\u4E9B\u9879\u76EE\u4E4B\u524D\u7684\u94FE\u63A5\u4F1A\u5931\u6548\u3002";
+      permissionDialog.showModal();
+    }
+    async function savePermissions() {
+      const target = permissionTarget;
+      if (!target || permissionSave.disabled) return;
+      const { owner, item } = target;
+      const access = permissionAccess.value === "default" ? null : permissionAccess.value;
+      permissionAccess.disabled = permissionSave.disabled = true;
+      permissionStatus.textContent = "\u6B63\u5728\u4FDD\u5B58\u2026";
+      try {
+        if (item) {
+          const result = await ownerRequest(owner, "/api/library/item/access", { id: item.id, access });
+          const { access_override } = await result.json();
+          if (permissionTarget !== target || !permissionDialog.open) return;
+          item.access_override = access_override;
+        } else {
+          const result = await ownerRequest(owner, "/api/library/settings", { default_access: access });
+          const data = await result.json();
+          if (permissionTarget !== target || !permissionDialog.open) return;
+          defaultAccess = data.default_access;
+        }
+        permissionDialog.close();
+        status2.textContent = "\u6743\u9650\u8BBE\u7F6E\u5DF2\u4FDD\u5B58\u3002";
+        if (listRequest) void loadItems();
+      } catch (error) {
+        if (permissionTarget === target && permissionDialog.open) reportError(owner, error, permissionStatus);
+      } finally {
+        if (permissionTarget === target && permissionDialog.open) permissionAccess.disabled = permissionSave.disabled = false;
+      }
+    }
+    function showDelete(item) {
+      if (!session || page.hidden || deleteDialog2.open || deleteRequest) return;
+      deleting = item;
+      $("#library-delete-name").textContent = item.name;
+      $("#library-delete-status").textContent = "";
+      deleteDialog2.showModal();
+    }
+    async function addPdf(kind) {
+      const owner = session;
+      if (!owner || page.hidden || pdfOpening) return;
+      const action = {};
+      pdfOpening = action;
+      try {
+        tools ?? (tools = await import(toolsPath));
+        if (owner !== session || page.hidden || pdfOpening !== action) return;
+        const uploads = /* @__PURE__ */ new WeakMap();
+        tools.openLibraryPdf(kind, async (file) => {
+          const upload = uploads.get(file) ?? prepareUpload(owner, "file", file.name, file);
+          uploads.set(file, upload);
+          await saveUpload(owner, upload, new XMLHttpRequest());
+        });
+      } catch (error) {
+        reportError(owner, error);
+      } finally {
+        if (pdfOpening === action) pdfOpening = void 0;
+      }
+    }
+    function clearList() {
+      listRequest?.abort();
+      listRequest = void 0;
+      window.clearTimeout(searchTimer);
+      stopListCountdown?.();
+      stopListCountdown = void 0;
+      itemExpirations.clear();
+      list2.replaceChildren();
+      list2.removeAttribute("aria-busy");
+      listMessage.textContent = "";
+      more.hidden = true;
+      retryList.hidden = true;
+      listLength = 0;
+      next = null;
+    }
+    function close() {
+      page.hidden = true;
+      navigation.removeAttribute("aria-current");
+      clearList();
+      shareDialog.close();
+      clearShare();
+      permissionDialog.close();
+      permissionTarget = void 0;
+      $("#library-permission-item").textContent = "";
+      permissionStatus.textContent = "";
+      deleteDialog2.close();
+      deleting = void 0;
+      $("#library-delete-name").textContent = "";
+      $("#library-delete-status").textContent = "";
+      textDialog.close();
+      textForm.reset();
+      $("#library-text-status").textContent = "";
+      pdfOpening = void 0;
+      tools?.closeLibraryPdf();
+      dragDepth = 0;
+      dropzone.classList.remove("is-dragging");
+    }
+    function setSession(id) {
+      session?.controller.abort();
+      session = id ? { id, controller: new AbortController() } : void 0;
+      transfers.clear();
+      transfersList.replaceChildren();
+      transfersPanel.hidden = true;
+      files.value = "";
+      search.value = "";
+      status2.textContent = "";
+      limits = void 0;
+      defaultAccess = void 0;
+      permissions.disabled = true;
+      retention.textContent = "";
+      retention.hidden = true;
+      quota.textContent = "";
+      quota.hidden = true;
+      fileLimit.textContent = "";
+      fileLimit.hidden = true;
+      textLimit.textContent = "";
+      textLimit.hidden = true;
+      deleteRequest = void 0;
+      $('#library-delete-form button[type="submit"]').disabled = false;
+      close();
+    }
+    $("#library-choose-files").addEventListener("click", () => files.click());
+    files.addEventListener("change", () => {
+      if (files.files) queueFiles(files.files);
+      files.value = "";
+    });
+    dropzone.addEventListener("dragenter", (event) => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      ++dragDepth;
+      dropzone.classList.add("is-dragging");
+    });
+    dropzone.addEventListener("dragover", (event) => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    });
+    dropzone.addEventListener("dragleave", () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (!dragDepth) dropzone.classList.remove("is-dragging");
+    });
+    dropzone.addEventListener("drop", (event) => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      dragDepth = 0;
+      dropzone.classList.remove("is-dragging");
+      queueFiles(event.dataTransfer.files);
+    });
+    search.addEventListener("input", () => {
+      clearList();
+      searchTimer = window.setTimeout(() => void loadItems(), 180);
+    });
+    retryList.addEventListener("click", () => void loadItems());
+    more.addEventListener("click", () => void loadItems(true));
+    for (const dialog of [textDialog, shareDialog, deleteDialog2, permissionDialog]) {
+      dialog.querySelector("[data-library-close]")?.addEventListener("click", () => dialog.close());
+    }
+    $("#library-save-text").addEventListener("click", () => {
+      $("#library-text-status").textContent = "";
+      textDialog.showModal();
+    });
+    textDialog.addEventListener("close", () => textForm.reset());
+    textForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const owner = session;
+      if (!owner || page.hidden) return;
+      const text = $("#library-text-form textarea").value;
+      if (!text.trim()) {
+        $("#library-text-status").textContent = "\u8BF7\u8F93\u5165\u8981\u4FDD\u5B58\u7684\u6587\u672C\u3002";
+        return;
+      }
+      try {
+        void queueTransfer(owner, "text", "\u6587\u672C", new Blob([text])).catch(() => {
+        });
+        textDialog.close();
+      } catch (error) {
+        reportError(owner, error, $("#library-text-status"));
+      }
+    });
+    shareDialog.addEventListener("close", () => {
+      if (!shareDialog.open) clearShare();
+    });
+    shareSave.addEventListener("click", () => void createShareLink());
+    permissions.addEventListener("click", () => showPermissions());
+    permissionDialog.addEventListener("close", () => {
+      if (!permissionDialog.open) permissionTarget = void 0;
+    });
+    permissionForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void savePermissions();
+    });
+    copyShareLink.addEventListener("click", async () => {
+      const version = shareVersion;
+      if (copyShareLink.disabled || !shareLink.value) return;
+      if (shareTime && shareTime() <= 0) {
+        expireShare();
+        return;
+      }
+      copyingShare = copyShareLink.disabled = true;
+      try {
+        await clipboardText(shareLink.value);
+        if (shareVersion === version && shareDialog.open) shareStatus.textContent = "\u5DF2\u590D\u5236\u94FE\u63A5\u3002";
+      } catch {
+        if (shareVersion !== version || !shareDialog.open) return;
+        shareStatus.textContent = "\u65E0\u6CD5\u8BBF\u95EE\u526A\u8D34\u677F\uFF0C\u8BF7\u9009\u62E9\u94FE\u63A5\u590D\u5236\u3002";
+        shareLink.select();
+      } finally {
+        copyingShare = false;
+        copyShareLink.disabled = !!shareTime && shareTime() <= 0;
+      }
+    });
+    deleteForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const owner = session;
+      const item = deleting;
+      if (!owner || page.hidden || !item || deleteRequest) return;
+      const button = $('#library-delete-form button[type="submit"]');
+      const action = {};
+      deleteRequest = action;
+      button.disabled = true;
+      const feedback2 = $("#library-delete-status");
+      feedback2.textContent = "\u6B63\u5728\u5220\u9664\u2026";
+      try {
+        await ownerRequest(owner, "/api/library/delete", { id: item.id });
+        requireCurrent(owner);
+        deleteDialog2.close();
+        status2.textContent = `\u5DF2\u5220\u9664 ${item.name}`;
+        await loadItems();
+        if (owner === session && !page.hidden) search.focus({ preventScroll: true });
+      } catch (error) {
+        if (owner !== session) return;
+        reportError(owner, error, deleteDialog2.open ? feedback2 : status2);
+      } finally {
+        if (deleteRequest === action) {
+          deleteRequest = void 0;
+          button.disabled = false;
+        }
+      }
+    });
+    for (const button of page.querySelectorAll("[data-library-pdf]")) {
+      button.addEventListener("click", () => void addPdf(button.dataset.libraryPdf === "image" ? "image" : "pdf"));
+    }
+    return {
+      open() {
+        if (!session || !page.hidden) return;
+        page.hidden = false;
+        navigation.setAttribute("aria-current", "page");
+        title.focus({ preventScroll: true });
+        $("#library-scroll").scrollTop = 0;
+        void loadItems();
+      },
+      close,
+      setSession,
+      isOpen: () => !page.hidden,
+      hasActivity: () => !page.hidden || transfers.size > 0
+    };
+  }
+  function isLibraryShareLocation() {
+    return location.pathname === "/" && location.hash.startsWith(sharedPrefix);
+  }
+  function openLibraryReceiver(apiBase2, openLogin) {
+    const page = $("#library-receiver");
+    const title = $("#library-receiver-title");
+    const details = $("#library-receiver-details");
+    const status2 = $("#library-receiver-status");
+    const action = $("#library-receiver-action");
+    const login = $("#library-receiver-login");
+    const token = location.hash.slice(sharedPrefix.length);
+    const access = new AbortController();
+    const expiry = document.createElement("span");
+    let stopCountdown;
+    page.hidden = false;
+    document.title = "Chat \xB7 Library \u5206\u4EAB";
+    login.addEventListener("click", openLogin);
+    const expire = () => {
+      stopCountdown?.();
+      access.abort();
+      expiry.textContent = "\u5DF2\u5230\u671F";
+      status2.textContent = "\u5206\u4EAB\u94FE\u63A5\u5DF2\u5931\u6548\u3002";
+      action.disabled = true;
+    };
+    const showError = (error) => {
+      if (error instanceof LibraryError && (error.code === "share_login_required" || error.code === "share_access_denied")) {
+        stopCountdown?.();
+        access.abort();
+        title.textContent = "Library \u5206\u4EAB";
+        details.replaceChildren();
+        details.hidden = true;
+        action.hidden = true;
+        const denied = error.code === "share_access_denied";
+        status2.textContent = denied ? "\u5F53\u524D\u8D26\u53F7\u65E0\u6743\u67E5\u770B\u6B64\u5206\u4EAB\u3002" : "\u8BF7\u767B\u5F55\u6709\u8BBF\u95EE\u6743\u9650\u7684 Chat \u8D26\u53F7\u3002";
+        login.textContent = denied ? "\u5207\u6362\u8D26\u53F7" : "\u767B\u5F55";
+        login.hidden = false;
+      } else if (error instanceof LibraryError && error.status === 404) {
+        expire();
+      } else {
+        status2.textContent = failure(error);
+      }
+    };
+    if (!/^[a-f0-9]{64}$/.test(token)) {
+      showError(new LibraryError(404));
+      return;
+    }
+    const base = `${apiBase2}/api/library/shared?token=${token}`;
+    const readShare = (content) => fetch(content ? `${base}&download=1` : base, {
+      credentials: "include",
+      cache: "no-store",
+      signal: access.signal
+    }).then(requireSuccess);
+    status2.textContent = "\u6B63\u5728\u8BFB\u53D6\u5206\u4EAB\u2026";
+    void readShare(false).then((response) => response.json()).then(({ item, expires_at, server_now }) => {
+      title.textContent = item.name;
+      expiry.title = `${dateFormat.format(expires_at)} \u5230\u671F`;
+      expiry.textContent = expiry.title;
+      details.replaceChildren(`${itemDetails(item)} \xB7 `, expiry);
+      details.hidden = false;
+      status2.textContent = "";
+      action.textContent = item.kind === "file" ? "\u4E0B\u8F7D\u6587\u4EF6" : "\u590D\u5236\u6587\u672C";
+      action.hidden = false;
+      const remaining = remainingTime(expires_at, server_now);
+      const isExpired = () => !!remaining && remaining() <= 0;
+      if (remaining) {
+        stopCountdown = countdown(() => {
+          const left = remaining();
+          if (left <= 0) {
+            expire();
+            return false;
+          }
+          expiry.textContent = formatRemaining(left);
+          return true;
+        });
+      }
+      const requireUnexpired = () => {
+        if (isExpired()) expire();
+        access.signal.throwIfAborted();
+      };
+      action.addEventListener("click", async () => {
+        if (isExpired()) expire();
+        if (access.signal.aborted) return;
+        status2.textContent = "";
+        action.disabled = true;
+        const content = readShare(true);
+        try {
+          if (item.kind === "file") {
+            const blob = await (await content).blob();
+            requireUnexpired();
+            downloadBlob(blob, item.name);
+          } else {
+            await clipboardText(content.then(readText).then((text) => {
+              requireUnexpired();
+              return text;
+            }));
+            if (!access.signal.aborted) status2.textContent = "\u5DF2\u590D\u5236\u6587\u672C\u3002";
+          }
+        } catch (error) {
+          if (!access.signal.aborted) showError(error);
+        } finally {
+          action.disabled = access.signal.aborted;
+        }
+      });
+    }).catch(showError);
+  }
+
   // src/theme.ts
   var THEME_KEY = "chat:theme";
   function readStoredTheme() {
@@ -104,7 +1195,10 @@
 
   // src/app.ts
   var host = window.location.hostname || "localhost";
-  var apiBase = location.protocol !== "file:" && location.port !== "8000" ? location.origin : `http://${host.includes(":") ? `[${host.replace(/^\[|\]$/g, "")}]` : host}:53411`;
+  var localAssetPreview = location.protocol === "http:" && location.port === "8000" && ["localhost", "127.0.0.1", "[::1]"].includes(host);
+  var apiBase = location.protocol !== "file:" && !localAssetPreview ? location.origin : `http://${host.includes(":") ? `[${host.replace(/^\[|\]$/g, "")}]` : host}:53411`;
+  var library = bindLibrary(apiBase, handleSessionFailure);
+  var librarySessionUpdates = typeof BroadcastChannel === "function" ? new BroadcastChannel("chat:library-session") : void 0;
   var shell = $(".app-shell");
   var workspace = $("#workspace");
   var list = $("#conversation-list");
@@ -113,6 +1207,7 @@
   var maxPromptLength = 2e4;
   var touchInput = window.matchMedia("(pointer: coarse)");
   var deleteDialog = $("#delete-conversation-dialog");
+  var authDialog = $("#auth-dialog");
   var sendButton = $("#send");
   var status = $("#status");
   var retryButton = $("#retry");
@@ -333,9 +1428,9 @@
     const data = await response.json().catch(() => ({}));
     if (path !== "/api/auth/config" && epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
     if (!response.ok) {
-      const failure = errorPayload(data);
-      handleSessionFailure(failure.code);
-      throw new ApiError(failure.error || "\u8BF7\u6C42\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", failure.code || "request_failed", response.status);
+      const failure2 = errorPayload(data);
+      handleSessionFailure(failure2.code);
+      throw new ApiError(failure2.error || "\u8BF7\u6C42\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", failure2.code || "request_failed", response.status);
     }
     return data;
   }
@@ -351,7 +1446,7 @@
   var chatTurnstile = $("#chat-turnstile");
   var chatTurnstileStatus = $("#chat-turnstile-status");
   var chatTurnstileRetry = $("#chat-turnstile-retry");
-  var chatCredentialUpdates = new BroadcastChannel("chat:credential");
+  var chatCredentialUpdates = typeof BroadcastChannel === "function" ? new BroadcastChannel("chat:credential") : void 0;
   var sharedChatCredential = /* @__PURE__ */ Symbol("shared chat credential");
   var chatVerification;
   var chatCredentialEnabled = false;
@@ -479,7 +1574,7 @@
     const issued = await api("/api/auth/chat-credential", { turnstile_token: token }, signal);
     signal.throwIfAborted();
     scheduleChatCredentialCheck(issued.expires_in * 1e3);
-    chatCredentialUpdates.postMessage(currentSessionId);
+    chatCredentialUpdates?.postMessage(currentSessionId);
   }
   function checkChatCredential() {
     if (chatVerification) return chatVerification.promise;
@@ -526,7 +1621,7 @@
     if (chatVerification?.renewing) void adoptSharedChatCredential();
     else refreshChatCredential();
   });
-  chatCredentialUpdates.addEventListener("message", (event) => {
+  chatCredentialUpdates?.addEventListener("message", (event) => {
     if (currentSessionId && event.data === currentSessionId) void adoptSharedChatCredential();
   });
   chatTurnstileRetry.addEventListener("click", () => {
@@ -653,7 +1748,9 @@
     if (mode === "login" || mode === "register") void mountAuthChallenge(mode);
     else updateAuthSubmit();
   }
-  function signedOut(message = "") {
+  function signedOut(message = "", announce = false) {
+    if (announce && currentSessionId) librarySessionUpdates?.postMessage({ signedOut: currentSessionId });
+    library.setSession();
     if (deleteDialog.open) deleteDialog.close();
     clearStoredDrafts();
     currentUser = null;
@@ -698,14 +1795,21 @@
     openAuthModal("login", message);
     render();
   }
-  async function startSession({ user, session_id }) {
+  async function startSession({ user, session_id }, announce = false) {
     recoverSession = false;
     closeAuthModal();
+    if (isLibraryShareLocation()) {
+      if (announce) librarySessionUpdates?.postMessage({ signedIn: session_id });
+      location.reload();
+      return;
+    }
     clearChatVerification();
     if (currentSessionId !== session_id) drafts.clear();
     clearStoredDrafts(session_id);
     currentUser = user;
     currentSessionId = session_id;
+    library.setSession(session_id);
+    if (announce) librarySessionUpdates?.postMessage({ signedIn: session_id });
     const epoch = ++authEpoch;
     const initialId = conversationIdFromUrl();
     activeId = initialId;
@@ -716,6 +1820,12 @@
     updateAccountUser(user);
     await enterChat(epoch);
   }
+  librarySessionUpdates?.addEventListener("message", ({ data }) => {
+    if (!currentSessionId || shell.hidden || !library.hasActivity()) return;
+    if (data?.signedIn && data.signedIn !== currentSessionId || data?.signedOut === currentSessionId) {
+      signedOut("\u767B\u5F55\u4F1A\u8BDD\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u9875\u9762\u4EE5\u4F7F\u7528\u5F53\u524D\u8D26\u53F7\u3002");
+    }
+  });
   async function enterChat(epoch) {
     try {
       await checkChatCredential();
@@ -855,7 +1965,7 @@
   function scheduleConversationPoll(conversation, delay = 1e3) {
     const { id } = conversation;
     if (polling.has(id) || pending.has(id) || !isGenerating(conversation)) return;
-    polling.set(id, setTimeout(async () => {
+    polling.set(id, window.setTimeout(async () => {
       polling.delete(id);
       if (!currentUser || !conversations.includes(conversation) || pending.has(id) || !isGenerating(conversation)) return;
       if (conversationLoad?.id === id) return;
@@ -911,7 +2021,7 @@
       if (!recoverSession && !registeredUsername) throw lookupError;
     }
     if (session && (!registeredUsername || session.user.username === registeredUsername.toLowerCase())) {
-      await startSession(session);
+      await startSession(session, true);
       return;
     }
     if (registeredUsername) {
@@ -928,7 +2038,7 @@
   function authInputValue(form, id) {
     return form.querySelector(`#${id}`)?.value ?? "";
   }
-  $("#auth-screen").addEventListener("submit", async (event) => {
+  authDialog.addEventListener("submit", async (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement) || form.id !== "auth-form") return;
     event.preventDefault();
@@ -976,7 +2086,7 @@
           await reconcileAuthAttempt(error);
           return;
         }
-        await startSession(session);
+        await startSession(session, true);
         return;
       }
       let registration;
@@ -988,23 +2098,23 @@
           ...verification
         });
       } catch (error) {
-        const failure = errorCode(error);
-        if (failure === "registration_session_failed") {
+        const failure2 = errorCode(error);
+        if (failure2 === "registration_session_failed") {
           setAuthMode("login", errorMessage(error));
           $("#auth-identifier").value = username;
           return;
         }
         if (shouldReconcileAuthAttempt(error)) {
-          await reconcileAuthAttempt(error, failure === "session_changed" || failure === "registration_session_outcome_unknown" ? username : void 0);
+          await reconcileAuthAttempt(error, failure2 === "session_changed" || failure2 === "registration_session_outcome_unknown" ? username : void 0);
           return;
         }
-        if (failure === "registration_closed" && authConfig) {
+        if (failure2 === "registration_closed" && authConfig) {
           authConfig.registration_enabled = false;
           setAuthMode("login");
         }
         throw error;
       }
-      await startSession(registration);
+      await startSession(registration, true);
       if (email) {
         openAccount("email");
         formInput($("#email-form"), "email").value = email;
@@ -1013,7 +2123,6 @@
     });
     if ((mode === "login" || mode === "register") && mode === authMode && !currentUser) void mountAuthChallenge(mode);
   });
-  var authDialog = $("#auth-dialog");
   function openAuthModal(mode, message = "") {
     const closed = authConfig?.registration_enabled === false;
     const resolved = mode === "register" && closed ? "login" : mode;
@@ -1037,7 +2146,7 @@
     event.preventDefault();
     closeAuthModal();
   });
-  $("#auth-screen").addEventListener("click", (event) => {
+  authDialog.addEventListener("click", (event) => {
     if (event.target?.closest("#auth-turnstile-retry") && (authMode === "login" || authMode === "register")) {
       void mountAuthChallenge(authMode);
     }
@@ -1194,7 +2303,7 @@
       $("#devices-more").hidden = true;
       loadDevices();
     }
-    if (view === "email-edit") emailVerificationTimer = setTimeout(() => {
+    if (view === "email-edit") emailVerificationTimer = window.setTimeout(() => {
       showAccountView("email");
       feedback($("#account-status"), "\u8EAB\u4EFD\u9A8C\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u9A8C\u8BC1\u5BC6\u7801\u3002");
     }, Math.max(0, emailVerifiedUntil - Date.now()));
@@ -1217,6 +2326,7 @@
   }
   function openAccount(view = "home") {
     if (!currentUser || $("#account-page").dataset.busy) return;
+    closeLibrary(false);
     renamingTarget = null;
     closeAccountMenu();
     updateAccountUser(currentUser);
@@ -1285,7 +2395,7 @@
     openAccount();
     await withForm($("#logout-all-form"), $("#account-status"), async () => {
       await api("/api/auth/logout", {});
-      signedOut("\u5DF2\u9000\u51FA\u5F53\u524D\u8BBE\u5907\u3002");
+      signedOut("\u5DF2\u9000\u51FA\u5F53\u524D\u8BBE\u5907\u3002", true);
     });
   }
   $("#logout").addEventListener("click", logout);
@@ -1305,7 +2415,7 @@
     event.preventDefault();
     await withForm($("#logout-all-form"), $("#account-status"), async () => {
       await api("/api/auth/logout/all", {});
-      signedOut("\u5DF2\u9000\u51FA\u5168\u90E8\u8BBE\u5907\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
+      signedOut("\u5DF2\u9000\u51FA\u5168\u90E8\u8BBE\u5907\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002", true);
     });
   });
   $("#logout-device-form").addEventListener("submit", async (event) => {
@@ -1314,7 +2424,7 @@
     if (!device) return;
     await withForm($("#logout-device-form"), $("#account-status"), async () => {
       await api("/api/auth/sessions/revoke", { session_id: device.id });
-      if (device.current) signedOut("\u5DF2\u9000\u51FA\u5F53\u524D\u8BBE\u5907\u3002");
+      if (device.current) signedOut("\u5DF2\u9000\u51FA\u5F53\u524D\u8BBE\u5907\u3002", true);
       else {
         showAccountView("devices");
         feedback($("#account-status"), "\u5DF2\u9000\u51FA\u8BE5\u8BBE\u5907\u3002", true);
@@ -1331,7 +2441,7 @@
     }
     await withForm(form, $("#account-status"), async () => {
       await api("/api/auth/password", { old_password: values.old_password, new_password: values.new_password });
-      signedOut("\u5BC6\u7801\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
+      signedOut("\u5BC6\u7801\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002", true);
     });
   });
   $("#email-verify-form").addEventListener("submit", async (event) => {
@@ -1526,7 +2636,21 @@
     shell.classList.remove("sidebar-open");
     $("#sidebar-overlay").hidden = true;
     $("#sidebar").inert = window.innerWidth <= 720;
-    $("#open-sidebar").setAttribute("aria-expanded", String(!shell.classList.contains("sidebar-collapsed") && window.innerWidth > 720));
+    setSidebarExpanded(!shell.classList.contains("sidebar-collapsed") && window.innerWidth > 720);
+  }
+  function setSidebarExpanded(expanded) {
+    for (const selector of ["#open-sidebar", "#library-sidebar"]) $(selector).setAttribute("aria-expanded", String(expanded));
+  }
+  function closeLibrary(focus = true) {
+    if (!library.isOpen()) return;
+    library.close();
+    workspace.hidden = false;
+    resizePrompt();
+    render();
+    if (focus) {
+      const focusTarget = window.innerWidth <= 720 || shell.classList.contains("sidebar-collapsed") ? $("#open-sidebar") : $("#open-library");
+      focusTarget.focus({ preventScroll: true });
+    }
   }
   function conversationIdFromUrl() {
     return /^\/c\/(\d+)$/.exec(location.pathname)?.[1] || /^#conversation-(\d+)$/.exec(location.hash)?.[1] || null;
@@ -1562,6 +2686,7 @@
     resizePrompt();
   }
   async function switchConversation(id, replace = false) {
+    closeLibrary(false);
     if (!$("#account-page").hidden) closeAccount(false);
     if (!activeId || currentConversation()?.loaded) writeDraft(activeId, prompt.value);
     if (activeId && activeId !== id && !pending.has(activeId)) {
@@ -2176,7 +3301,7 @@
     workspace.classList.toggle("empty", activeId === null);
     conversationTitleEl.textContent = title;
     syncRenameUi(conversation);
-    document.title = `Chat \xB7 ${title}`;
+    document.title = library.isOpen() ? "Chat \xB7 Library" : `Chat \xB7 ${title}`;
     syncModelSelect();
     renderList();
     renderMessages();
@@ -2976,33 +4101,54 @@
   });
   $("#new-chat").addEventListener("click", newConversation);
   window.addEventListener("popstate", () => {
-    if (currentUser && !shell.hidden) switchConversation(conversationIdFromUrl(), true);
+    if (!isLibraryShareLocation() && currentUser && !shell.hidden) switchConversation(conversationIdFromUrl(), true);
   });
   $("#brand").addEventListener("click", (event) => {
     event.preventDefault();
     newConversation();
   });
-  $("#open-sidebar").addEventListener("click", () => {
+  $("#open-library").addEventListener("click", () => {
+    if (!currentSessionId || shell.hidden) return;
+    if (library.isOpen()) {
+      closeSidebar();
+      $("#library-title").focus({ preventScroll: true });
+      return;
+    }
+    closeAccount(false);
+    closeSidebar();
+    closeModelMenu();
+    workspace.hidden = true;
+    library.open();
+    document.title = "Chat \xB7 Library";
+  });
+  $("#close-library").addEventListener("click", () => closeLibrary());
+  function openSidebar() {
     if (window.innerWidth <= 720) {
       $("#sidebar").inert = false;
       shell.classList.add("sidebar-open");
       $("#sidebar-overlay").hidden = false;
-      $("#open-sidebar").setAttribute("aria-expanded", "true");
+      setSidebarExpanded(true);
       $("#close-sidebar").focus();
     } else {
       shell.classList.remove("sidebar-collapsed");
-      $("#open-sidebar").setAttribute("aria-expanded", "true");
+      setSidebarExpanded(true);
     }
-  });
+  }
+  $("#open-sidebar").addEventListener("click", openSidebar);
+  $("#library-sidebar").addEventListener("click", openSidebar);
   $("#close-sidebar").addEventListener("click", () => {
     closeSidebar();
     if (window.innerWidth > 720) shell.classList.add("sidebar-collapsed");
-    $("#open-sidebar").setAttribute("aria-expanded", "false");
-    $("#open-sidebar").focus();
+    setSidebarExpanded(false);
+    $(library.isOpen() ? "#library-sidebar" : "#open-sidebar").focus();
   });
   $("#sidebar-overlay").addEventListener("click", closeSidebar);
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.isComposing) return;
+    if (library.isOpen() && !document.querySelector("dialog[open], :popover-open") && !shell.classList.contains("sidebar-open")) {
+      closeLibrary();
+      return;
+    }
     if (renamingTarget) {
       event.preventDefault();
       cancelRename(true);
@@ -3149,20 +4295,30 @@
     }
     renderDemo();
   }
-  bindThemeToggle($("#theme-toggle"), $("#auth-theme-toggle"));
-  initLandingDemo();
-  closeSidebar();
-  render();
-  resizePrompt();
-  void loadAuthConfig().catch(() => {
+  bindThemeToggle($("#theme-toggle"), $("#auth-theme-toggle"), $("#library-theme-toggle"), $("#library-receiver-theme-toggle"));
+  var receiver = isLibraryShareLocation();
+  var initialHash = location.hash;
+  window.addEventListener("hashchange", () => {
+    if ((receiver || isLibraryShareLocation()) && location.hash !== initialHash) location.reload();
   });
-  api("/api/auth/me").then(startSession).catch((error) => {
-    if (currentUser) return;
-    if (errorCode(error) === "unauthenticated") clearStoredDrafts();
-    $("#auth-screen").hidden = false;
-    updateRegistrationAvailability();
-    if (errorCode(error) !== "unauthenticated") {
-      openAuthModal("login", errorMessage(error) || "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\u3002");
-    }
-  });
+  if (receiver) {
+    document.body.append(authDialog);
+    openLibraryReceiver(apiBase, () => openAuthModal("login"));
+  } else {
+    initLandingDemo();
+    closeSidebar();
+    render();
+    resizePrompt();
+    void loadAuthConfig().catch(() => {
+    });
+    api("/api/auth/me").then(startSession).catch((error) => {
+      if (currentUser) return;
+      if (errorCode(error) === "unauthenticated") clearStoredDrafts();
+      $("#auth-screen").hidden = false;
+      updateRegistrationAvailability();
+      if (errorCode(error) !== "unauthenticated") {
+        openAuthModal("login", errorMessage(error) || "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\u3002");
+      }
+    });
+  }
 })();

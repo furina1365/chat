@@ -1,0 +1,50 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: GET
+  url: '{{base_url}}/api/library/items'
+  headers:
+    - key: Cookie
+      value: '{{library_cookie_a}}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+    - key: Content-Type
+      value: application/json; charset=utf-8
+    - key: Cache-Control
+      value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "items": [
+          {
+            "id": "43",
+            "kind": "text",
+            "name": "第一行",
+            "size": 37,
+            "created_at": 1733200001000,
+            "expires_at": 1733200601000,
+            "access_override": null
+          },
+          {
+            "id": "42",
+            "kind": "file",
+            "name": "资料库样例 \"文件\".bin",
+            "size": 7,
+            "created_at": 1733200000000,
+            "expires_at": 1733200600000,
+            "access_override": null
+          }
+        ],
+        "next_before": null,
+        "used_bytes": 44,
+        "quota_bytes": 268435456,
+        "max_file_bytes": 8388608,
+        "max_text_bytes": 1048576,
+        "server_now": 1733200002000,
+        "default_access": "owner",
+        "retention_seconds": 600
+      }
+order: 1000
