@@ -42,6 +42,8 @@
 | `test-regression-databases.py`、`regression_databases.py` | `database.isolation`；容器清理用 `python3 -m tests.support.databases cleanup` |
 | `test-docker-release.py` | `release.docker` |
 
+`scripts/test-postman.py` 是 API 契约门禁的独立入口，按[仓库 API 契约](api.md)和 [Postman 回归说明](../postman/README.md)执行。
+
 ## 测试计划编号
 
 覆盖一行中的部分场景时，剩余验证在最后一列说明。
@@ -72,12 +74,12 @@
 | HTTP-01–04 | 新增 `unit.HttpParser.*`、`integration.http.transport`；`integration.http.sse_framing` | |
 | HTTP-05 | `unit.HttpParser.LeavesTheNextRequestForParsingAfterReset` 与 `integration.http.keepalive` 验证流水线、两端缓冲背压、连接关闭条件及同连接复用。响应恰好填满 64 KiB 发送缓冲后，验证同连接上的下一条请求仍能应答。`integration.http.keepalive_idle` 验证空闲回收 | |
 | SEC-01–03 | 新增 `integration.core.api` 验证请求保护、预检、JSON 字段和 no-store；`browser.proxy_origin` 使用已登录浏览器验证允许来源的带 Cookie 请求 | |
-| SEC-04–05 | 新增 `integration.core.api` 验证配置文件不可读；`integration.notify.*` 验证脱敏 | 存储、静态文件路径与字段边界的其余场景 |
+| SEC-04–05 | `integration.http.transport` 发送原样静态路径并验证配置与源码不可读，`integration.core.api`、`integration.auth.email`、`integration.chat.model_restore` 验证含引号和反斜线的字段边界，`integration.notify.*` 验证脱敏。`browser.chat_rendering` 检查 `localStorage` 中无聊天正文与会话凭据 | 匿名本地旧数据及部署产物里的敏感字段 |
 | SEC-06 | 新增 `integration.core.api` 验证同源提示、显式允许来源与跨源拒绝 | `browser.proxy_origin` 验证真实 Nginx 上的 HTTP、HTTPS、Host 重写及跨源拒绝 |
 | CFG-01、CFG-03 | 新增 `unit.ServerConfigTest.*`、`unit.ModelManagerTest.*`；`integration.auth.registration` | |
 | CFG-02、CFG-04 | 新增 `integration.config.startup`，进程启动、绑定、MySQL、Redis、表结构和 io_uring | |
 | UI-01、UI-03–05 | `browser.account_switch`、`browser.chat_credential`、`browser.model_restore` | 部分手工交互、其他标签页 |
-| UI-02、UI-06–11 | `browser.chat_rendering` 验证 Enter、模拟输入法事件、流式与加载渲染、Markdown、内容净化、窄屏宽内容、断网后用原请求重试。`browser.account_switch` 覆盖邮箱验证页面和设备撤销，其他入口覆盖错误反馈、草稿和会话失效 | 操作系统输入法实测、窄屏全部控件的键盘导航 |
+| UI-02、UI-06–11 | `browser.chat_rendering` 验证 Enter、模拟输入法事件、流式与加载渲染、Markdown 净化、拒绝 `data:` 和 `file:` 图片、窄屏宽内容及断网后重试。`browser.account_switch` 覆盖邮箱验证页面和设备撤销，其他入口覆盖错误反馈、草稿和会话失效 | 操作系统输入法实测、窄屏全部控件的键盘导航 |
 | FAIL-01–03 | `integration.notify.infra`、`integration.notify.chat`、`integration.notify.chat_save_failure`、`integration.net.disconnect`、`integration.auth.account_switch`、`integration.db.mysql_idle` | 更广泛的数据库故障与恢复操作 |
 | FAIL-04–05 | `integration.net.sse_idle`、`integration.net.disconnect`、`integration.history.generation_lease`、`integration.notify.webhook` | `integration.history.generation_lease` 验证两个在途生成收到 SIGTERM 并在重启后保留已保存内容 |
 | FAIL-06 | `integration.net.disconnect`、`integration.http.transport`。后一组用 4 轮每轮 48 个并发连接覆盖空连接断开、请求中重置和响应中重置，检查服务还能应答、文件描述符回收、线程数及热身后的 RSS | |
@@ -130,26 +132,26 @@
 
 ## 单测覆盖记录
 
-在 `0516f73`，GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 262 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 265 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
 | ServerConfig | 274/274 (100.0%) | 530/542 (97.8%) | 274/274 (100.0%) | 530/542 (97.8%) |
-| ai | 762/900 (84.7%) | 1355/1688 (80.3%) | 762/900 (84.7%) | 1355/1688 (80.3%) |
+| ai | 763/900 (84.8%) | 1374/1688 (81.4%) | 763/900 (84.8%) | 1374/1688 (81.4%) |
 | auth | 230/806 (28.5%) | 437/1843 (23.7%) | 230/814 (28.3%) | 437/1858 (23.5%) |
 | common | 59/60 (98.3%) | 54/61 (88.5%) | 59/60 (98.3%) | 54/61 (88.5%) |
-| core | 858/1490 (57.6%) | 1136/3098 (36.7%) | 858/1490 (57.6%) | 1135/3098 (36.6%) |
+| core | 858/1490 (57.6%) | 1138/3098 (36.7%) | 858/1490 (57.6%) | 1138/3098 (36.7%) |
 | db | 190/393 (48.3%) | 229/477 (48.0%) | 190/393 (48.3%) | 229/477 (48.0%) |
 | history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/496 (21.4%) | 237/1121 (21.1%) |
 | http | 244/415 (58.8%) | 213/444 (48.0%) | 244/415 (58.8%) | 213/444 (48.0%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
-| net | 491/857 (57.3%) | 320/584 (54.8%) | 491/825 (59.5%) | 320/636 (50.3%) |
-| notify | 458/519 (88.2%) | 573/720 (79.6%) | 458/519 (88.2%) | 573/720 (79.6%) |
-| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 137/158 (86.7%) |
+| net | 491/857 (57.3%) | 321/584 (55.0%) | 491/825 (59.5%) | 321/636 (50.5%) |
+| notify | 458/519 (88.2%) | 583/720 (81.0%) | 458/519 (88.2%) | 583/720 (81.0%) |
+| quota | 107/112 (95.5%) | 137/158 (86.7%) | 107/112 (95.5%) | 136/158 (86.1%) |
 
 [集成用例覆盖归属命令](testing.md#集成用例覆盖归属)逐项运行 Proactor 集成入口，为单测未命中的源码行列出命中的集成用例，并汇总两类测试均未命中的行。
 
-在 `d2e5051` 逐例运行 88 个 Proactor 集成入口，并与最新单测采集匹配。2506 条单测未命中记录关联到集成入口。余下 45 条源码行记录中，28 条有行为断言，15 条有源码前置约束，1 条在替代编译配置单独验证，1 条是三个生产客户端均覆写的基类方法。分支报告仍需对照源码和断言逐项核对。
+在 `d2e5051` 逐例运行 88 个 Proactor 集成入口。在后续单测加入基类的默认用量行为验证后，2506 条单测未命中行仍关联到集成入口。余下 44 条源码行记录中，28 条有行为断言，15 条有源码前置约束，1 条在替代编译配置单独验证。分支报告仍需对照源码和断言逐项核对。
 
 ### 剩余核对
 
@@ -177,7 +179,7 @@
 - `UpstreamProtocolTest.ReportsAStreamErrorWhenTheEventErrorCannotBeAllocated` 验证流事件错误本身无法分配时仍能返回通用错误。`SiteverifyTransport.ReportsUnavailableWhenTheResponseCannotBeStored` 验证响应缓冲分配失败映射为校验服务不可用，下一次调用仍能收取响应。
 - `SiteverifyTransport.AcceptsTheResponseLimitAndRejectsOversizedOrUnsuccessfulReplies` 验证 16 KiB 的响应上限和非成功的 HTTP 状态。`integration.auth.email_starttls` 使用本机 SMTP 完成 STARTTLS 升级，再验证身份认证和邮件投递。
 - `NotificationServiceTest` 验证分配不到启动通知通道时返回失败，通知队列分配失败后后续事件仍能投递。
-- 三个生产模型客户端均覆写 `ModelClient::ReadUsage`。协议单测和用量集成覆盖各自的解析逻辑，基类空实现留作派生调用方的默认行为。`UpstreamProtocolTest.MapsHttpErrorsWithoutLeakingTheUpstreamErrorBody` 验证状态错误映射及脱敏，GCC 把部分初始化计数归到 lambda 内部。
+- 三个生产模型客户端均覆写 `ModelClient::ReadUsage`。协议单测和用量集成覆盖各自的解析逻辑，`ModelClientTest.DefaultUsageHookPreservesExistingAccounting` 验证基类默认用量行为。`UpstreamProtocolTest.MapsHttpErrorsWithoutLeakingTheUpstreamErrorBody` 验证状态错误映射及脱敏，GCC 把部分初始化计数归到 lambda 内部。
 - 将 `Types.cc` 单独编译为带三个尾随斜杠的 `CHAT_SOURCE_ROOT`，用源码根目录内外的路径验证正常的相对路径和回退规则。该构建的 `NormalizeSourcePath` 执行移除尾随斜杠的循环。
 - `Crypto.ProducesLowercaseHexForBinaryInput`、`AdminPayload.ProjectsAccountStateAndTimestamps`、`ChatRequestModels.ExposesContinuationOnlyForAnIdleConversationWithASupportedLastReply` 和 `ChatQuota.MapsUnavailableAdmissionToAServiceErrorAndReportsItWithoutDriverDetails` 检查对应函数的输出。`integration.history.progress` 检查 MySQL 错误映射和 Redis 配置的实际连接结果。原始报告仍包含这些函数的结束花括号。
 - `AuthSession.SendsHashedReplacementKeysAndExplicitRecoveryFlag` 校验 `Session.cc` 中 Redis 参数的 TTL 和恢复标志。`AuthResults.PreservesApplicationErrorsAndTranslatesDependencyOutcomes` 与 `HistoryResults.PreservesDependencyMetadataUnlessTheFailureIsAConflict` 断言两类错误包装的消息与元数据，覆盖报告把部分聚合初始化行留作未命中。

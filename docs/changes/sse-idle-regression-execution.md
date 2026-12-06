@@ -32,9 +32,9 @@ TCP 接入 -> HttpConnection::HandleBusiness / HttpParser::Feed (backend/http/sr
 
 ## 验收步骤
 
-在允许 `io_uring` 的 Linux 主机按测试手册构建两套 Release `server`，用 `python3 scripts/test-sse-idle-timeout.py --reactor build-reactor/server --proactor build-proactor/server` 跑全量矩阵。脚本为本次运行启动 Docker MySQL、Redis 和本地模拟模型，从实际 `server` 入口注册账号、建会话和发请求。两个后端分别使用 2 个 I/O 线程、2 个业务线程和 6 个模型线程。[测试手册](../testing.md#9-自动化组织与验收标准) · [回归脚本](https://github.com/furina1365/chat/blob/da701fabf3d70207e727d47ce606d5be6cd60be8/scripts/test-sse-idle-timeout.py)
+在允许 `io_uring` 的 Linux 主机按测试手册构建两套包含测试的 Release 构建。在 `build-reactor` 和 `build-proactor` 分别执行 `ctest --test-dir <构建目录> -R '^integration\.net\.sse_idle$' --no-tests=error --output-on-failure`。用例通过实际服务入口注册账号、建会话和发请求，使用本机测试数据库与模拟模型。两个后端分别使用 2 个 I/O 线程、2 个业务线程和 6 个模型线程。[测试手册](../testing.md#9-自动化组织与验收标准)
 
-红例用独立的临时二进制，每组都在两个后端运行。可在临时源码副本中做同样的改动，分别构建后把两个二进制传给同一脚本。
+红例用独立的临时二进制，每组都在两个后端运行。在临时源码副本中构建后，可按测试手册用 `python3 -m tests.net.sse_idle_fixture` 和下表的 `--case` 参数运行对应场景。
 
 | 对照修改 | 选跑参数 | 两个后端的退出情况 |
 | --- | --- | --- |

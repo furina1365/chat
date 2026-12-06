@@ -104,6 +104,7 @@ TEST(EmailHttp, BindsChangesAndUnbindsOnlyAfterCurrentSessionVerification)
   Error(owner.Post("/api/auth/email/unbind", json::object()), 403, "reauthentication_required");
 
   Verify(owner);
+  Error(Send(owner, R"(test'\ SELECT 'fixture'@example.test)"), 400, "invalid_request");
   ASSERT_EQ(Send(owner, first).status, 200);
   Error(Send(owner, first), 429, "rate_limited");
   const auto first_code = Code(first);

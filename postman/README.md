@@ -72,7 +72,9 @@ cmake -S . -B build-proactor -DNET_BACKEND=proactor -DCHAT_ENABLE_SITEVERIFY_TES
 cmake --build build-proactor --target server --parallel 4
 ```
 
-运行全部两套集合（自动启动临时隔离数据库/键空间、模拟模型上游、TLS 模拟 SMTP 收件桥与模拟 Siteverify，并校验 0 失败、0 跳过及上游调用次数不变量）：
+默认连接本机 MySQL 和 Redis。按[测试数据库配置](../docs/testing.md#测试数据库)准备回归账号和连接信息。需要在本机服务不可用时回退到专用 Docker 容器，可显式设置 `CHAT_TEST_DATABASES=auto`。
+
+运行两套集合。脚本为本轮创建单独的 MySQL 测试库和 Redis 键前缀，启动模拟模型、TLS SMTP 收件桥和 Siteverify，并校验请求、断言及上游调用次数。
 
 ```bash
 python3 scripts/test-postman.py \

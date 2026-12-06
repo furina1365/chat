@@ -1,6 +1,7 @@
 #include "ai/src/protocols/ChatCompletionsClient.hpp"
 #include "ai/src/protocols/MessagesClient.hpp"
 #include "ai/src/protocols/ResponsesClient.hpp"
+#include "ai/src/ModelResponseState.hpp"
 #include "common/AssistantText.hpp"
 #include "support/curl_allocation_fault.hpp"
 #include "support/curl_call_fault.hpp"
@@ -156,6 +157,7 @@ TEST(ModelClientTest, ReportsTransportFailureWhenCurlCannotRegisterOrRunTheTrans
 class FailingRequestClient final : public ModelClient
 {
 public:
+  using ModelClient::ReadUsage;
   FailingRequestClient() : ModelClient(LocalConfig(Api::OpenAICompletions), "test-key") {}
 
 private:
@@ -167,6 +169,15 @@ private:
   void ParseBody(const nlohmann::json &, ModelResponseState &) const override {}
   bool ParseEvent(const SseEvent &, ModelResponseState &) const override { return false; }
 };
+
+TEST(ModelClientTest, DefaultUsageHookPreservesExistingAccounting)
+{
+  const FailingRequestClient client;
+  ModelResponseState state(1024, nullptr, nullptr);
+  state.response.usage.total_tokens = 7;
+  client.ReadUsage(nlohmann::json{{"usage", {{"total_tokens", 99}}}}, state);
+  EXPECT_EQ(state.response.usage.ConfirmedTokens(), 7u);
+}
 
 TEST(ModelClientTest, UnexpectedProtocolSetupFailureIsAnInternalErrorBeforeCallingUpstream)
 {

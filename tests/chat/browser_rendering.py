@@ -49,6 +49,11 @@ $$
 [Blocked scheme](javascript:alert%281%29)
 [Allowed link](https://example.test/)
 
+![Data text fixture](data:text/html,not-an-image)
+![File fixture](file:///fixture/sandbox.png)
+![Inline PNG fixture](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==)
+![HTTPS image fixture](https://example.test/image.png)
+
 """ + NARROW_CONTENT + "\n\nRendering end marker\n"
 
 

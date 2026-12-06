@@ -145,10 +145,10 @@ def model_server():
             thread.join()
 
 
-def build_config(port, model_port, databases, namespace, *, server_options=None):
+def build_config(model_port, databases, namespace, *, server_options=None):
     config = support.server_config(databases, pool_size=4)
     config["server"].update(
-        host=HOST, port=port, io_threads=2, worker_threads=4, business_threads=2,
+        host=HOST, io_threads=2, worker_threads=4, business_threads=2,
         generation_lease_ms=LEASE_MS,
     )
     if server_options:
@@ -208,15 +208,12 @@ class NativeFixture:
                     "released_at": scenario.released_at}
         if action == "start":
             namespace = request.get("namespace") or f"{self.databases.namespace}:native-lease:{uuid.uuid4().hex}"
-            with socket.socket() as reservation:
-                reservation.bind((HOST, 0))
-                port = reservation.getsockname()[1]
-            config = build_config(port, self.model.server_port, self.databases, namespace,
+            config = build_config(self.model.server_port, self.databases, namespace,
                                   server_options=request.get("server_options"))
             if request.get("default_lease"):
                 config["server"].pop("generation_lease_ms")
             with ExitStack() as child:
-                _, process, _ = child.enter_context(support.server_process(self.binary, config, env=server_env()))
+                port, process, _ = child.enter_context(support.server_process(self.binary, config, env=server_env()))
 
                 def ready():
                     support.require(process.poll() is None, f"server exited with code {process.returncode}")
@@ -243,9 +240,9 @@ class NativeFixture:
             self.databases.mysql(f"UPDATE conversations SET generation_deadline=1 WHERE id={conversation};")
             return {}
         if action == "check_config":
-            config = build_config(53499, self.model.server_port, self.databases,
+            config = build_config(self.model.server_port, self.databases,
                                   f"{self.databases.namespace}:lease-config:{uuid.uuid4().hex}",
-                                  server_options={"generation_lease_ms": request["lease"]})
+                                  server_options={"port": 53499, "generation_lease_ms": request["lease"]})
             with tempfile.TemporaryDirectory(prefix="chat-native-lease-config-") as directory:
                 (Path(directory) / "config.json").write_text(json.dumps(config), encoding="utf-8")
                 result = subprocess.run([self.binary], cwd=directory, env=server_env(),

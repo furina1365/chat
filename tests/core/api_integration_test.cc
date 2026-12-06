@@ -483,7 +483,7 @@ TEST(AccountHttp, NormalizesUsernameAndEnforcesRegistrationBoundaries)
 
   Session second;
   ExpectError(Register(second, "USER_NORMALIZED"), 409, "conflict");
-  for (const auto &name : {"ab", "9user", "log in", "用户名"})
+  for (const auto &name : {"ab", "9user", "log in", "用户名", "quote'\\ SELECT"})
     ExpectError(Register(second, name), 400, "invalid_request");
   ExpectError(Register(second, std::string(33, 'z')), 400, "invalid_request");
   EXPECT_EQ(Register(second, "abc", "12345678").status, 201);
@@ -717,8 +717,10 @@ TEST(ChatHttp, ConversationRequestsRespectOwnershipAndInputBoundaries)
   ExpectError(owner.Get("/api/conversation/messages?limit=501&conversation_id=" + id), 400, "invalid_request");
   ExpectError(owner.Get("/api/conversation?id=0"), 400, "invalid_request");
   ExpectError(owner.Get("/api/conversation?id=" + id + "&id=" + id), 400, "invalid_request");
-  ASSERT_EQ(owner.Post("/api/conversation/rename", {{"conversation_id", id}, {"title", "renamed title"}}).status, 200);
-  EXPECT_EQ(owner.Get("/api/conversation?id=" + id).Json().at("conversation").at("title"), "renamed title");
+  const std::string title = R"(Title 'literal' \ SELECT 'fixture')";
+  ASSERT_EQ(owner.Post("/api/conversation/rename", {{"conversation_id", id}, {"title", title}}).status, 200);
+  EXPECT_EQ(owner.Get("/api/conversation?id=" + id).Json().at("conversation").at("title"), title);
+  ExpectError(outside.Get("/api/conversation?id=" + id), 404, "not_found");
   ASSERT_EQ(owner.Post("/api/conversation/delete", {{"conversation_id", id}}).status, 200);
   ExpectError(owner.Get("/api/conversation?id=" + id), 404, "not_found");
 }
@@ -864,6 +866,9 @@ TEST(MultiInstanceHttp, ObservesSharedHistoryAndDeviceRevocation)
   const char *position = std::getenv("CHAT_TEST_PEER_PORT");
   ASSERT_NE(position, nullptr);
   const auto peer_port = static_cast<std::uint16_t>(std::stoul(position));
+  const char *primary_position = std::getenv("CHAT_TEST_PORT");
+  ASSERT_NE(primary_position, nullptr);
+  ASSERT_NE(peer_port, std::stoul(primary_position));
   Session primary, peer(peer_port);
   const auto registered = Register(primary, "multi_instance_owner");
   ASSERT_EQ(registered.status, 201);

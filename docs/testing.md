@@ -348,9 +348,13 @@ ctest --test-dir build-reactor -L '^release$' --output-on-failure
 
 ```bash
 npm install --prefix /tmp/chat-browser-deps playwright-core
-cmake -S . -B build-reactor -DCHAT_TEST_CHROMIUM="$(command -v google-chrome)"
+chromium=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+test -x "$chromium"
+cmake -S . -B build-reactor -DNET_BACKEND=reactor -DCHAT_BUILD_TESTS=ON \
+  -DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON -DCHAT_TEST_CHROMIUM="$chromium"
+cmake --build build-reactor --target server --parallel 4
 NODE_PATH=/tmp/chat-browser-deps/node_modules \
-  ctest --test-dir build-reactor -L '^browser$' --output-on-failure
+  ctest --test-dir build-reactor -L '^browser$' --no-tests=error --output-on-failure
 ```
 
 `browser.landing_page` 验证首页、演示和登录入口。`browser.conversation_rename` 验证列表与顶栏的行内改名及保存。`browser.scroll_top_anchor` 验证桌面与手机上的新消息滚动位置。`browser.thinking_toggle` 验证流式回复和轮询期间的思考展开状态。

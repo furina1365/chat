@@ -51,7 +51,6 @@ def scenarios(binary, name, databases, model, env, chrome, *, protected):
         if protected:
             # Seed pre-upgrade sessions for scenarios that start without a grant.
             legacy = deepcopy(config)
-            legacy["server"]["port"] = REGISTRATION.server_config(databases)["server"]["port"]
             legacy["auth"]["turnstile"]["enabled"] = False
             session_port, session_process, _ = servers.enter_context(SSE.server_process(binary, legacy, env=env))
         client = REGISTRATION.chat_ready(session_port, session_process)

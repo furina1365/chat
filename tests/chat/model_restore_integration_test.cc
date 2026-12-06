@@ -209,7 +209,8 @@ TEST_F(ModelRestore, RejectsRegenerationWithAssistantOrForeignQuestionIds)
 TEST_F(ModelRestore, ListsSavedMessagesWithAnOptionalLimitAndBeforeCursor)
 {
   const auto conversation = chat.Conversation("paged message history");
-  const auto generated = chat.Post("/api/chat", Generation(conversation, "openai", "gpt-alt", {{"content", "question"}}));
+  const std::string question = R"(Question 'literal' \ SELECT 'fixture')";
+  const auto generated = chat.Post("/api/chat", Generation(conversation, "openai", "gpt-alt", {{"content", question}}));
   const auto endpoint = "/api/conversation/messages?conversation_id=" + conversation;
   const auto first = chat.Get(endpoint + "&limit=1");
   const auto cursor = first.at("next_before").get<std::string>();
@@ -220,6 +221,7 @@ TEST_F(ModelRestore, ListsSavedMessagesWithAnOptionalLimitAndBeforeCursor)
   const auto prior = chat.Get(endpoint + "&before=" + cursor);
   ASSERT_EQ(prior.at("items").size(), 1u);
   EXPECT_EQ(prior.at("items").front().at("id"), generated.at("user_message_id"));
+  EXPECT_EQ(prior.at("items").front().at("content"), question);
   EXPECT_TRUE(prior.at("next_before").is_null());
   const auto complete = chat.Get(endpoint);
   EXPECT_EQ(complete.at("items"), Json::array({prior.at("items").front(), first.at("items").front()}));

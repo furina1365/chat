@@ -17,6 +17,11 @@ async function checkRendering(page) {
   await reply.locator('code').getByText('inline $math$ stays literal').waitFor();
   assert.ok(await reply.locator('.katex').count() >= 2, 'both math expressions should render');
   assert.equal(await reply.locator('script, img[onerror], a[href^="javascript:"]').count(), 0);
+  assert.equal(await reply.locator('img[src^="file:"], img[src^="data:"]').count(), 0);
+  assert.match(await reply.innerText(), /!\[Inline PNG fixture\]/);
+  assert.match(await reply.innerText(), /!\[File fixture\]/);
+  const webImage = reply.locator('img[alt="HTTPS image fixture"]');
+  assert.equal(await webImage.getAttribute('src'), 'https://example.test/image.png');
   assert.equal(await page.evaluate(() => window.chatFixtureScriptRan), undefined);
   const external = reply.getByRole('link', { name: 'Allowed link' });
   await external.waitFor();
@@ -94,6 +99,10 @@ async function main() {
     await page.locator('#stop').waitFor({ state: 'hidden' });
     assert.equal(await page.getByRole('heading', { name: 'Rendering marker' }).count(), 2);
     assert.equal(await prompt.inputValue(), '');
+    const browserStorage = await page.evaluate(() => JSON.stringify(Object.entries(localStorage)));
+    for (const privateValue of [value, 'first line', 'Retain this prompt during a disconnect', 'Rendering end marker']) {
+      assert.ok(!browserStorage.includes(privateValue), 'localStorage retained private chat data');
+    }
 
     await page.locator('#open-sidebar').click();
     await page.locator('#sidebar').waitFor({ state: 'visible' });

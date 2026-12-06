@@ -70,9 +70,7 @@ def main():
             env["CHAT_TEST_PORT"] = str(port)
             env["CHAT_TEST_SERVER_PID"] = str(process.pid)
             if args.peer:
-                peer_port = server_config(databases, pool_size=2)["server"]["port"]
-                peer_config = {**config, "server": {**config["server"], "port": peer_port}}
-                peer_port, peer, _ = stack.enter_context(server_process(args.server.resolve(), peer_config))
+                peer_port, peer, _ = stack.enter_context(server_process(args.server.resolve(), config))
                 wait_for_listener(peer_port, peer)
                 env["CHAT_TEST_PEER_PORT"] = str(peer_port)
         gtest.run(args.command, env=env, timeout=120, check=True)

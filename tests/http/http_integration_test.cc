@@ -94,6 +94,18 @@ TEST(HttpServer, HTTP02_RejectsUnsupportedAndAmbiguousRequestFraming)
   }
 }
 
+TEST(HttpServer, SEC04_RejectsPrivateFilesAndLiteralDotSegments)
+{
+  for (const auto *path : {"/config.json", "/../config.json", "/src/../config.json", "/backend/main.cc"})
+  {
+    SCOPED_TRACE(path);
+    const auto response = Request(std::string("GET ") + path +
+                                  " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    EXPECT_EQ(response.status, 404);
+    EXPECT_EQ(response.body.find("api_key"), response.body.npos);
+  }
+}
+
 TEST(HttpServer, HTTP03_EnforcesHeaderAndBodyLimitsInBytes)
 {
   const std::string body(262144, 'b');

@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import http.client
 import json
 import os
@@ -49,11 +49,8 @@ def wait_for_listener(port, process):
 
 
 def server_config(databases, *, pool_size):
-    with socket.socket() as reservation:
-        reservation.bind((HOST, 0))
-        port = reservation.getsockname()[1]
     config = json.loads((ROOT / "config.json.example").read_text())
-    config["server"]["port"] = port
+    config["server"].pop("port")
     config["mysql"].update(
         host=HOST, port=databases.mysql_port, database=databases.database,
         username=MYSQL_USER, password=databases.mysql_password, pool_size=pool_size,
@@ -69,15 +66,31 @@ def server_config(databases, *, pool_size):
 
 
 @contextmanager
+def reserved_server_port():
+    with socket.socket() as reservation:
+        reservation.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        reservation.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        reservation.bind((HOST, 0))
+        # Keep the socket bound without listening while the child uses SO_REUSEPORT.
+        yield reservation.getsockname()[1]
+
+
+@contextmanager
 def server_process(binary, config, *, env=None, serve_frontend=False):
-    with tempfile.TemporaryDirectory(prefix="chat-test-") as directory, tempfile.TemporaryFile(mode="w+t") as log:
-        root = Path(directory)
+    with ExitStack() as stack:
+        settings = config.get("server")
+        port = settings.get("port") if isinstance(settings, dict) else None
+        if isinstance(settings, dict) and "port" not in settings:
+            port = stack.enter_context(reserved_server_port())
+            config = {**config, "server": {**settings, "port": port}}
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="chat-test-")))
+        log = stack.enter_context(tempfile.TemporaryFile(mode="w+t"))
         (root / "config.json").write_text(json.dumps(config))
         if serve_frontend:
             (root / "frontend").symlink_to(ROOT / "frontend", target_is_directory=True)
         process = subprocess.Popen([binary], cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
-            yield config["server"]["port"], process, log
+            yield port, process, log
         except Exception as error:
             log.seek(0)
             raise RuntimeError(f"{error}\n{log.read()}") from error

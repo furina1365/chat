@@ -84,22 +84,22 @@ def siteverify():
 
 
 def run_case(server, tests, databases, name, *, enabled=True, login_attempts=30):
-    with siteverify() as mock, ExitStack() as process:
+    with siteverify() as mock, http.reserved_server_port() as port, ExitStack() as process:
         config = configuration(databases, enabled)
+        config["server"]["port"] = port
         config["auth"]["login_attempts"] = login_attempts
         env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(mock.server_port)}
 
         def start():
-            port, child, _ = process.enter_context(http.server_process(server, config, env=env))
+            _, child, _ = process.enter_context(http.server_process(server, config, env=env))
             registration.chat_ready(port, child)
-            return port
 
         def restart():
             process.close()
             config["auth"]["turnstile"]["enabled"] = True
             start()
 
-        port = start()
+        start()
         if not enabled:
             mock.restart = restart
         native_env = {
