@@ -1257,6 +1257,16 @@ html[data-theme="dark"] .theme-toggle .theme-icon-sun {
   gap: 10px;
 }
 
+.artifact-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.artifact-toolbar > .code-copy {
+  margin-inline-start: auto;
+}
+
 .artifact-toolbar button {
   padding: 3px 9px;
   border: 1px solid var(--border-strong);
@@ -3376,5 +3386,21 @@ html[data-theme="dark"] .auth-dialog::backdrop {
 
   .conversation-scroll {
     scroll-behavior: auto;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 480px) {
+  .workspace.empty .conversation-scroll {
+    flex: 1 1 auto;
+    margin-top: 0;
+    overflow-y: auto;
+  }
+
+  .workspace.empty .welcome {
+    margin-block: 12px;
+  }
+
+  .composer-input textarea {
+    max-height: min(200px, 34dvh);
   }
 }

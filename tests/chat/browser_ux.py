@@ -1,4 +1,4 @@
-"""Run landing, rename, scrolling, and thinking regressions in Chromium."""
+"""Run chat interface regressions in Chromium."""
 
 import argparse
 from contextlib import ExitStack
@@ -118,16 +118,29 @@ class ThinkingModel(GatedModel):
             raise ValueError(f"unknown thinking test case: {prompt}")
 
 
+class ComposerModel(GatedModel):
+    gate_names = ("release-recent-reply",)
+
+    def stream(self, prompt):
+        self.delta(content="answer")
+        if prompt == "a follow-up in A":
+            self.server.gates["release-recent-reply"].wait(12)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--chromium", type=Path, required=True)
-    parser.add_argument("case", choices=("landing-page", "conversation-rename", "scroll-top-anchor", "thinking-toggle"))
+    parser.add_argument("case", choices=("landing-page", "conversation-rename", "scroll-top-anchor", "thinking-toggle", "composer-and-sidebar"))
     args = parser.parse_args()
 
     with ExitStack() as stack:
         databases = start_databases(stack)
-        handler = {"scroll-top-anchor": ScrollModel, "thinking-toggle": ThinkingModel}.get(args.case)
+        handler = {
+            "scroll-top-anchor": ScrollModel,
+            "thinking-toggle": ThinkingModel,
+            "composer-and-sidebar": ComposerModel,
+        }.get(args.case)
         model_options = None
         env = os.environ.copy()
         if handler:

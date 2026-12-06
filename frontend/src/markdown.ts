@@ -55,22 +55,57 @@ function svgImage(source: string): HTMLImageElement | undefined {
   return image;
 }
 
+function createCodeCopy(source: string, label = '复制代码') {
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'code-copy';
+  copy.textContent = '复制';
+  copy.setAttribute('aria-label', label);
+  let resetTimer: number | undefined;
+  copy.addEventListener('click', async () => {
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(source);
+      else {
+        const field = document.createElement('textarea');
+        field.value = source;
+        field.style.position = 'fixed';
+        field.style.opacity = '0';
+        document.body.append(field);
+        field.select();
+        const ok = document.execCommand('copy');
+        field.remove();
+        if (!ok) throw new Error('copy failed');
+      }
+      copy.textContent = '已复制';
+      clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(() => { copy.textContent = '复制'; }, 1600);
+    } catch {
+      copy.textContent = '复制失败';
+      clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(() => { copy.textContent = '复制'; }, 1600);
+    }
+  });
+  return copy;
+}
+
 function enhanceCodeBlocks(fragment: DocumentFragment) {
   for (const code of fragment.querySelectorAll<HTMLElement>('pre > code')) {
     const language = [...code.classList].find((name) => name.startsWith('language-'))?.slice(9).toLowerCase() || '';
     const source = code.textContent || '';
     const pre = code.parentElement!;
-    if (language === 'svg' || (['xml', ''].includes(language) && /^\s*(?:<\?xml[^?]*\?>\s*)?<svg[\s>]/i.test(source))) {
-      const image = svgImage(source);
-      if (!image) continue;
+    const isSvg = language === 'svg' || (['xml', ''].includes(language) && /^\s*(?:<\?xml[^?]*\?>\s*)?<svg[\s>]/i.test(source));
+    const image = isSvg ? svgImage(source) : undefined;
+    if (image) {
       const figure = document.createElement('figure');
       figure.className = 'svg-artifact';
       const details = document.createElement('details');
       const summary = document.createElement('summary');
       summary.textContent = '查看 SVG 源码';
-      details.append(summary);
+      const toolbar = document.createElement('div');
+      toolbar.className = 'artifact-toolbar';
+      toolbar.append(createCodeCopy(source, '复制 SVG 源码'));
       pre.replaceWith(figure);
-      details.append(pre);
+      details.append(summary, toolbar, pre);
       figure.append(image, details);
     } else if (['html', 'htm'].includes(language)) {
       const panel = document.createElement('section');
@@ -101,7 +136,10 @@ function enhanceCodeBlocks(fragment: DocumentFragment) {
         toggle.textContent = previewing ? '查看源码' : '预览';
         toggle.setAttribute('aria-expanded', String(previewing));
       });
-      toolbar.append(label, toggle);
+      const actions = document.createElement('div');
+      actions.className = 'artifact-actions';
+      actions.append(toggle, createCodeCopy(source, '复制 HTML 源码'));
+      toolbar.append(label, actions);
       pre.replaceWith(panel);
       panel.append(toolbar, pre);
     } else {
@@ -112,36 +150,7 @@ function enhanceCodeBlocks(fragment: DocumentFragment) {
       const lang = document.createElement('span');
       lang.className = 'code-lang';
       lang.textContent = language || 'text';
-      const copy = document.createElement('button');
-      copy.type = 'button';
-      copy.className = 'code-copy';
-      copy.textContent = '复制';
-      copy.setAttribute('aria-label', '复制代码');
-      let resetTimer: number | undefined;
-      copy.addEventListener('click', async () => {
-        try {
-          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(source);
-          else {
-            const field = document.createElement('textarea');
-            field.value = source;
-            field.style.position = 'fixed';
-            field.style.opacity = '0';
-            document.body.append(field);
-            field.select();
-            const ok = document.execCommand('copy');
-            field.remove();
-            if (!ok) throw new Error('copy failed');
-          }
-          copy.textContent = '已复制';
-          clearTimeout(resetTimer);
-          resetTimer = window.setTimeout(() => { copy.textContent = '复制'; }, 1600);
-        } catch {
-          copy.textContent = '复制失败';
-          clearTimeout(resetTimer);
-          resetTimer = window.setTimeout(() => { copy.textContent = '复制'; }, 1600);
-        }
-      });
-      header.append(lang, copy);
+      header.append(lang, createCodeCopy(source));
       pre.replaceWith(wrapper);
       wrapper.append(header, pre);
     }
