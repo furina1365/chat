@@ -99,6 +99,7 @@ export interface PendingReply {
   stopped: boolean;
   finished: boolean;
   assistantId?: string;
+  verifying?: boolean;
 }
 
 export interface PendingSend {
@@ -177,6 +178,7 @@ export interface TokenUsage {
 export interface GetResponses {
   '/api/auth/config': AuthConfig;
   '/api/auth/me': AuthenticatedSession;
+  '/api/auth/chat-credential': ChatCredentialStatus;
   [path: `/api/auth/sessions?${string}`]: { items: DeviceSession[]; next_cursor: string };
   '/api/models': { models: Model[] };
   '/api/token-usage': { personal: TokenUsage; site: TokenUsage };
@@ -194,6 +196,13 @@ export interface AuthConfig {
 
 export interface Registration extends AuthenticatedSession {
   email_delivery: 'sent' | 'failed' | 'not_requested';
+}
+
+export interface ChatCredentialStatus {
+  enabled: boolean;
+  site_key: string;
+  expires_in_ms: number;
+  remaining_generations: number;
 }
 
 export interface ChatCredential {

@@ -1,0 +1,20 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/chat-credential'
+method: GET
+headers:
+  Cookie: '{{cookie_ts}}'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("会话有一次可用生成", () => {
+      const body = pm.response.json();
+      pm.expect(body.enabled).to.eql(true);
+      pm.expect(body.site_key).to.be.a("string").and.not.empty;
+      pm.expect(body.expires_in_ms).to.be.above(0);
+      pm.expect(body.remaining_generations).to.eql(1);
+    });
+settings:
+  disableCookies: true
+order: 4500

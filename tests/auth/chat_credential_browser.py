@@ -41,7 +41,7 @@ class BrowserModel(QUOTA.Model):
 
 def scenarios(binary, name, databases, model, env, chrome, *, protected):
     config = CREDENTIAL.configuration(databases, model, enabled=protected, ttl=TTL, uses=2)
-    config["auth"]["secure_cookie"] = False
+    config["auth"].update(secure_cookie=False, login_attempts=30)
     config["models"][0]["timeout_ms"] = (TTL + 8) * 1000
     config["models"][0]["stream_idle_timeout_ms"] = (TTL + 6) * 1000
     with ExitStack() as servers:

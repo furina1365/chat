@@ -2588,37 +2588,67 @@ html[data-theme="dark"] .auth-dialog::backdrop {
 
 /* Turnstile Dialog */
 
-.chat-turnstile-dialog {
-  width: min(calc(100% - 32px), 360px);
-  padding: 20px;
+.chat-entry {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 24px 12px;
+  background: var(--bg);
+}
+
+.chat-entry-content {
+  display: grid;
+  width: min(100%, 352px);
+  justify-items: center;
+  gap: 18px;
+  text-align: center;
+}
+
+.chat-entry-mark {
+  width: 52px;
+  height: 52px;
+}
+
+.chat-entry-mark svg {
+  width: 32px;
+  height: 32px;
+}
+
+.chat-verification {
+  width: 100%;
+}
+
+.chat-verification-inline {
+  position: relative;
+}
+
+.chat-verification-inline .chat-verification {
+  width: min(100%, 352px);
+  margin: 0 auto 10px;
+  padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--shadow-lg);
 }
 
-.chat-turnstile-dialog::backdrop {
-  background: var(--backdrop);
-}
-
-.chat-turnstile-dialog h2 {
-  margin: 0 0 12px;
-  font-size: 16px;
-  font-weight: 600;
+.chat-verification-inline .chat-verification.checking {
+  position: absolute;
+  bottom: 0;
+  inset-inline: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 
 #chat-turnstile-status {
-  margin: 8px 0;
+  margin: 0 0 6px;
 }
 
-#chat-turnstile-status:empty {
-  display: none;
+#chat-turnstile-widget {
+  min-width: 0;
 }
 
-.chat-turnstile-dialog button {
-  display: block;
-  margin: 14px 0 0 auto;
+#chat-turnstile-retry {
+  margin-top: 6px;
 }
 
 /* ==========================================================================

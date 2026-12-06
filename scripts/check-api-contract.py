@@ -282,13 +282,13 @@ def main() -> int:
 
     doc_routes = extract_api_doc_routes(args.api_doc)
 
-    # Backend <-> OpenAPI (exact parity on 35 production routes)
+    # Backend <-> OpenAPI (exact parity on production routes)
     if prod_routes - openapi_routes:
         errors.append(f"OpenAPI 缺失生产路由：{format_routes(prod_routes - openapi_routes)}")
     if openapi_routes - prod_routes:
         errors.append(f"OpenAPI 包含多余或测试路由：{format_routes(openapi_routes - prod_routes)}")
 
-    # Backend <-> Postman v3 (exact parity on all 38 routes + assertions + examples on all 35 prod routes)
+    # Backend <-> Postman v3 (exact parity on all routes + assertions + examples on all production routes)
     if backend_routes - pm_routes:
         errors.append(f"Postman v3 集合缺失后端路由：{format_routes(backend_routes - pm_routes)}")
     if pm_routes - backend_routes:
@@ -298,7 +298,7 @@ def main() -> int:
     if prod_routes - pm_examples:
         errors.append(f"Postman v3 集合以下生产路由缺少 Saved Example：{format_routes(prod_routes - pm_examples)}")
 
-    # Backend <-> docs/api.md (exact parity on all 38 routes)
+    # Backend <-> docs/api.md (exact parity on all routes)
     if backend_routes - doc_routes:
         errors.append(f"docs/api.md 缺失后端路由：{format_routes(backend_routes - doc_routes)}")
     if doc_routes - backend_routes:

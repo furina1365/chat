@@ -192,6 +192,25 @@ components:
           $ref: "#/components/schemas/User"
         session_id:
           type: string
+    ChatCredentialStatusResponse:
+      type: object
+      additionalProperties: false
+      required: [enabled, site_key, expires_in_ms, remaining_generations]
+      properties:
+        enabled:
+          type: boolean
+          description: 是否启用聊天人机验证
+        site_key:
+          type: string
+          description: Turnstile 公开站点密钥，验证关闭时为空字符串
+        expires_in_ms:
+          type: integer
+          minimum: 0
+          description: 可用凭证的剩余有效期（毫秒），无可用凭证时为 0
+        remaining_generations:
+          type: integer
+          minimum: 0
+          description: 可用凭证的剩余生成次数，无可用凭证时为 0
     ChatCredentialRequest:
       type: object
       additionalProperties: false
@@ -495,6 +514,39 @@ paths:
                   - $ref: "#/components/schemas/ErrorResponse"
                   - $ref: "#/components/schemas/RegisterPartialErrorResponse"
   /api/auth/chat-credential:
+    get:
+      tags: [Auth]
+      operationId: getChatCredentialStatus
+      summary: 查询当前普通登录会话的聊天凭证状态
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      responses:
+        "200":
+          description: 当前凭证状态，查询不会签发凭证或扣减次数
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatCredentialStatusResponse"
+        "401":
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: 会话已变化
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: 聊天凭证状态暂不可用
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     post:
       tags: [Auth]
       operationId: issueChatCredential

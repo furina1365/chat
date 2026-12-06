@@ -253,6 +253,11 @@
       </div>
     </dialog>
   </section>
+  <main id="chat-entry" class="chat-entry" aria-label="进入 Chat" hidden>
+    <div id="chat-entry-content" class="chat-entry-content">
+      <span class="brand-mark chat-entry-mark" aria-hidden="true"><svg><use href="#icon-brand" /></svg></span>
+    </div>
+  </main>
   <div class="app-shell" hidden>
     <aside class="sidebar" id="sidebar" aria-label="会话导航">
       <header class="sidebar-header">
@@ -337,6 +342,13 @@
         <section class="messages" id="messages" aria-label="对话消息" aria-busy="false"></section>
       </div>
       <div class="composer-area">
+        <div id="chat-verification-inline" class="chat-verification-inline">
+          <div id="chat-turnstile" class="chat-verification" hidden>
+            <p id="chat-turnstile-status" class="field-hint" role="status"></p>
+            <div id="chat-turnstile-widget"></div>
+            <button id="chat-turnstile-retry" class="secondary-button" type="button" hidden>重试</button>
+          </div>
+        </div>
         <form class="composer" id="chat-form">
           <label class="sr-only" for="prompt">发送给 AI 的消息</label>
           <div class="composer-box">
@@ -492,12 +504,6 @@
       </div>
     </main>
   </div>
-  <dialog id="chat-turnstile" class="chat-turnstile-dialog" aria-labelledby="chat-turnstile-title">
-    <h2 id="chat-turnstile-title">完成人机验证</h2>
-    <div id="chat-turnstile-widget"></div>
-    <p id="chat-turnstile-status" class="field-hint" role="status"></p>
-    <button id="chat-turnstile-cancel" class="secondary-button" type="button">取消</button>
-  </dialog>
   <script src="/vendor/markdown.js"></script>
   <script src="/src/app.js"></script>
 </body>

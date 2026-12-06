@@ -145,7 +145,7 @@ async function main() {
       tab.on('request', (request) => {
         const pathname = new URL(request.url()).pathname;
         if (pathname === '/api/auth/login') attempts.push(request.postDataJSON());
-        if (pathname === '/api/auth/chat-credential') renewals += 1;
+        if (pathname === '/api/auth/chat-credential' && request.method() === 'POST') renewals += 1;
       });
       await tab.route(SDK, (route) => {
         sdkRequests += 1;
