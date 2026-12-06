@@ -1,0 +1,40 @@
+name: 功能建议
+description: 建议 Chat 增加功能或改进现有工作流程。
+labels: [enhancement, needs-triage]
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: 使用场景与当前问题
+      description: 你想完成什么任务？目前需要怎么做，遇到了什么困难？
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望看到的行为
+      description: 描述用户从哪里开始操作，以及操作后希望看到什么结果。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及的功能
+      multiple: true
+      options:
+        - Web 对话页面
+        - Qt 桌面客户端
+        - 登录、注册与设备管理
+        - 管理后台
+        - 模型接入、API 与流式回复
+        - 部署与升级
+        - 文档
+        - 其他或不确定
+
+  - type: textarea
+    id: references
+    attributes:
+      label: 补充材料
+      description: 可以附上原型、截图、相关 Issue，或说明你尝试过的替代做法。
