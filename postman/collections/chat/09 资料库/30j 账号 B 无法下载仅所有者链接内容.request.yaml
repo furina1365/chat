@@ -1,0 +1,23 @@
+$kind: http-request
+url: '{{base_url}}/api/library/shared?token={{library_owner_token}}&download=1'
+method: GET
+headers:
+  Cookie: '{{library_cookie_b}}'
+queryParams:
+  - key: token
+    value: '{{library_owner_token}}'
+  - key: download
+    value: '1'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 403", () => pm.response.to.have.status(403));
+      pm.test("其他账号无权下载内容", () => {
+        const response = pm.response.json();
+        pm.expect(response).to.have.all.keys("code", "error");
+        pm.expect(response.code).to.eql("share_access_denied");
+      });
+settings:
+  disableCookies: true
+order: 30500

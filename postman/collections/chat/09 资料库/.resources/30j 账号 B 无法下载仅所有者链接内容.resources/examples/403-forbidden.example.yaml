@@ -1,0 +1,24 @@
+$kind: http-example
+name: 403 Forbidden
+request:
+  method: GET
+  url: '{{base_url}}/api/library/shared?token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&download=1'
+  headers:
+    - key: Cookie
+      value: '{{library_cookie_b}}'
+response:
+  statusCode: 403
+  statusText: Forbidden
+  headers:
+    - key: Content-Type
+      value: application/json; charset=utf-8
+    - key: Cache-Control
+      value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "code": "share_access_denied",
+        "error": "当前账号没有访问权限。"
+      }
+order: 1000

@@ -7,10 +7,12 @@
 #include "src/ChatWorkers.hpp"
 #include "src/Frontend.hpp"
 #include "src/HttpSupport.hpp"
+#include "src/LibraryRoutes.hpp"
 #include "auth/Auth.hpp"
 #include "common/BuildInfo.hpp"
 #include "db/src/Support.hpp"
 #include "history/History.hpp"
+#include "library/Library.hpp"
 #include "notify/Notify.hpp"
 #include "quota/Ledger.hpp"
 
@@ -91,7 +93,9 @@ namespace chat::detail
         {"/src/admin.css", {"src/admin.css", "text/css; charset=utf-8"}},
         {"/src/app.js", {"src/app.js", "text/javascript; charset=utf-8"}},
         {"/src/styles.css", {"src/styles.css", "text/css; charset=utf-8"}},
+        {"/src/library-tools.css", {"src/library-tools.css", "text/css; charset=utf-8"}},
         {"/vendor/markdown.js", {"vendor/markdown.js", "text/javascript; charset=utf-8"}},
+        {"/vendor/library-tools.js", {"vendor/library-tools.js", "text/javascript; charset=utf-8"}},
         {"/vendor/katex.css", {"vendor/katex.css", "text/css; charset=utf-8"}},
         {"/favicon.svg", {"favicon.svg", "image/svg+xml"}}};
     const auto query_pos = request.path.find('?');
@@ -159,10 +163,23 @@ int RunChatServer(const ServerConfig &config)
         std::holds_alternative<db::Error>(connection.Query(
             "SELECT replay_content_bytes,replay_reasoning_bytes,replay_finish_reason FROM turn_requests LIMIT 0")))
       throw std::runtime_error("Import backend/db/migrations/20261128-continue-reply.sql before starting");
+    const auto guard = connection.Query("SELECT id FROM library_quota_guard WHERE id=1");
+    if (std::holds_alternative<db::Error>(connection.Query("SELECT id FROM library_items LIMIT 0")) ||
+        !std::holds_alternative<db::Rows>(guard) || std::get<db::Rows>(guard).values.empty())
+      throw std::runtime_error("Import backend/db/migrations/20261206-library.sql before starting");
+    if (std::holds_alternative<db::Error>(connection.Query("SELECT share_access FROM library_items LIMIT 0")))
+      throw std::runtime_error("Import backend/db/migrations/20261206-share-permissions.sql before starting");
+    if (std::holds_alternative<db::Error>(connection.Query("SELECT expires_at FROM library_items LIMIT 0")) ||
+        std::holds_alternative<db::Error>(connection.Query("SELECT library_share_access FROM users LIMIT 0")))
+      throw std::runtime_error("Import backend/db/migrations/20261206-share-settings.sql before starting");
+    if (std::holds_alternative<db::Error>(connection.Query("SELECT storage_key FROM library_items LIMIT 0")) ||
+        std::holds_alternative<db::Error>(connection.Query("SELECT storage_id FROM library_quota_guard LIMIT 0")))
+      throw std::runtime_error("Import backend/db/migrations/20261206-storage.sql before starting");
   }
   notify::Service notifications(config.notifications, config.host, config.port);
   auth::Auth auth(mysql, redis, config.auth, &notifications);
   history::History history(mysql, config.generation_lease);
+  library::Library library(mysql, config.library, notifications);
   quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota", config.personal_token_quota,
                       config.site_token_quota, &notifications);
   chat::detail::ChatWorkers business(config.business_threads, config.business_queue_size);
@@ -178,6 +195,7 @@ int RunChatServer(const ServerConfig &config)
   chat::RegisterAuthRoutes(router, auth, business_tasks, turnstile_tasks, http, config.auth);
   chat::RegisterAdminRoutes(router, auth, business_tasks, turnstile_tasks, http, config.auth.turnstile.enabled);
   chat::RegisterChatRoutes(router, auth, history, models, quota, business_tasks, model_tasks, http);
+  chat::RegisterLibraryRoutes(router, auth, library, business_tasks, http, config);
   if (config.enable_test_routes)
   {
     router.Add("GET", "/api/hello", [](const HttpRequest &, const auto &response)

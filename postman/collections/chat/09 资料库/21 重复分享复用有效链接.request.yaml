@@ -1,0 +1,31 @@
+$kind: http-request
+url: '{{base_url}}/api/library/share'
+method: POST
+headers:
+  Cookie: '{{library_cookie_a}}'
+  Content-Type: 'application/json'
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "id": "{{library_file_id}}"
+    }
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("复用同一令牌和到期时间", () => {
+        const response = pm.response.json();
+        pm.expect(response).to.have.all.keys("token", "access", "expires_at", "share_base_url", "lan_origins", "server_now");
+        pm.expect(response.access).to.eql("public");
+        pm.expect(response.token).to.eql(pm.variables.get("library_file_token"));
+        pm.expect(response.expires_at).to.eql(pm.variables.get("library_file_expiry"));
+        pm.expect(Number.isSafeInteger(response.server_now)).to.eql(true);
+        pm.expect(response.server_now).to.be.above(0);
+        pm.expect(response.expires_at).to.be.above(response.server_now);
+      });
+settings:
+  disableCookies: true
+order: 21000

@@ -1,0 +1,24 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: GET
+  url: '{{base_url}}/api/library/content?id=42'
+  headers:
+    - key: Cookie
+      value: '{{library_cookie_a}}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+    - key: Content-Type
+      value: application/octet-stream
+    - key: Cache-Control
+      value: no-store
+    - key: Content-Disposition
+      value: "attachment; filename=\"download.bin\"; filename*=UTF-8''%E8%B5%84%E6%96%99%E5%BA%93%E6%A0%B7%E4%BE%8B%20%22%E6%96%87%E4%BB%B6%22.bin"
+    - key: X-Content-Type-Options
+      value: nosniff
+  body:
+    type: text
+    content: "A\u0000B\n尾"
+order: 1000

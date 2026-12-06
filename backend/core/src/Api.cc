@@ -37,10 +37,10 @@ std::string SessionToken(const HttpRequest &request, const AuthHttpConfig &confi
 }
 }
 HttpHandler ApiHandler(auth::Auth &auth, SubmitTask submit, const AuthHttpConfig &config,
-                       Access access, AuthenticatedHandler handler, SessionRenewal renewal)
+                       Access access, AuthenticatedHandler handler, SessionRenewal renewal, RequestBody body)
 {
-  return [&auth, submit, config, access, handler, renewal](const HttpRequest &request, const auto &response) {
-    if (!detail::Prepare(request, response, config)) return;
+  return [&auth, submit, config, access, handler, renewal, body](const HttpRequest &request, const auto &response) {
+    if (!detail::Prepare(request, response, config, body)) return;
     if (!submit([&auth, config, access, request, response, handler, renewal] {
       detail::Safely(response, [&] {
         auth::AuthContext context;

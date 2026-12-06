@@ -10,6 +10,7 @@ inline std::string SanitizeStartupFailureSummary(std::string_view message)
   constexpr std::string_view safe_prefixes[] = {
       "Database schema is not ready",
       "Import backend/db/migrations/",
+      "Library storage:",
       "Failed to read model configuration",
       "Model configuration",
       "Invalid model base_url",

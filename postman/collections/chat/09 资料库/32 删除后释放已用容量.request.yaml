@@ -1,0 +1,18 @@
+$kind: http-request
+url: '{{base_url}}/api/library/items'
+method: GET
+headers:
+  Cookie: '{{library_cookie_a}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("列表和已用容量归零", () => {
+        const response = pm.response.json();
+        pm.expect(response.items).to.eql([]);
+        pm.expect(response.used_bytes).to.eql(0);
+      });
+settings:
+  disableCookies: true
+order: 32000

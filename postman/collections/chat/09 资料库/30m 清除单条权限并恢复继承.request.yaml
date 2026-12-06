@@ -1,0 +1,23 @@
+$kind: http-request
+url: '{{base_url}}/api/library/item/access'
+method: POST
+headers:
+  Cookie: '{{library_cookie_a}}'
+  Content-Type: 'application/json'
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "id": "{{library_text_id}}",
+      "access": null
+    }
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("恢复继承账号权限", () => pm.expect(pm.response.json()).to.eql({access_override: null}));
+settings:
+  disableCookies: true
+order: 30650

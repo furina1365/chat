@@ -1,0 +1,24 @@
+$kind: http-request
+url: '{{base_url}}/api/library/items'
+method: GET
+headers:
+  Cookie: '{{library_cookie_a}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("两个条目按 ID 降序，容量只计一次", () => {
+        const response = pm.response.json();
+        pm.expect(response.items).to.eql([
+          JSON.parse(pm.variables.get("library_text_item")),
+          JSON.parse(pm.variables.get("library_file_item"))
+        ]);
+        pm.expect(response.next_before).to.eql(null);
+        pm.expect(response.used_bytes).to.eql(44);
+        pm.expect(Number.isSafeInteger(response.server_now)).to.eql(true);
+        pm.expect(response.server_now).to.be.above(0);
+      });
+settings:
+  disableCookies: true
+order: 10000

@@ -24,6 +24,7 @@ def main():
     parser.add_argument("--admin", action="store_true", help="configure an isolated administrator password")
     parser.add_argument("--session-idle", type=int)
     parser.add_argument("--login-window", type=int)
+    parser.add_argument("--default-library-storage", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if not args.command:
@@ -34,6 +35,8 @@ def main():
     with ExitStack() as stack:
         databases = start_databases(stack)
         config = server_config(databases, pool_size=2)
+        if args.default_library_storage:
+            config.get("library", {}).pop("storage_dir", None)
         config["server"].update(host=HOST, io_threads=2, worker_threads=2, business_threads=2,
                                 enable_test_routes=True)
         config["auth"]["secure_cookie"] = False

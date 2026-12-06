@@ -1,0 +1,27 @@
+$kind: http-request
+url: '{{base_url}}/api/library/shared?token={{library_file_token}}&download=1'
+method: GET
+queryParams:
+  - key: token
+    value: '{{library_file_token}}'
+  - key: download
+    value: '1'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("内容类型及原始内容", () => {
+        pm.expect(pm.response.headers.get("Content-Type")).to.eql("application/octet-stream");
+        pm.expect(pm.response.text()).to.eql("A\u0000B\n尾");
+      });
+
+      pm.test("安全附件响应头", () => {
+        const disposition = pm.response.headers.get("Content-Disposition").toLowerCase();
+        pm.expect(disposition).to.match(/^attachment(?:;|$)/);
+        pm.expect(disposition).to.include("filename*=utf-8''%e8%b5%84%e6%96%99%e5%ba%93%e6%a0%b7%e4%be%8b%20%22%e6%96%87%e4%bb%b6%22.bin");
+        pm.expect(pm.response.headers.get("X-Content-Type-Options")).to.eql("nosniff");
+      });
+settings:
+  disableCookies: true
+order: 23000

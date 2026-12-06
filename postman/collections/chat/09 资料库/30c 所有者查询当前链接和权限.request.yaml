@@ -1,0 +1,27 @@
+$kind: http-request
+url: '{{base_url}}/api/library/share?id={{library_text_id}}'
+method: GET
+headers:
+  Cookie: '{{library_cookie_a}}'
+queryParams:
+  - key: id
+    value: '{{library_text_id}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("读取当前有效的仅所有者链接", () => {
+        const response = pm.response.json();
+        pm.expect(response).to.have.all.keys("share");
+        const share = response.share;
+        pm.expect(share).to.have.all.keys("token", "access", "expires_at", "share_base_url", "lan_origins", "server_now");
+        pm.expect(share.access).to.eql("owner");
+        pm.expect(share.token).to.eql(pm.variables.get("library_owner_token"));
+        pm.expect(share.expires_at).to.eql(pm.variables.get("library_owner_expiry"));
+        pm.expect(Number.isSafeInteger(share.server_now)).to.eql(true);
+        pm.expect(share.expires_at).to.be.above(share.server_now);
+      });
+settings:
+  disableCookies: true
+order: 30150

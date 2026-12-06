@@ -1,0 +1,25 @@
+$kind: http-request
+url: '{{base_url}}/api/library/settings'
+method: POST
+headers:
+  Content-Type: 'application/json'
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "default_access": "public"
+    }
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 401", () => pm.response.to.have.status(401));
+      pm.test("需登录才能保存设置", () => {
+        const response = pm.response.json();
+        pm.expect(response).to.have.all.keys("code", "error");
+        pm.expect(response.code).to.eql("unauthenticated");
+      });
+settings:
+  disableCookies: true
+order: 25200

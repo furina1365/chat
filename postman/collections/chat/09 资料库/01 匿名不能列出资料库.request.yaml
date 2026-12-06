@@ -1,0 +1,16 @@
+$kind: http-request
+url: '{{base_url}}/api/library/items'
+method: GET
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 401", () => pm.response.to.have.status(401));
+      pm.test("稳定错误码", () => {
+        const response = pm.response.json();
+        pm.expect(response.code).to.eql("unauthenticated");
+        pm.expect(response.error).to.be.a("string").and.not.empty;
+      });
+settings:
+  disableCookies: true
+order: 1000

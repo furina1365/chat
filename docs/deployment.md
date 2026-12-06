@@ -47,9 +47,27 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON example_db.* TO 'example_user'@'127.0.0.
 mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261114-admin.sql
 # 升级到支持回复续写的版本时执行
 mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261128-continue-reply.sql
+# 升级到支持 Library 的版本时执行
+mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261206-library.sql
+# 升级到支持 Library 分享权限的版本时执行
+mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261206-share-permissions.sql
+# 升级到支持 Library 默认权限和条目倒计时的版本时执行
+mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261206-share-settings.sql
+# 升级到 Library 磁盘存储版本时执行
+mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261206-storage.sql
 ```
 
 升级前的回复可查看、重放和重新生成。续写需要原模型信息，从升级后生成的回复开始记录。
+
+Library 在 MySQL 保存条目元数据与相对存储键，文件内容和文本正文写入 `library.storage_dir` 下按数据库区分的子目录。`storage_dir` 为非空路径，默认 `data/library`，相对路径从服务工作目录解析。运行服务的账号需能读写该目录。备份和恢复时应同时包含 MySQL 数据库和对应的 Library 内容目录。
+
+`config.json` 的 `library` 配置组还可设置单账号容量 `account_quota_mib`（默认 256）、全站容量 `site_quota_mib`（默认 2048）、新条目保留秒数 `retention_seconds`（默认 600，设为 0 时由用户手动删除）和分享链接有效秒数 `share_ttl_seconds`（默认 600）。条目保存后会记录自己的清理时间，倒计时结束时停止访问并由服务清理。反向代理需允许 `POST /api/library/items` 的 8 MiB 请求正文，可参考 `nginx.conf.example`。
+
+已有 Library 数据库升级时，首次启动沿用原来的配置，为旧条目补记清理时间。升级前若未配置 `retention_seconds`，旧条目会继续长期保留。补记完成后可调整新条目的保留时长。
+
+升级到磁盘存储前，停止使用该数据库的所有服务实例并备份数据库。依次应用 `20261206-share-settings.sql` 和 `20261206-storage.sql` 中尚未执行的迁移，然后启动新版。新版首次启动会将未到期的旧文件与文本写入存储目录，在校验写入结果后清空相应的 BLOB。需要回到旧版本时，恢复迁移前的数据库备份。
+
+Library 分享默认沿用浏览器访问 Chat 的协议、域名和对外端口。需要固定入口时，将 `library.share_base_url` 设为对外使用的 HTTP(S) 源，例如 `https://chat.example.com`，可带端口。局域网 HTTP 直连时，可将 `server.host` 设为局域网 IP 或 `0.0.0.0`。从本机回环地址打开这种服务时，分享窗口会提供服务监听的局域网地址，有多个地址时可切换。
 
 ### 1.3 配置 `/admin` 管理后台密码（可选）
 
@@ -68,6 +86,8 @@ python3 scripts/set-admin-password.py
 [`Dockerfile`](../Dockerfile) 基于 Ubuntu 24.04 多阶段构建，内置前端静态资源与 Reactor（`epoll`）后端二进制，以非 root 用户（UID `10001`）运行。多架构预构建镜像（`linux/amd64` 与 `linux/arm64`）发布在 GHCR（`ghcr.io/furina1365/chat`），配套部署包（`chat-deploy-vX.Y.Z.tar.gz` 与 `SHA256SUMS.txt`）发布在 [GitHub Releases](https://github.com/furina1365/chat/releases)。
 
 [`compose.yaml`](../compose.yaml) 默认使用 Linux `host` 网络模式，直接访问宿主机 `127.0.0.1:3306`（MySQL）和 `127.0.0.1:6379`（Redis）。应用在宿主机网络上默认监听 `127.0.0.1:53411`，同机 Nginx 可直接连接该地址。
+
+两种 Compose 编排都将命名卷 `library_data` 挂载到 `/app/data/library`。该目录允许容器服务账号 UID `10001` 写入。自定义 `library.storage_dir` 时，将持久化存储挂载到相应容器路径并授予该账号读写权限。
 
 ### 2.1 从 GitHub Releases 部署预构建镜像（推荐）
 
@@ -179,6 +199,18 @@ tar -xzf chat-deploy-vX.Y.Z.tar.gz
 docker compose -f compose.standalone.yaml exec -T mysql \
   sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' \
   < backend/db/migrations/20261128-continue-reply.sql
+docker compose -f compose.standalone.yaml exec -T mysql \
+  sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' \
+  < backend/db/migrations/20261206-library.sql
+docker compose -f compose.standalone.yaml exec -T mysql \
+  sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' \
+  < backend/db/migrations/20261206-share-permissions.sql
+docker compose -f compose.standalone.yaml exec -T mysql \
+  sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' \
+  < backend/db/migrations/20261206-share-settings.sql
+docker compose -f compose.standalone.yaml exec -T mysql \
+  sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' \
+  < backend/db/migrations/20261206-storage.sql
 
 # 若此前在 .env 中固定了 CHAT_IMAGE_TAG，请同步更新为新版本标签
 docker compose -f compose.standalone.yaml pull server
@@ -260,7 +292,7 @@ scp deploy/binary/chat-binary.tar.gz user@your-server:~/chat/
 
 ### 3.2 目标服务器运行
 
-目标机器仅需运行时共享库（`libcurl`、`OpenSSL`、`libmysqlclient`、`libstdc++` 及系统 CA 证书），无需编译器、Node.js 或 Python：
+目标机器仅需运行时共享库（`libcurl`、`OpenSSL`、`libmysqlclient`、`libstdc++`、ICU 及系统 CA 证书），无需编译器、Node.js 或 Python。ICU 版本需与构建时链接的共享库匹配：
 
 ```bash
 cd ~/chat
@@ -333,10 +365,11 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 5. 升级与多实例部署
 
-- **版本升级**：备份配置与数据库，停止应用并解压新版包，应用所需的数据库迁移后再启动新版。
+- **版本升级**：备份配置、数据库和 Library 内容目录，停止应用并解压新版包，应用所需的数据库迁移后再启动新版。
 - **Turnstile 配置升级**：启动新版前删除旧 `auth.turnstile.chat.enabled`，并设置 `auth.turnstile.enabled`。[Turnstile 配置迁移](configuration.md#turnstile-配置迁移)
 - 已显式配置的 `server.host`（包括 `0.0.0.0`）在升级后继续生效。同机 Nginx 部署若要改为只监听本机，删除该字段或将其设为 `127.0.0.1`，然后重启应用。
 - **水平扩展多实例**：
   - 多个 `server` 实例可部署在不同端口或主机上，前置 Nginx 做负载均衡。
   - 所有实例必须指向同一套 MySQL 与 Redis 逻辑主节点，并使用完全一致的 `auth.key_namespace`、`auth.session_namespace`、`email.key_namespace` 和 `auth.session_idle_seconds`。
+  - 使用同一 MySQL 数据库的实例需将各自的 `library.storage_dir` 指向同一可读写的共享目录，并以相同的有效 UID 运行。跨主机部署时，将同一份共享存储挂载到各主机。
   - 限流、设备会话、密码变更撤销与生成租约均基于 MySQL/Redis 共享状态，天然支持多实例一致。

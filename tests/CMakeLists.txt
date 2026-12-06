@@ -191,6 +191,14 @@ chat_python_test(integration.auth.login_window "integration;auth" 90 tests.suppo
   --login-window 3 --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_api_tests>"
   --gtest_filter=LoginWindowHttp.*)
 
+chat_test_executable(chat_library_tests library/library_integration_test.cc)
+chat_python_test(integration.library.api "integration;library" 90 tests.support.run_with_server
+  --default-library-storage --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_library_tests>" --gtest_filter=LibraryHttp.*)
+chat_python_test(integration.library.limits "integration;library" 90 tests.library.limits_fixture
+  --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_library_tests>")
+chat_python_test(integration.library.storage_migration "integration;library" 90 tests.library.storage_migration_fixture
+  --server "$<TARGET_FILE:server>")
+
 set(CHAT_TEST_CHROMIUM "" CACHE FILEPATH "Chromium or Chrome executable for the browser tests")
 set(CHAT_TEST_NGINX "" CACHE FILEPATH "Nginx executable for the browser proxy-origin regression")
 if(CHAT_TEST_CHROMIUM)
@@ -213,6 +221,8 @@ if(CHAT_TEST_CHROMIUM)
   chat_python_test(browser.stream_limits "browser;chat" 120 tests.chat.stream_size_fixture
     --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}")
   chat_python_test(browser.chat_rendering "browser;chat" 120 tests.chat.browser_rendering
+    --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}")
+  chat_python_test(browser.library "browser;library" 120 tests.library.browser
     --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}")
   foreach(browser_case landing-page conversation-rename scroll-top-anchor thinking-toggle composer-and-sidebar)
     string(REPLACE "-" "_" test_name "${browser_case}")

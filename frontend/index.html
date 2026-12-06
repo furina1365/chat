@@ -8,7 +8,8 @@
   <title>Chat · 新对话</title>
   <link rel="icon" href="/favicon.svg?v=1823e183fa" type="image/svg+xml">
   <link rel="stylesheet" href="/vendor/katex.css?v=864f909fc1">
-  <link rel="stylesheet" href="/src/styles.css?v=947d0d4a6b">
+  <link rel="stylesheet" href="/src/styles.css?v=b9de3f762e">
+  <link rel="stylesheet" href="/src/library-tools.css?v=3c174c6e9d">
 </head>
 
 <body>
@@ -29,6 +30,19 @@
     </symbol>
     <symbol id="icon-plus" viewBox="0 0 24 24">
       <path d="M12 5v14M5 12h14" />
+    </symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24">
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+    </symbol>
+    <symbol id="icon-file" viewBox="0 0 24 24">
+      <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7" />
+    </symbol>
+    <symbol id="icon-text" viewBox="0 0 24 24">
+      <path d="M5 5h14M12 5v14m-4 0h8" />
+    </symbol>
+    <symbol id="icon-clock" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
     </symbol>
     <symbol id="icon-stop" viewBox="0 0 24 24">
       <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none" />
@@ -279,6 +293,9 @@
         <button class="new-chat" id="new-chat"><svg>
             <use href="#icon-plus" />
           </svg>新对话</button>
+        <button class="library-nav" id="open-library" type="button" aria-controls="library-page">
+          <svg aria-hidden="true"><use href="#icon-folder" /></svg>Library
+        </button>
       </div>
       <div class="history-section">
         <h2>最近对话</h2>
@@ -413,6 +430,71 @@
         </form>
       </div>
     </main>
+    <main id="library-page" class="library-page" aria-labelledby="library-title" hidden>
+      <header class="topbar">
+        <button class="icon-button" id="library-sidebar" type="button" aria-label="展开侧栏" title="展开侧栏" aria-controls="sidebar" aria-expanded="false">
+          <svg aria-hidden="true"><use href="#icon-panel" /></svg>
+        </button>
+        <div class="topbar-actions">
+          <button class="text-button" id="close-library" type="button">返回对话</button>
+          <button class="icon-button theme-toggle" id="library-theme-toggle" type="button" aria-label="切换深色模式" title="切换深色模式">
+            <svg class="theme-icon-moon" aria-hidden="true"><use href="#icon-moon" /></svg>
+            <svg class="theme-icon-sun" aria-hidden="true"><use href="#icon-sun" /></svg>
+          </button>
+        </div>
+      </header>
+      <div class="library-scroll" id="library-scroll">
+        <div class="library-content">
+          <div class="library-heading">
+            <div>
+              <h1 id="library-title" tabindex="-1">Library</h1>
+              <p id="library-retention" class="library-muted" hidden></p>
+            </div>
+            <div class="library-heading-actions">
+              <span id="library-quota" class="library-muted" hidden></span>
+              <button class="secondary-button" id="library-permissions" type="button" disabled>权限设置</button>
+            </div>
+          </div>
+          <div class="library-layout">
+            <section class="library-intake" aria-labelledby="library-intake-title">
+              <h2 id="library-intake-title">添加内容</h2>
+              <div class="library-dropzone" id="library-dropzone">
+                <svg class="library-drop-icon" aria-hidden="true"><use href="#icon-folder" /></svg>
+                <div>
+                  <span class="library-drop-label">把文件拖到这里</span>
+                  <p class="library-muted" id="library-file-limit" hidden></p>
+                </div>
+                <input id="library-files" type="file" multiple hidden>
+                <div class="library-upload-actions">
+                  <button class="primary-button" id="library-choose-files" type="button">选择文件</button>
+                  <button class="secondary-button" id="library-save-text" type="button">粘贴文本</button>
+                </div>
+              </div>
+              <div class="library-tools" aria-label="PDF 工具" role="group">
+                <button class="secondary-button" type="button" data-library-pdf="image">图片转 PDF</button>
+                <button class="secondary-button" type="button" data-library-pdf="pdf">合并 PDF</button>
+              </div>
+              <section class="library-transfers" id="library-transfers" aria-labelledby="library-transfers-title" hidden>
+                <h2 id="library-transfers-title">上传任务</h2>
+                <ul id="library-transfer-list"></ul>
+              </section>
+            </section>
+            <section class="library-items" aria-labelledby="library-items-title">
+              <div class="library-list-heading">
+                <h2 id="library-items-title">已保存</h2>
+                <input class="library-search" id="library-search" type="search" aria-label="搜索已保存项目" placeholder="搜索文件或文本" autocomplete="off">
+              </div>
+              <p id="library-status" class="library-status" role="status"></p>
+              <div class="library-list-columns" aria-hidden="true"><span>内容</span><span>剩余时间</span><span>操作</span></div>
+              <p id="library-list-message" class="library-list-message" role="status"></p>
+              <ul id="library-item-list" aria-label="已保存项目"></ul>
+              <button id="library-retry-list" class="secondary-button" type="button" hidden>重新加载</button>
+              <button id="library-more" class="secondary-button" type="button" hidden>加载更多</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </main>
     <main id="account-page" class="account-page" aria-labelledby="account-title" hidden>
       <div class="account-page-content">
         <header class="account-heading">
@@ -510,6 +592,89 @@
       </div>
     </main>
   </div>
+  <main id="library-receiver" class="library-receiver" aria-labelledby="library-receiver-title" hidden>
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true"><svg><use href="#icon-brand" /></svg></span>Chat
+      </a>
+      <div class="topbar-actions">
+        <button class="icon-button theme-toggle" id="library-receiver-theme-toggle" type="button" aria-label="切换深色模式" title="切换深色模式">
+          <svg class="theme-icon-moon" aria-hidden="true"><use href="#icon-moon" /></svg>
+          <svg class="theme-icon-sun" aria-hidden="true"><use href="#icon-sun" /></svg>
+        </button>
+      </div>
+    </header>
+    <div class="library-receiver-content">
+      <span class="library-file-icon" aria-hidden="true"><svg><use href="#icon-folder" /></svg></span>
+      <h1 id="library-receiver-title">Library 分享</h1>
+      <p class="library-muted" id="library-receiver-details" hidden></p>
+      <button class="primary-button" id="library-receiver-action" type="button" hidden></button>
+      <button class="primary-button" id="library-receiver-login" type="button" hidden>登录</button>
+      <p class="library-status" id="library-receiver-status" role="status"></p>
+    </div>
+  </main>
+  <dialog class="auth-dialog library-dialog" id="library-text-dialog" aria-labelledby="library-text-title">
+    <form class="auth-card account-form" id="library-text-form">
+      <h2 id="library-text-title">保存文本</h2>
+      <label>文本内容<textarea name="text" rows="7" required autofocus spellcheck="false" placeholder="输入或粘贴文本" aria-describedby="library-text-limit"></textarea></label>
+      <p class="library-muted" id="library-text-limit" hidden></p>
+      <p class="library-status" id="library-text-status" role="status"></p>
+      <div class="confirmation-actions">
+        <button class="secondary-button" type="button" data-library-close>取消</button>
+        <button class="primary-button" type="submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="auth-dialog library-dialog" id="library-permission-dialog" aria-labelledby="library-permission-title">
+    <form class="auth-card account-form" id="library-permission-form">
+      <h2 id="library-permission-title">权限设置</h2>
+      <p class="library-dialog-name" id="library-permission-item" hidden></p>
+      <label><span id="library-permission-label">默认访问范围</span><select id="library-permission-access" autofocus></select></label>
+      <p class="library-muted" id="library-permission-hint"></p>
+      <p class="library-status" id="library-permission-status" role="status"></p>
+      <div class="confirmation-actions">
+        <button class="secondary-button" type="button" data-library-close>取消</button>
+        <button class="primary-button" id="library-permission-save" type="submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="auth-dialog library-dialog" id="library-share-dialog" aria-labelledby="library-share-title">
+    <div class="auth-card account-form">
+      <div class="auth-header-row">
+        <h2 id="library-share-title">分享</h2>
+        <button class="icon-button" type="button" data-library-close aria-label="关闭" title="关闭" autofocus>
+          <svg aria-hidden="true"><use href="#icon-close" /></svg>
+        </button>
+      </div>
+      <p class="library-dialog-name" id="library-share-name"></p>
+      <p class="library-muted" id="library-share-access-hint"></p>
+      <button class="secondary-button" id="library-share-save" type="button" disabled>生成链接</button>
+      <div class="library-share-content" id="library-share-content" hidden>
+        <label id="library-share-origins" hidden>局域网地址<select id="library-share-origin"></select></label>
+        <img class="library-share-code" id="library-share-code" alt="分享链接二维码" width="196" height="196" hidden>
+        <p class="library-status" id="library-share-qr-status" role="status"></p>
+        <div class="library-share-local" id="library-share-local" hidden>
+          <strong>仅本机可用</strong>
+          <p class="library-muted">跨设备分享时，请从局域网地址打开 Library，或请管理员配置公开分享域名。</p>
+        </div>
+        <label>分享链接<input id="library-share-link" type="url" readonly></label>
+        <p class="library-muted" id="library-share-expiration"></p>
+        <button class="primary-button" id="library-copy-link" type="button">复制链接</button>
+      </div>
+      <p class="library-status" id="library-share-status" role="status"></p>
+    </div>
+  </dialog>
+  <dialog class="auth-dialog library-dialog" id="library-delete-dialog" aria-labelledby="library-delete-title" aria-describedby="library-delete-name">
+    <form class="auth-card account-form" id="library-delete-form">
+      <h2 id="library-delete-title">删除项目</h2>
+      <p class="library-dialog-name" id="library-delete-name"></p>
+      <p class="library-status" id="library-delete-status" role="status"></p>
+      <div class="confirmation-actions">
+        <button class="secondary-button" type="button" data-library-close autofocus>取消</button>
+        <button class="primary-button danger-button" type="submit">删除</button>
+      </div>
+    </form>
+  </dialog>
   <dialog class="auth-dialog" id="delete-conversation-dialog" aria-labelledby="delete-conversation-title" aria-describedby="delete-conversation-name">
     <form class="auth-card" method="dialog">
       <h2 id="delete-conversation-title">删除对话</h2>
@@ -521,7 +686,7 @@
     </form>
   </dialog>
   <script src="/vendor/markdown.js?v=fcb50a5e87"></script>
-  <script src="/src/app.js?v=b5a643e7a8"></script>
+  <script src="/src/app.js?v=79b23578e0"></script>
 </body>
 
 </html>

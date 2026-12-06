@@ -43,6 +43,7 @@ coverage/
 # Runtime output
 *.log
 *.pid
+/data/library/
 
 # Local configuration and credentials
 /config.json

@@ -2,11 +2,11 @@ openapi: 3.1.0
 info:
   title: Chat API
   version: 1.0.0
-  summary: 账号认证、用户管理、历史会话与流式聊天 HTTP 接口定义
+  summary: 账号认证、用户管理、资料库、历史会话与流式聊天 HTTP 接口定义
   description: >-
-    Chat 服务全部 35 个生产 HTTP 接口的机器可读 OpenAPI 3.1 契约。
-    业务接口均使用 JSON，ID 以十进制字符串表示；业务 POST 须携带
-    `Content-Type: application/json` 与 `X-Chat-Request: 1`。
+    Chat 服务全部 42 个生产 HTTP 接口的机器可读 OpenAPI 3.1 契约。
+    ID 以十进制字符串表示，业务 POST 须携带 `X-Chat-Request: 1`。
+    请求体默认使用 `application/json`，资料库上传使用 `application/octet-stream`。
     领域术语遵循仓库根目录 `GLOSSARY.md`（首段输出、继续生成、重新生成、
     全站 Token 额度、个人 Token 额度、短期访问凭证）。
 servers:
@@ -19,6 +19,8 @@ tags:
     description: 管理员登录、会话与用户管理
   - name: Chat
     description: 模型列表、Token 额度、对话历史与流式/非流式聊天
+  - name: Library
+    description: 私有资料库与访客分享读取
 components:
   securitySchemes:
     sessionCookie:
@@ -452,6 +454,232 @@ components:
           type: string
         truncated:
           type: boolean
+    LibraryId:
+      type: string
+      pattern: "^[1-9][0-9]*$"
+    LibraryKind:
+      type: string
+      enum: [file, text]
+    LibraryToken:
+      type: string
+      pattern: "^[0-9a-f]{64}$"
+    LibraryServerNow:
+      type: integer
+      format: int64
+      description: 服务器当前时间（Unix 毫秒），可计算同一响应中各到期时间的剩余时长。
+    LibraryShareAccess:
+      type: string
+      enum: [public, owner]
+      description: public 允许任意持有链接的人访问，owner 仅允许条目所有者访问。
+    LibraryAccessOverride:
+      description: 单条权限，null 表示跟随账号默认值。
+      oneOf:
+        - $ref: "#/components/schemas/LibraryShareAccess"
+        - type: "null"
+    LibrarySettings:
+      type: object
+      additionalProperties: false
+      required: [default_access]
+      properties:
+        default_access:
+          $ref: "#/components/schemas/LibraryShareAccess"
+    LibraryItemAccessRequest:
+      type: object
+      additionalProperties: false
+      required: [id, access]
+      properties:
+        id:
+          $ref: "#/components/schemas/LibraryId"
+        access:
+          $ref: "#/components/schemas/LibraryAccessOverride"
+    LibraryItemAccessResponse:
+      type: object
+      additionalProperties: false
+      required: [access_override]
+      properties:
+        access_override:
+          $ref: "#/components/schemas/LibraryAccessOverride"
+    LibraryShareRequest:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id:
+          $ref: "#/components/schemas/LibraryId"
+        access:
+          $ref: "#/components/schemas/LibraryShareAccess"
+    LibraryItemIdRequest:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id:
+          $ref: "#/components/schemas/LibraryId"
+    LibraryItem:
+      type: object
+      additionalProperties: false
+      required: [id, kind, name, size, created_at, expires_at, access_override]
+      properties:
+        id:
+          $ref: "#/components/schemas/LibraryId"
+        kind:
+          $ref: "#/components/schemas/LibraryKind"
+        name:
+          type: string
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 内容字节数
+        created_at:
+          type: integer
+          format: int64
+          description: 创建时间（Unix 毫秒）
+        expires_at:
+          type: [integer, "null"]
+          format: int64
+          description: 保存时固定的条目到期时间（Unix 毫秒），null 表示保留至删除。
+        access_override:
+          $ref: "#/components/schemas/LibraryAccessOverride"
+    LibraryListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, next_before, used_bytes, quota_bytes, max_file_bytes, max_text_bytes, server_now, default_access, retention_seconds]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/LibraryItem"
+        next_before:
+          oneOf:
+            - $ref: "#/components/schemas/LibraryId"
+            - type: "null"
+        used_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        quota_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+          default: 268435456
+          description: 当前账号的内容容量上限（字节）
+        max_file_bytes:
+          type: integer
+          const: 8388608
+        max_text_bytes:
+          type: integer
+          const: 1048576
+        server_now:
+          $ref: "#/components/schemas/LibraryServerNow"
+        default_access:
+          $ref: "#/components/schemas/LibraryShareAccess"
+          description: 当前账号的默认条目权限，新账号默认为 owner。
+        retention_seconds:
+          type: integer
+          minimum: 0
+          default: 600
+          description: 新条目的保留秒数，0 表示保留至删除。
+    LibraryShareResponse:
+      type: object
+      additionalProperties: false
+      required: [token, access, expires_at, share_base_url, lan_origins, server_now]
+      properties:
+        token:
+          $ref: "#/components/schemas/LibraryToken"
+        access:
+          $ref: "#/components/schemas/LibraryShareAccess"
+        expires_at:
+          type: integer
+          format: int64
+          description: 到期时间（Unix 毫秒）
+        share_base_url:
+          type: [string, "null"]
+          format: uri
+          pattern: "^https?://[^/?#@\\s]+$"
+          description: 由 `library.share_base_url` 指定的 HTTP(S) 来源，配置为空时为 null。
+        lan_origins:
+          type: array
+          description: 直连本机 HTTP 且服务监听允许局域网访问时返回候选来源，其他情况下为空数组。
+          items:
+            type: string
+            format: uri
+            pattern: "^http://[^/?#@\\s]+$"
+        server_now:
+          $ref: "#/components/schemas/LibraryServerNow"
+    LibrarySharedMetadata:
+      type: object
+      additionalProperties: false
+      required: [item, expires_at, server_now]
+      properties:
+        item:
+          type: object
+          additionalProperties: false
+          required: [kind, name, size]
+          properties:
+            kind:
+              $ref: "#/components/schemas/LibraryKind"
+            name:
+              type: string
+            size:
+              type: integer
+              format: int64
+              minimum: 0
+              description: 内容字节数
+        expires_at:
+          type: integer
+          format: int64
+          description: 到期时间（Unix 毫秒）
+        server_now:
+          $ref: "#/components/schemas/LibraryServerNow"
+  headers:
+    LibraryContentDisposition:
+      description: 文件响应包含附件标记和安全编码的文件名，使用 UTF-8 filename* 参数。
+      schema:
+        type: string
+    LibraryNoSniff:
+      description: 禁止浏览器嗅探内容类型
+      schema:
+        type: string
+        const: nosniff
+  responses:
+    LibraryInvalidRequest:
+      description: 查询参数或请求体无效（`invalid_request`）
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    LibraryUnauthenticated:
+      description: 需要普通登录会话（`unauthenticated`）
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    LibraryForbidden:
+      description: 请求来源或 POST 的 CSRF 校验失败
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    LibraryItemNotFound:
+      description: 条目不存在或不属于当前账号（`not_found`）
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    LibrarySessionChanged:
+      description: 会话绑定不匹配（`session_changed`）
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    LibraryUnavailable:
+      description: 依赖服务暂不可用
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
 paths:
   /api/auth/config:
     get:
@@ -1324,6 +1552,469 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/library/items:
+    get:
+      tags: [Library]
+      operationId: listLibraryItems
+      summary: 搜索并分页查询当前账号的资料库
+      description: 按 ID 降序返回最多 50 条，账号用量按内容字节统计。next_before 为 null 时结束。
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: q
+          in: query
+          description: 查询条目名称与文本内容的 UTF-8 搜索词
+          schema:
+            type: string
+        - name: before
+          in: query
+          description: 游标条目 ID，返回 ID 小于此值的条目
+          schema:
+            $ref: "#/components/schemas/LibraryId"
+      responses:
+        "200":
+          description: 当前账号的条目、游标、容量统计、默认权限及新条目保留秒数
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryListResponse"
+        "400":
+          $ref: "#/components/responses/LibraryInvalidRequest"
+        "401":
+          $ref: "#/components/responses/LibraryUnauthenticated"
+        "403":
+          $ref: "#/components/responses/LibraryForbidden"
+        "409":
+          $ref: "#/components/responses/LibrarySessionChanged"
+        "503":
+          $ref: "#/components/responses/LibraryUnavailable"
+    post:
+      tags: [Library]
+      operationId: uploadLibraryItem
+      summary: 保存文件或 UTF-8 文本
+      description: >-
+        每账号最多 1000 条。账号默认容量为 256 MiB，全站默认容量为 2 GiB。
+        原条目仍有效时，同一账号用同一 request_id 重试且类型、名称、内容一致会返回原条目与 201，
+        改变任意一项返回 409。条目删除或过期后，再次上传会创建新条目。
+        新条目默认保留 600 秒，到期时间在保存时固定。配置为 0 时保留至删除。
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: kind
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/LibraryKind"
+        - name: name
+          in: query
+          description: 文件必传。文本省略时从第一条非空行生成短预览。自定义名称经 URL 编码，解码后长 1–255 字节，禁止控制字符、斜杠和反斜杠。
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: request_id
+          in: query
+          required: true
+          description: 账号内的幂等标识
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{1,80}$"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+              description: 文件可为空且最多 8 MiB，文本须为有效的非空 UTF-8 且最多 1 MiB。
+      responses:
+        "201":
+          description: 条目已保存，或返回同一上传的原条目
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [item]
+                properties:
+                  item:
+                    $ref: "#/components/schemas/LibraryItem"
+        "400":
+          $ref: "#/components/responses/LibraryInvalidRequest"
+        "401":
+          $ref: "#/components/responses/LibraryUnauthenticated"
+        "403":
+          $ref: "#/components/responses/LibraryForbidden"
+        "409":
+          description: >-
+            幂等标识冲突（`conflict`）、账号额度耗尽（`library_quota_exceeded`）、
+            全站额度耗尽（`library_site_quota_exceeded`）、达到账号条目上限
+            （`library_item_limit`）或会话绑定不匹配（`session_changed`）。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: 内容超过所选类型的大小上限
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/LibraryUnavailable"
+  /api/library/settings:
+    post:
+      tags: [Library]
+      operationId: updateLibrarySettings
+      summary: 更新当前账号的默认分享权限
+      description: 仅跟随账号默认值且有效权限发生变化的条目会吊销旧链接。
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LibrarySettings"
+            example: {default_access: public}
+      responses:
+        "200":
+          description: 已保存的账号默认权限
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibrarySettings"
+              example: {default_access: public}
+        "400":
+          $ref: "#/components/responses/LibraryInvalidRequest"
+        "401":
+          $ref: "#/components/responses/LibraryUnauthenticated"
+        "403":
+          $ref: "#/components/responses/LibraryForbidden"
+        "409":
+          $ref: "#/components/responses/LibrarySessionChanged"
+        "503":
+          $ref: "#/components/responses/LibraryUnavailable"
+  /api/library/item/access:
+    post:
+      tags: [Library]
+      operationId: updateLibraryItemAccess
+      summary: 更新单条分享权限或恢复继承
+      description: access 传 null 时恢复跟随账号默认值。有效权限变化时吊销旧链接。
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LibraryItemAccessRequest"
+            examples:
+              public:
+                value: {id: "42", access: public}
+              inherit:
+                value: {id: "42", access: null}
+      responses:
+        "200":
+          description: 已保存的单条权限
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryItemAccessResponse"
+              examples:
+                public:
+                  value: {access_override: public}
+                inherit:
+                  value: {access_override: null}
+        "400":
+          $ref: "#/components/responses/LibraryInvalidRequest"
+        "401":
+          $ref: "#/components/responses/LibraryUnauthenticated"
+        "403":
+          $ref: "#/components/responses/LibraryForbidden"
+        "404":
+          $ref: "#/components/responses/LibraryItemNotFound"
+        "409":
+          $ref: "#/components/responses/LibrarySessionChanged"
+        "503":
+          $ref: "#/components/responses/LibraryUnavailable"
+  /api/library/content:
+    get:
+      tags: [Library]
+      operationId: getLibraryContent
+      summary: 读取当前账号条目的原始内容
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: id
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/LibraryId"
+      responses:
+        "200":
+          description: 文件作为附件下载，文本使用 UTF-8 原样返回。
+          headers:
+            Content-Disposition:
+              $ref: "#/components/headers/LibraryContentDisposition"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/LibraryNoSniff"
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+            text/plain; charset=utf-8:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/LibraryInvalidRequest"
+        "401":
+          $ref: "#/components/responses/LibraryUnauthenticated"
+        "403":
+          $ref: "#/components/responses/LibraryForbidden"
+        "404":
+          $ref: "#/components/responses/LibraryItemNotFound"
+        "409":
+          $ref: "#/components/responses/LibrarySessionChanged"
+        "503":
+          $ref: "#/components/responses/LibraryUnavailable"
+  /api/library/delete:
+    post:
+      tags: [Library]
+      operationId: deleteLibraryItem
+      summary: 删除当前账号的条目并使其分享链接失效
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LibraryItemIdRequest"
+      responses:
+        "200":
+          description: 条目已删除，容量已释放
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          $ref: "#/components/responses/LibraryInvalidRequest"
+        "401":
+          $ref: "#/components/responses/LibraryUnauthenticated"
+        "403":
+          $ref: "#/components/responses/LibraryForbidden"
+        "404":
+          $ref: "#/components/responses/LibraryItemNotFound"
+        "409":
+          $ref: "#/components/responses/LibrarySessionChanged"
+        "503":
+          $ref: "#/components/responses/LibraryUnavailable"
+  /api/library/share:
+    get:
+      tags: [Library]
+      operationId: getLibraryShare
+      summary: 查询当前账号条目的有效分享
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: id
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/LibraryId"
+      responses:
+        "200":
+          description: 当前有效分享，未分享或链接已到期时返回 null。
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [share]
+                properties:
+                  share:
+                    oneOf:
+                      - $ref: "#/components/schemas/LibraryShareResponse"
+                      - type: "null"
+              examples:
+                unshared:
+                  value:
+                    share: null
+                owner:
+                  value:
+                    share:
+                      token: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                      access: owner
+                      expires_at: 1733200600000
+                      share_base_url: null
+                      lan_origins: []
+                      server_now: 1733200003000
+        "400":
+          $ref: "#/components/responses/LibraryInvalidRequest"
+        "401":
+          $ref: "#/components/responses/LibraryUnauthenticated"
+        "403":
+          $ref: "#/components/responses/LibraryForbidden"
+        "404":
+          $ref: "#/components/responses/LibraryItemNotFound"
+        "409":
+          $ref: "#/components/responses/LibrarySessionChanged"
+        "503":
+          $ref: "#/components/responses/LibraryUnavailable"
+    post:
+      tags: [Library]
+      operationId: createLibraryShare
+      summary: 创建或复用有效分享链接
+      description: >-
+        分享链接默认有效十分钟，条目保留期先届满时链接提前失效。
+        只提交 id 时按条目的有效权限创建或复用分享，新账号默认 owner。
+        兼容调用者可传 access，同时写入单条权限并创建或复用链接。有效权限变化会使原令牌立即失效。
+        浏览器将 `/#library-share=<token>` 拼接到选定来源。优先使用配置来源，其次使用当前非本机页面来源。
+        用户从本机、回环或通配地址打开页面时可以选择候选局域网来源。只剩本机来源时页面显示仅本机可用的链接并隐藏二维码。
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LibraryShareRequest"
+            examples:
+              currentAccess:
+                value:
+                  id: "42"
+              setAccessAndShare:
+                value:
+                  id: "42"
+                  access: owner
+      responses:
+        "200":
+          description: 分享令牌、访问范围、到期时间及链接来源信息
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryShareResponse"
+              examples:
+                browserOrigin:
+                  summary: 使用当前非本机页面的来源
+                  value:
+                    token: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    access: public
+                    expires_at: 1733200600000
+                    share_base_url: null
+                    lan_origins: []
+                    server_now: 1733200000000
+                lanOrigin:
+                  summary: 本机页面提供局域网候选来源
+                  value:
+                    token: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    access: owner
+                    expires_at: 1733200600000
+                    share_base_url: null
+                    lan_origins: ["http://192.168.1.20:53411"]
+                    server_now: 1733200000000
+                configuredOrigin:
+                  summary: 使用配置的分享来源
+                  value:
+                    token: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    access: owner
+                    expires_at: 1733200600000
+                    share_base_url: "https://chat.example.com:8443"
+                    lan_origins: []
+                    server_now: 1733200000000
+        "400":
+          $ref: "#/components/responses/LibraryInvalidRequest"
+        "401":
+          $ref: "#/components/responses/LibraryUnauthenticated"
+        "403":
+          $ref: "#/components/responses/LibraryForbidden"
+        "404":
+          $ref: "#/components/responses/LibraryItemNotFound"
+        "409":
+          $ref: "#/components/responses/LibrarySessionChanged"
+        "503":
+          $ref: "#/components/responses/LibraryUnavailable"
+  /api/library/shared:
+    get:
+      tags: [Library]
+      operationId: getSharedLibraryItem
+      summary: 读取共享条目的元数据或内容
+      description: 公开链接可匿名使用。仅所有者链接须以条目所有者账号登录后使用。
+      security:
+        - {}
+        - sessionCookie: []
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/LibraryToken"
+        - name: download
+          in: query
+          description: 为 1 时返回原始内容，省略时返回 JSON 元数据。
+          schema:
+            type: string
+            const: "1"
+      responses:
+        "200":
+          description: 共享条目元数据，或下载时返回原始内容。
+          headers:
+            Content-Disposition:
+              $ref: "#/components/headers/LibraryContentDisposition"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/LibraryNoSniff"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibrarySharedMetadata"
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+            text/plain; charset=utf-8:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/LibraryInvalidRequest"
+        "401":
+          description: 仅所有者链接需要登录后访问（`share_login_required`）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: 当前账号无权访问此链接（`share_access_denied`），或请求来源校验失败（`origin_rejected`）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: 令牌缺失、无效、过期或已替换，或分享条目已删除或过期（`not_found`）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/LibraryUnavailable"
   /api/token-usage:
     get:
       tags: [Chat]

@@ -297,7 +297,8 @@ inline Json ConversationView(const history::ConversationView &view)
   for (const auto &message : view.messages) messages.push_back(Message(message));
   return {{"conversation", Conversation(view.conversation)}, {"messages", messages}};
 }
-inline bool Prepare(const HttpRequest &request, const std::shared_ptr<HttpResponse> &response, const AuthHttpConfig &config)
+inline bool Prepare(const HttpRequest &request, const std::shared_ptr<HttpResponse> &response, const AuthHttpConfig &config,
+                    RequestBody body = RequestBody::Json)
 {
   response->SetHeader("Cache-Control", "no-store");
   try
@@ -323,8 +324,14 @@ inline bool Prepare(const HttpRequest &request, const std::shared_ptr<HttpRespon
       response->Reply("204 No Content", "");
       return false;
     }
-    if (request.method != "GET" && (Header(request, "x-chat-request") != "1" || Header(request, "content-type").rfind("application/json", 0) != 0))
-    { ReplyError(response, "403 Forbidden", "csrf_rejected", "请求缺少安全校验信息。"); return false; }
+    if (request.method != "GET")
+    {
+      const auto type = Header(request, "content-type");
+      const bool valid_type = body == RequestBody::Binary ? type == "application/octet-stream"
+                                                         : type.rfind("application/json", 0) == 0;
+      if (Header(request, "x-chat-request") != "1" || !valid_type)
+      { ReplyError(response, "403 Forbidden", "csrf_rejected", "请求缺少安全校验信息。"); return false; }
+    }
     return true;
   }
   catch (const std::invalid_argument &) { ReplyError(response, "400 Bad Request", "invalid_request", "请求头无效。"); return false; }

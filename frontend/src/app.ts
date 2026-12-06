@@ -1,4 +1,5 @@
 import { $, formInput } from './dom';
+import { bindLibrary, isLibraryShareLocation, openLibraryReceiver } from './library';
 import { bindThemeToggle } from './theme';
 import { loadTurnstile } from './turnstile';
 import type { TurnstileApi } from './turnstile';
@@ -10,8 +11,12 @@ declare global {
 }
 
 const host = window.location.hostname || 'localhost';
-const apiBase = location.protocol !== 'file:' && location.port !== '8000'
+const localAssetPreview = location.protocol === 'http:' && location.port === '8000' &&
+  ['localhost', '127.0.0.1', '[::1]'].includes(host);
+const apiBase = location.protocol !== 'file:' && !localAssetPreview
   ? location.origin : `http://${host.includes(':') ? `[${host.replace(/^\[|\]$/g, '')}]` : host}:53411`;
+const library = bindLibrary(apiBase, handleSessionFailure);
+const librarySessionUpdates = typeof BroadcastChannel === 'function' ? new BroadcastChannel('chat:library-session') : undefined;
 const shell = $('.app-shell');
 const workspace = $('#workspace');
 const list = $('#conversation-list');
@@ -20,6 +25,7 @@ const prompt = $('#prompt');
 const maxPromptLength = 20_000;
 const touchInput = window.matchMedia('(pointer: coarse)');
 const deleteDialog = $<HTMLDialogElement>('#delete-conversation-dialog');
+const authDialog = $<HTMLDialogElement>('#auth-dialog');
 const sendButton = $('#send');
 const status = $('#status');
 const retryButton = $('#retry');
@@ -272,7 +278,7 @@ const chatEntry = $('#chat-entry');
 const chatTurnstile = $('#chat-turnstile');
 const chatTurnstileStatus = $('#chat-turnstile-status');
 const chatTurnstileRetry = $('#chat-turnstile-retry');
-const chatCredentialUpdates = new BroadcastChannel('chat:credential');
+const chatCredentialUpdates = typeof BroadcastChannel === 'function' ? new BroadcastChannel('chat:credential') : undefined;
 const sharedChatCredential = Symbol('shared chat credential');
 let chatVerification: { controller: AbortController; promise: Promise<void>; renewing: boolean } | undefined;
 let chatCredentialEnabled = false;
@@ -401,7 +407,7 @@ async function requestChatCredential(controller: AbortController, entry: boolean
   const issued = await api('/api/auth/chat-credential', { turnstile_token: token }, signal);
   signal.throwIfAborted();
   scheduleChatCredentialCheck(issued.expires_in * 1000);
-  chatCredentialUpdates.postMessage(currentSessionId);
+  chatCredentialUpdates?.postMessage(currentSessionId);
 }
 
 function checkChatCredential(): Promise<void> {
@@ -452,7 +458,7 @@ document.addEventListener('visibilitychange', () => {
   if (chatVerification?.renewing) void adoptSharedChatCredential();
   else refreshChatCredential();
 });
-chatCredentialUpdates.addEventListener('message', (event) => {
+chatCredentialUpdates?.addEventListener('message', (event) => {
   if (currentSessionId && event.data === currentSessionId) void adoptSharedChatCredential();
 });
 chatTurnstileRetry.addEventListener('click', () => {
@@ -573,7 +579,9 @@ function setAuthMode(mode: AuthMode, message = '') {
   if (mode === 'login' || mode === 'register') void mountAuthChallenge(mode);
   else updateAuthSubmit();
 }
-function signedOut(message = '') {
+function signedOut(message = '', announce = false) {
+  if (announce && currentSessionId) librarySessionUpdates?.postMessage({ signedOut: currentSessionId });
+  library.setSession();
   if (deleteDialog.open) deleteDialog.close();
   clearStoredDrafts();
   currentUser = null;
@@ -596,14 +604,21 @@ function signedOut(message = '') {
   openAuthModal('login', message);
   render();
 }
-async function startSession({ user, session_id }: AuthenticatedSession) {
+async function startSession({ user, session_id }: AuthenticatedSession, announce = false) {
   recoverSession = false;
   closeAuthModal();
+  if (isLibraryShareLocation()) {
+    if (announce) librarySessionUpdates?.postMessage({ signedIn: session_id });
+    location.reload();
+    return;
+  }
   clearChatVerification();
   if (currentSessionId !== session_id) drafts.clear();
   clearStoredDrafts(session_id);
   currentUser = user;
   currentSessionId = session_id;
+  library.setSession(session_id);
+  if (announce) librarySessionUpdates?.postMessage({ signedIn: session_id });
   const epoch = ++authEpoch;
   const initialId = conversationIdFromUrl();
   activeId = initialId;
@@ -614,6 +629,13 @@ async function startSession({ user, session_id }: AuthenticatedSession) {
   updateAccountUser(user);
   await enterChat(epoch);
 }
+
+librarySessionUpdates?.addEventListener('message', ({ data }) => {
+  if (!currentSessionId || shell.hidden || !library.hasActivity()) return;
+  if ((data?.signedIn && data.signedIn !== currentSessionId) || data?.signedOut === currentSessionId) {
+    signedOut('登录会话已变化，请刷新页面以使用当前账号。');
+  }
+});
 
 async function enterChat(epoch: number) {
   try { await checkChatCredential(); }
@@ -760,7 +782,7 @@ function isRetryableConversationError(error: unknown) {
 function scheduleConversationPoll(conversation: Conversation, delay = 1000) {
   const { id } = conversation;
   if (polling.has(id) || pending.has(id) || !isGenerating(conversation)) return;
-  polling.set(id, setTimeout(async () => {
+  polling.set(id, window.setTimeout(async () => {
     polling.delete(id);
     if (!currentUser || !conversations.includes(conversation) || pending.has(id) || !isGenerating(conversation)) return;
     if (conversationLoad?.id === id) return;
@@ -810,7 +832,7 @@ async function reconcileAuthAttempt(error: unknown, registeredUsername?: string)
     if (!recoverSession && !registeredUsername) throw lookupError;
   }
   if (session && (!registeredUsername || session.user.username === registeredUsername.toLowerCase())) {
-    await startSession(session);
+    await startSession(session, true);
     return;
   }
   if (registeredUsername) {
@@ -830,7 +852,7 @@ function authInputValue(form: HTMLFormElement, id: string): string {
   return form.querySelector<HTMLInputElement>(`#${id}`)?.value ?? '';
 }
 
-$('#auth-screen').addEventListener('submit', async (event) => {
+authDialog.addEventListener('submit', async (event) => {
   const form = event.target;
   if (!(form instanceof HTMLFormElement) || form.id !== 'auth-form') return;
   event.preventDefault();
@@ -871,7 +893,7 @@ $('#auth-screen').addEventListener('submit', async (event) => {
         await reconcileAuthAttempt(error);
         return;
       }
-      await startSession(session);
+      await startSession(session, true);
       return;
     }
     let registration: Registration;
@@ -895,7 +917,7 @@ $('#auth-screen').addEventListener('submit', async (event) => {
       }
       throw error;
     }
-    await startSession(registration);
+    await startSession(registration, true);
     if (email) {
       openAccount('email');
       formInput($('#email-form'), 'email').value = email;
@@ -904,8 +926,6 @@ $('#auth-screen').addEventListener('submit', async (event) => {
   });
   if ((mode === 'login' || mode === 'register') && mode === authMode && !currentUser) void mountAuthChallenge(mode);
 });
-const authDialog = $<HTMLDialogElement>('#auth-dialog');
-
 function openAuthModal(mode: AuthMode, message = '') {
   const closed = authConfig?.registration_enabled === false;
   const resolved: AuthMode = mode === 'register' && closed ? 'login' : mode;
@@ -930,7 +950,7 @@ authDialog.addEventListener('cancel', (event) => {
   event.preventDefault();
   closeAuthModal();
 });
-$('#auth-screen').addEventListener('click', (event) => {
+authDialog.addEventListener('click', (event) => {
   if ((event.target as Element | null)?.closest('#auth-turnstile-retry') && (authMode === 'login' || authMode === 'register')) {
     void mountAuthChallenge(authMode);
   }
@@ -1057,7 +1077,7 @@ function showAccountView(view: AccountView, focus = true) {
     deviceSessions = []; devicesCursor = '0'; $('#device-list').replaceChildren(); $('#devices-more').hidden = true;
     loadDevices();
   }
-  if (view === 'email-edit') emailVerificationTimer = setTimeout(() => {
+  if (view === 'email-edit') emailVerificationTimer = window.setTimeout(() => {
     showAccountView('email');
     feedback($('#account-status'), '身份验证已过期，请重新验证密码。');
   }, Math.max(0, emailVerifiedUntil - Date.now()));
@@ -1080,6 +1100,7 @@ function closeAccountMenu() {
 }
 function openAccount(view: AccountView = 'home') {
   if (!currentUser || $('#account-page').dataset.busy) return;
+  closeLibrary(false);
   renamingTarget = null;
   closeAccountMenu();
   updateAccountUser(currentUser);
@@ -1142,7 +1163,7 @@ document.addEventListener('keydown', (event) => {
 });
 async function logout() {
   openAccount();
-  await withForm($('#logout-all-form'), $('#account-status'), async () => { await api('/api/auth/logout', {}); signedOut('已退出当前设备。'); });
+  await withForm($('#logout-all-form'), $('#account-status'), async () => { await api('/api/auth/logout', {}); signedOut('已退出当前设备。', true); });
 }
 $('#logout').addEventListener('click', logout);
 $('#menu-logout').addEventListener('click', logout);
@@ -1161,7 +1182,7 @@ $('#logout-all-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   await withForm($('#logout-all-form'), $('#account-status'), async () => {
     await api('/api/auth/logout/all', {});
-    signedOut('已退出全部设备，请重新登录。');
+    signedOut('已退出全部设备，请重新登录。', true);
   });
 });
 $('#logout-device-form').addEventListener('submit', async (event) => {
@@ -1170,7 +1191,7 @@ $('#logout-device-form').addEventListener('submit', async (event) => {
   if (!device) return;
   await withForm($('#logout-device-form'), $('#account-status'), async () => {
     await api('/api/auth/sessions/revoke', { session_id: device.id });
-    if (device.current) signedOut('已退出当前设备。');
+    if (device.current) signedOut('已退出当前设备。', true);
     else { showAccountView('devices'); feedback($('#account-status'), '已退出该设备。', true); }
   });
 });
@@ -1181,7 +1202,7 @@ $('#password-form').addEventListener('submit', async (event) => {
   if (values.new_password !== values.confirm) { feedback($('#account-status'), '两次输入的密码不一致。'); return; }
   await withForm(form, $('#account-status'), async () => {
     await api('/api/auth/password', { old_password: values.old_password, new_password: values.new_password });
-    signedOut('密码已更新，请重新登录。');
+    signedOut('密码已更新，请重新登录。', true);
   });
 });
 $('#email-verify-form').addEventListener('submit', async (event) => {
@@ -1387,7 +1408,23 @@ function closeSidebar() {
   shell.classList.remove('sidebar-open');
   $('#sidebar-overlay').hidden = true;
   $('#sidebar').inert = window.innerWidth <= 720;
-  $('#open-sidebar').setAttribute('aria-expanded', String(!shell.classList.contains('sidebar-collapsed') && window.innerWidth > 720));
+  setSidebarExpanded(!shell.classList.contains('sidebar-collapsed') && window.innerWidth > 720);
+}
+
+function setSidebarExpanded(expanded: boolean) {
+  for (const selector of ['#open-sidebar', '#library-sidebar']) $(selector).setAttribute('aria-expanded', String(expanded));
+}
+
+function closeLibrary(focus = true) {
+  if (!library.isOpen()) return;
+  library.close();
+  workspace.hidden = false;
+  resizePrompt();
+  render();
+  if (focus) {
+    const focusTarget = window.innerWidth <= 720 || shell.classList.contains('sidebar-collapsed') ? $('#open-sidebar') : $('#open-library');
+    focusTarget.focus({ preventScroll: true });
+  }
 }
 
 function conversationIdFromUrl() {
@@ -1429,6 +1466,7 @@ function forgetConversation(id: string, message = '') {
 }
 
 async function switchConversation(id: string | null, replace = false) {
+  closeLibrary(false);
   if (!$('#account-page').hidden) closeAccount(false);
   if (!activeId || currentConversation()?.loaded) writeDraft(activeId, prompt.value);
   if (activeId && activeId !== id && !pending.has(activeId)) {
@@ -2075,7 +2113,7 @@ function render() {
   workspace.classList.toggle('empty', activeId === null);
   conversationTitleEl.textContent = title;
   syncRenameUi(conversation);
-  document.title = `Chat · ${title}`;
+  document.title = library.isOpen() ? 'Chat · Library' : `Chat · ${title}`;
   syncModelSelect();
   renderList();
   renderMessages();
@@ -2872,30 +2910,51 @@ retryButton.addEventListener('click', () => {
 });
 $('#new-chat').addEventListener('click', newConversation);
 window.addEventListener('popstate', () => {
-  if (currentUser && !shell.hidden) switchConversation(conversationIdFromUrl(), true);
+  if (!isLibraryShareLocation() && currentUser && !shell.hidden) switchConversation(conversationIdFromUrl(), true);
 });
 $('#brand').addEventListener('click', (event) => { event.preventDefault(); newConversation(); });
-$('#open-sidebar').addEventListener('click', () => {
+$('#open-library').addEventListener('click', () => {
+  if (!currentSessionId || shell.hidden) return;
+  if (library.isOpen()) {
+    closeSidebar();
+    $('#library-title').focus({ preventScroll: true });
+    return;
+  }
+  closeAccount(false);
+  closeSidebar();
+  closeModelMenu();
+  workspace.hidden = true;
+  library.open();
+  document.title = 'Chat · Library';
+});
+$('#close-library').addEventListener('click', () => closeLibrary());
+function openSidebar() {
   if (window.innerWidth <= 720) {
     $('#sidebar').inert = false;
     shell.classList.add('sidebar-open');
     $('#sidebar-overlay').hidden = false;
-    $('#open-sidebar').setAttribute('aria-expanded', 'true');
+    setSidebarExpanded(true);
     $('#close-sidebar').focus();
   } else {
     shell.classList.remove('sidebar-collapsed');
-    $('#open-sidebar').setAttribute('aria-expanded', 'true');
+    setSidebarExpanded(true);
   }
-});
+}
+$('#open-sidebar').addEventListener('click', openSidebar);
+$('#library-sidebar').addEventListener('click', openSidebar);
 $('#close-sidebar').addEventListener('click', () => {
   closeSidebar();
   if (window.innerWidth > 720) shell.classList.add('sidebar-collapsed');
-  $('#open-sidebar').setAttribute('aria-expanded', 'false');
-  $('#open-sidebar').focus();
+  setSidebarExpanded(false);
+  $(library.isOpen() ? '#library-sidebar' : '#open-sidebar').focus();
 });
 $('#sidebar-overlay').addEventListener('click', closeSidebar);
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || event.isComposing) return;
+  if (library.isOpen() && !document.querySelector('dialog[open], :popover-open') && !shell.classList.contains('sidebar-open')) {
+    closeLibrary();
+    return;
+  }
   if (renamingTarget) {
     event.preventDefault();
     cancelRename(true);
@@ -3057,18 +3116,29 @@ function initLandingDemo() {
   renderDemo();
 }
 
-bindThemeToggle($('#theme-toggle'), $('#auth-theme-toggle'));
-initLandingDemo();
-closeSidebar();
-render();
-resizePrompt();
-void loadAuthConfig().catch(() => {});
-api('/api/auth/me').then(startSession).catch((error) => {
-  if (currentUser) return;
-  if (errorCode(error) === 'unauthenticated') clearStoredDrafts();
-  $('#auth-screen').hidden = false;
-  updateRegistrationAvailability();
-  if (errorCode(error) !== 'unauthenticated') {
-    openAuthModal('login', errorMessage(error) || '无法连接服务。');
-  }
+bindThemeToggle($('#theme-toggle'), $('#auth-theme-toggle'), $('#library-theme-toggle'), $('#library-receiver-theme-toggle'));
+const receiver = isLibraryShareLocation();
+const initialHash = location.hash;
+window.addEventListener('hashchange', () => {
+  if ((receiver || isLibraryShareLocation()) && location.hash !== initialHash) location.reload();
 });
+if (receiver) {
+  document.body.append(authDialog);
+  openLibraryReceiver(apiBase, () => openAuthModal('login'));
+}
+else {
+  initLandingDemo();
+  closeSidebar();
+  render();
+  resizePrompt();
+  void loadAuthConfig().catch(() => {});
+  api('/api/auth/me').then(startSession).catch((error) => {
+    if (currentUser) return;
+    if (errorCode(error) === 'unauthenticated') clearStoredDrafts();
+    $('#auth-screen').hidden = false;
+    updateRegistrationAvailability();
+    if (errorCode(error) !== 'unauthenticated') {
+      openAuthModal('login', errorMessage(error) || '无法连接服务。');
+    }
+  });
+}

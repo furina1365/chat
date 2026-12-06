@@ -1,0 +1,24 @@
+$kind: http-request
+url: '{{base_url}}/api/library/shared?token={{library_owner_token}}'
+method: GET
+headers:
+  Cookie: '{{library_cookie_a}}'
+queryParams:
+  - key: token
+    value: '{{library_owner_token}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("所有者可以通过链接读取元数据", () => {
+        const response = pm.response.json();
+        pm.expect(response).to.have.all.keys("item", "expires_at", "server_now");
+        pm.expect(response.item).to.eql({kind: "text", name: "第一行", size: 37});
+        pm.expect(response.expires_at).to.eql(pm.variables.get("library_owner_expiry"));
+        pm.expect(Number.isSafeInteger(response.server_now)).to.eql(true);
+        pm.expect(response.expires_at).to.be.above(response.server_now);
+      });
+settings:
+  disableCookies: true
+order: 30550

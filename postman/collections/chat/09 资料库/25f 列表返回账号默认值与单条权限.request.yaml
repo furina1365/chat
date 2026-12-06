@@ -1,0 +1,22 @@
+$kind: http-request
+url: '{{base_url}}/api/library/items'
+method: GET
+headers:
+  Cookie: '{{library_cookie_a}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("文本继续继承，文件保留单条设置", () => {
+        const { items, default_access } = pm.response.json();
+        pm.expect(default_access).to.eql("public");
+        const accessById = Object.fromEntries(items.map(item => [item.id, item.access_override]));
+        pm.expect(accessById).to.eql({
+          [pm.variables.get("library_text_id")]: null,
+          [pm.variables.get("library_file_id")]: "public"
+        });
+      });
+settings:
+  disableCookies: true
+order: 25600

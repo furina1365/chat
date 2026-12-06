@@ -33,7 +33,9 @@ REQUIRED_FRONTEND_FILES = (
     "frontend/src/styles.css",
     "frontend/src/admin.js",
     "frontend/src/admin.css",
+    "frontend/src/library-tools.css",
     "frontend/vendor/markdown.js",
+    "frontend/vendor/library-tools.js",
     "frontend/vendor/katex.css",
     "frontend/vendor/THIRD-PARTY-NOTICES.txt",
 )
@@ -105,6 +107,18 @@ class ReleaseBundleTest(unittest.TestCase):
 
     def test_check_repo_passes_on_current_repo(self):
         self.assertEqual(check_repo(ROOT), [])
+
+    def test_check_repo_rejects_read_only_library_volume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            copy_repo_subset(tmp_root)
+            compose = tmp_root / "compose.standalone.yaml"
+            text = compose.read_text(encoding="utf-8")
+            compose.write_text(text.replace("library_data:/app/data/library", "library_data:/app/data/library:ro"), encoding="utf-8")
+            self.assertIn(
+                "compose.standalone.yaml: must mount the library_data volume at /app/data/library with write access",
+                check_repo(tmp_root),
+            )
 
     def test_check_repo_detects_key_drift(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -394,6 +408,12 @@ class ReleaseBundleTest(unittest.TestCase):
                     archived_compose = tar.extractfile(compose_name).read().decode("utf-8")
                     self.assertIn(f"ghcr.io/furina1365/chat:${{CHAT_IMAGE_TAG:-{tag}}}", archived_compose)
                     self.assertNotIn("${CHAT_IMAGE_TAG:-latest}", archived_compose)
+                    self.assertIn("- library_data:/app/data/library", archived_compose)
+                    self.assertRegex(archived_compose, r"(?m)^  library_data: \{\}$")
+
+                for config_name in ("config.json.example", "config.standalone.json.example"):
+                    archived_config = json.load(tar.extractfile(config_name))
+                    self.assertEqual(archived_config["library"]["storage_dir"], "data/library")
 
             # Working-tree compose files must remain unmutated.
             for compose_name in ("compose.yaml", "compose.standalone.yaml"):

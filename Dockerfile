@@ -3,7 +3,7 @@ FROM ubuntu:24.04 AS build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates cmake g++ make pkg-config \
-        libcurl4-openssl-dev libmysqlclient-dev libssl-dev \
+        libcurl4-openssl-dev libicu-dev libmysqlclient-dev libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -26,15 +26,16 @@ LABEL org.opencontainers.image.title="chat" \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates libcurl4t64 libmysqlclient21 libssl3t64 libstdc++6 \
+        ca-certificates libcurl4t64 libicu74 libmysqlclient21 libssl3t64 libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 server \
-    && useradd --uid 10001 --gid server --no-create-home --shell /usr/sbin/nologin server
+    && useradd --uid 10001 --gid server --no-create-home --shell /usr/sbin/nologin server \
+    && install -d -m 0700 -o server -g server /app/data/library
 
 WORKDIR /app
 COPY --from=build /src/build/server ./build/server
 COPY frontend/index.html frontend/admin.html frontend/favicon.svg ./frontend/
-COPY frontend/src/app.js frontend/src/styles.css frontend/src/admin.js frontend/src/admin.css ./frontend/src/
+COPY frontend/src/app.js frontend/src/styles.css frontend/src/admin.js frontend/src/admin.css frontend/src/library-tools.css ./frontend/src/
 COPY frontend/vendor/ ./frontend/vendor/
 
 USER server
