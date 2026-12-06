@@ -135,17 +135,17 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
 | ServerConfig | 274/274 (100.0%) | 529/542 (97.6%) | 274/274 (100.0%) | 529/542 (97.6%) |
-| ai | 762/900 (84.7%) | 1336/1688 (79.1%) | 762/900 (84.7%) | 1336/1688 (79.1%) |
+| ai | 762/900 (84.7%) | 1347/1688 (79.8%) | 762/900 (84.7%) | 1347/1688 (79.8%) |
 | auth | 230/806 (28.5%) | 437/1843 (23.7%) | 230/814 (28.3%) | 437/1858 (23.5%) |
-| common | 59/60 (98.3%) | 54/61 (88.5%) | 59/60 (98.3%) | 54/64 (84.4%) |
+| common | 59/60 (98.3%) | 54/61 (88.5%) | 59/60 (98.3%) | 54/61 (88.5%) |
 | core | 858/1490 (57.6%) | 1133/3098 (36.6%) | 858/1490 (57.6%) | 1133/3098 (36.6%) |
 | db | 190/393 (48.3%) | 226/477 (47.4%) | 190/393 (48.3%) | 226/477 (47.4%) |
-| history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/498 (21.3%) | 237/1121 (21.1%) |
+| history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/496 (21.4%) | 237/1121 (21.1%) |
 | http | 243/413 (58.8%) | 211/443 (47.6%) | 243/413 (58.8%) | 211/443 (47.6%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
-| net | 486/856 (56.8%) | 313/580 (54.0%) | 486/825 (58.9%) | 313/632 (49.5%) |
+| net | 486/856 (56.8%) | 313/580 (54.0%) | 486/824 (59.0%) | 313/632 (49.5%) |
 | notify | 452/519 (87.1%) | 571/720 (79.3%) | 452/519 (87.1%) | 571/720 (79.3%) |
-| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 136/158 (86.1%) |
+| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 137/158 (86.7%) |
 
 [集成用例覆盖归属命令](testing.md#集成用例覆盖归属)逐项运行 Proactor 集成入口，为单测未命中的源码行列出命中的集成用例，并汇总两类测试均未命中的行。
 
@@ -163,6 +163,7 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `AuthSession.SendsHashedReplacementKeysAndExplicitRecoveryFlag` 校验 `Session.cc` 中 Redis 参数的 TTL 和恢复标志。`AuthResults.PreservesApplicationErrorsAndTranslatesDependencyOutcomes` 与 `HistoryResults.PreservesDependencyMetadataUnlessTheFailureIsAConflict` 断言两类错误包装的消息与元数据，覆盖报告把部分聚合初始化行留作未命中。
 - `QuotaLedger.UsesBothScopeKeysAndSerializesChecksReadsAndSettlements` 逐项验证 `Ledger::Arguments` 返回的命令、两级键和额度。`ApiOutput.UsesStringIdentifiersAndPreservesOnlyPublicMetadata` 验证消息的 `error`、`interrupted` 和 `truncated` 字段。两组代码的跨行初始化在 GCC 报告中仍有逐行计数缺口。
 - `integration.core.api` 的 `AccountHttp.RevokesOnlyTheRequestedAccountAndDevices` 验证设备列表中的创建、最近活动和到期时间顺序。`FeishuPayload` 单测验证告警版本字段及汇总窗口的 UTC 起止时间。GCC 报告中对应的跨行构造和流写入仍有计数缺口。
+- `ChatHttp.RejectsChatActionAndFieldBoundariesBeforeGeneration` 逐项验证续写拒绝覆盖供应商、模型和思考强度，停止接口区分非法请求标识与合法但不存在的任务。两种模型协议的用量单测验证无效的缓存或思考计数、缺少消息对象及只提供一小时缓存计数时保留已确认用量。
 - `integration.history.progress` 的 `HistoryIntegration.ExpiredTaskCannotWriteOrOverwriteContinuationOnTheSameReply` 通过真实 MySQL 验证续租和更新当前回复的结果，对应 `History.cc` 中两个跨行 SQL 参数表达式。
 - `SendStartupFailure` 和 `MakeChannel` 对同一份只读配置使用相同的 `Enabled()` 条件。配置启用后，`MakeChannel` 返回一个通道或抛异常，空通道返回只在未启用配置时发生。
 - Redis 会话续期、列表读取和设备撤销的命令错误已有 `integration.notify.infra`。其余运行时失败和可独立测试业务分支仍需逐项核对。

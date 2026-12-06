@@ -735,6 +735,21 @@ TEST(ChatHttp, RejectsChatActionAndFieldBoundariesBeforeGeneration)
   ExpectError(owner.Post("/api/chat", ambiguous), 400, "invalid_request");
   ambiguous["continue_from"] = "stale";
   ExpectError(owner.Post("/api/chat", ambiguous), 400, "invalid_request");
+  ambiguous.erase("provider");
+  ExpectError(owner.Post("/api/chat", ambiguous), 400, "invalid_request");
+  ambiguous.erase("model");
+  ambiguous["reasoning_effort"] = "high";
+  ExpectError(owner.Post("/api/chat", ambiguous), 400, "invalid_request");
+
+  for (const auto &request_id : {std::string{}, std::string{"with spaces"}, std::string(81, 'a')})
+  {
+    SCOPED_TRACE(request_id);
+    ExpectError(owner.Post("/api/chat/stop", {{"conversation_id", id}, {"request_id", request_id}}),
+                400, "invalid_request");
+  }
+  ExpectError(owner.Post("/api/chat/stop", {{"conversation_id", id}, {"request_id", valid.at("request_id")}}),
+              404, "not_found");
+
   const auto view = owner.Get("/api/conversation?id=" + id.get<std::string>()).Json();
   EXPECT_TRUE(view.at("messages").empty());
   EXPECT_TRUE(view.at("conversation").at("active_message_id").is_null());

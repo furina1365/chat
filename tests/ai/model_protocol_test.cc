@@ -92,6 +92,10 @@ TEST(ChatCompletionsProtocol, UsesReasoningAndCacheFallbacksUntilCompleteUsageAr
   EXPECT_EQ(state.response.usage.input_tokens, 6U);
   EXPECT_EQ(state.response.usage.output_tokens, 1U);
   EXPECT_TRUE(state.response.usage.Missing());
+  EXPECT_TRUE(Protocol::Event(client, R"({"usage":{"prompt_tokens_details":{"cached_tokens":-1},
+    "completion_tokens_details":{"reasoning_tokens":null}}})", state));
+  EXPECT_EQ(state.response.usage.ConfirmedTokens(), 7U);
+  EXPECT_TRUE(state.response.usage.Missing());
   EXPECT_TRUE(Protocol::Event(client, R"({"usage":{"prompt_tokens":7,"completion_tokens":3}})", state));
   EXPECT_TRUE(Protocol::Event(client, R"({"usage":{"prompt_cache_hit_tokens":99,
     "completion_tokens_details":{"reasoning_tokens":99}}})", state));
@@ -186,6 +190,13 @@ TEST(MessagesProtocol, TracksPartialCacheUsageAndAppliesTheFinalStreamSnapshot)
 {
   const MessagesClient client(Config(Api::AnthropicMessages), "");
   ModelResponseState state(1024, nullptr, nullptr);
+  EXPECT_TRUE(Protocol::Event(client, "{}", state, "message_start"));
+  EXPECT_EQ(state.response.usage.ConfirmedTokens(), 0U);
+  EXPECT_TRUE(state.response.usage.Missing());
+  EXPECT_TRUE(Protocol::Event(client, R"({"message":{"usage":{"cache_creation":{
+    "ephemeral_1h_input_tokens":5}}}})", state, "message_start"));
+  EXPECT_EQ(state.response.usage.ConfirmedTokens(), 5U);
+  EXPECT_TRUE(state.response.usage.Missing());
   EXPECT_TRUE(Protocol::Event(client, R"({"message":{"usage":{"input_tokens":2,"cache_read_input_tokens":3,
     "cache_creation":{"ephemeral_5m_input_tokens":4,"ephemeral_1h_input_tokens":5},"output_tokens":1}}})",
     state, "message_start"));
