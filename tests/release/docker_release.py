@@ -345,6 +345,14 @@ class ReleaseBundleTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_root = Path(tmp)
             copy_repo_subset(tmp_root)
+            (tmp_root / "frontend/src/app.js").write_text("// modified without build\n", encoding="utf-8")
+            errors = check_repo(tmp_root)
+            self.assertTrue(errors)
+            self.assertIn("/src/app.js", "\n".join(errors))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            copy_repo_subset(tmp_root)
             compose_path = tmp_root / "compose.standalone.yaml"
             compose_path.write_text(
                 compose_path.read_text(encoding="utf-8") + "    ports:\n      - '3306:3306'\n",

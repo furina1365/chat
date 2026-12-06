@@ -85,20 +85,28 @@ TEST_F(FrontendTest, ServesOnlyRecognizedAssetsAndNumericConversationPaths)
     std::string path;
     std::string mime;
     std::string content;
+    std::string cache_control;
   } cases[] = {
-      {"/", "text/html; charset=utf-8", "chat home"},
-      {"/index.html?lang=zh", "text/html; charset=utf-8", "chat home"},
-      {"/c/123456?from=history", "text/html; charset=utf-8", "chat home"},
-      {"/admin", "text/html; charset=utf-8", "admin page"},
-      {"/admin/", "text/html; charset=utf-8", "admin page"},
-      {"/src/app.js", "text/javascript; charset=utf-8", "app script"},
-      {"/src/admin.js", "text/javascript; charset=utf-8", "admin script"},
-      {"/src/styles.css", "text/css; charset=utf-8", "app styles"},
-      {"/src/admin.css", "text/css; charset=utf-8", "admin styles"},
-      {"/vendor/markdown.js", "text/javascript; charset=utf-8", "markdown script"},
-      {"/vendor/katex.css", "text/css; charset=utf-8", "katex styles"},
-      {"/favicon.svg", "image/svg+xml", "<svg/>"},
-      {"/vendor/fonts/KaTeX_Main.woff2", "font/woff2", font},
+      {"/", "text/html; charset=utf-8", "chat home", "no-cache"},
+      {"/index.html?lang=zh", "text/html; charset=utf-8", "chat home", "no-cache"},
+      {"/c/123456?from=history", "text/html; charset=utf-8", "chat home", "no-cache"},
+      {"/admin", "text/html; charset=utf-8", "admin page", "no-cache"},
+      {"/admin/", "text/html; charset=utf-8", "admin page", "no-cache"},
+      {"/src/app.js", "text/javascript; charset=utf-8", "app script", "no-cache"},
+      {"/src/app.js?v=", "text/javascript; charset=utf-8", "app script", "no-cache"},
+      {"/src/app.js?v=deadbeef01", "text/javascript; charset=utf-8", "app script", "public, max-age=31536000, immutable"},
+      {"/src/app.js?lang=zh&v=deadbeef01", "text/javascript; charset=utf-8", "app script", "public, max-age=31536000, immutable"},
+      {"/src/admin.js", "text/javascript; charset=utf-8", "admin script", "no-cache"},
+      {"/src/admin.js?v=deadbeef01", "text/javascript; charset=utf-8", "admin script", "public, max-age=31536000, immutable"},
+      {"/src/styles.css", "text/css; charset=utf-8", "app styles", "no-cache"},
+      {"/src/styles.css?v=deadbeef01", "text/css; charset=utf-8", "app styles", "public, max-age=31536000, immutable"},
+      {"/src/admin.css", "text/css; charset=utf-8", "admin styles", "no-cache"},
+      {"/vendor/markdown.js", "text/javascript; charset=utf-8", "markdown script", "no-cache"},
+      {"/vendor/markdown.js?v=deadbeef01", "text/javascript; charset=utf-8", "markdown script", "public, max-age=31536000, immutable"},
+      {"/vendor/katex.css", "text/css; charset=utf-8", "katex styles", "no-cache"},
+      {"/favicon.svg", "image/svg+xml", "<svg/>", "no-cache"},
+      {"/favicon.svg?v=deadbeef01", "image/svg+xml", "<svg/>", "public, max-age=31536000, immutable"},
+      {"/vendor/fonts/KaTeX_Main.woff2", "font/woff2", font, "public, max-age=604800"},
   };
   for (const auto &item : cases)
   {
@@ -106,6 +114,7 @@ TEST_F(FrontendTest, ServesOnlyRecognizedAssetsAndNumericConversationPaths)
     const auto wire = Get(item.path);
     EXPECT_EQ(wire.find("HTTP/1.1 200 OK\r\n"), 0U);
     EXPECT_NE(wire.find("\r\nContent-Type: " + item.mime + "\r\n"), wire.npos);
+    EXPECT_NE(wire.find("\r\nCache-Control: " + item.cache_control + "\r\n"), wire.npos);
     const auto separator = wire.find("\r\n\r\n");
     ASSERT_NE(separator, wire.npos);
     EXPECT_EQ(wire.substr(separator + 4), item.content);
