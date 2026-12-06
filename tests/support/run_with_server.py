@@ -19,7 +19,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--database-only", action="store_true")
     mode.add_argument("--server", type=Path)
-    parser.add_argument("--smtp", choices=("trusted", "untrusted"))
+    parser.add_argument("--smtp", choices=("trusted", "untrusted", "starttls"))
     parser.add_argument("--peer", action="store_true", help="start a second instance with the same databases")
     parser.add_argument("--admin", action="store_true", help="configure an isolated administrator password")
     parser.add_argument("--session-idle", type=int)
@@ -50,13 +50,14 @@ def main():
             config["auth"].update(admin_password_hash=admin.password_hash(), login_attempts=30)
             env["CHAT_TEST_ADMIN_PASSWORD"] = admin.PASSWORD
         if args.smtp:
-            credentials = ("fixture-smtp", secrets.token_hex(16)) if args.smtp == "trusted" else None
-            inbox = stack.enter_context(tls_inbox(root, credentials))
+            starttls = args.smtp == "starttls"
+            credentials = ("fixture-smtp", secrets.token_hex(16)) if args.smtp != "untrusted" else None
+            inbox = stack.enter_context(tls_inbox(root, credentials, starttls=starttls))
             config["auth"]["password_verification_seconds"] = 3
             config["email"].update(code_timeout_seconds=4, resend_interval_seconds=2, max_code_attempts=2)
             config["email"]["smtp"].update(host=HOST, port=inbox.server_address[1],
-                                             from_address="sender@example.test")
-            if args.smtp == "trusted":
+                                             from_address="sender@example.test", security="starttls" if starttls else "tls")
+            if credentials:
                 config["email"]["smtp"].update(ca_file=str(inbox.certificate), from_name="聊天助手",
                                                  username=credentials[0], password=credentials[1])
             env["CHAT_TEST_SMTP_INBOX"] = str(inbox.messages)

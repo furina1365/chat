@@ -17,10 +17,23 @@ from tests.support.registration import fixture
 class SmtpInbox(socketserver.StreamRequestHandler):
     def handle(self):
         authenticated = self.server.auth_plain is None
+        encrypted = not self.server.starttls
         self.wfile.write(b"220 chat SMTP fixture\r\n")
         while line := self.rfile.readline():
             command, _, arguments = line.strip().partition(b" ")
             command = command.upper()
+            if not encrypted:
+                if command == b"EHLO":
+                    self.wfile.write(b"250-chat SMTP fixture\r\n250 STARTTLS\r\n")
+                elif command == b"STARTTLS":
+                    self.wfile.write(b"220 Begin TLS\r\n")
+                    self.finish()
+                    self.request = self.server.tls.wrap_socket(self.request, server_side=True)
+                    self.setup()
+                    encrypted = True
+                else:
+                    self.wfile.write(b"530 STARTTLS required\r\n")
+                continue
             if self.server.auth_plain is not None:
                 if command == b"EHLO":
                     self.wfile.write(b"250-chat SMTP fixture\r\n250 AUTH PLAIN\r\n")
@@ -64,7 +77,7 @@ class SmtpInbox(socketserver.StreamRequestHandler):
 
 
 @contextmanager
-def tls_inbox(root, credentials=None, *, before_delivery=None):
+def tls_inbox(root, credentials=None, *, before_delivery=None, starttls=False):
     certificate = root / "certificate.pem"
     key = root / "key.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
@@ -74,7 +87,10 @@ def tls_inbox(root, credentials=None, *, before_delivery=None):
     tls.load_cert_chain(certificate, key)
 
     with socketserver.ThreadingTCPServer((HOST, 0), SmtpInbox) as server:
-        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        if not starttls:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
+        server.tls = tls
+        server.starttls = starttls
         server.messages = root / "inbox"
         server.messages.mkdir()
         server.rejected_subject = None

@@ -316,6 +316,9 @@ TEST_F(StorageIntegration, MySqlDiscardsTheConnectionWhenRollbackFails)
     DisconnectSession(controller, old_id);
     ExpectError(connection.Rollback(), ErrorCode::Unavailable);
     ExpectError(connection.Query("SELECT 1"), ErrorCode::Unavailable);
+    ExpectError(connection.Execute("SET @chat_fixture_disconnected = 1"), ErrorCode::Unavailable);
+    ExpectError(connection.Begin(), ErrorCode::Unavailable);
+    ExpectError(connection.Commit(), ErrorCode::OutcomeUnknown);
   }
   auto replacement = Value(mysql.Acquire());
   EXPECT_NE(ConnectionId(replacement), old_id);

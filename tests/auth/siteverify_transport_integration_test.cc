@@ -10,6 +10,35 @@
 
 namespace
 {
+TEST(SiteverifyTransport, AcceptsTheResponseLimitAndRejectsOversizedOrUnsuccessfulReplies)
+{
+  using chat::test::LoopbackHttp;
+  constexpr std::size_t limit = 16 * 1024;
+  const std::string prefix = R"({"success":true,"padding":")";
+  const std::string body = prefix + std::string(limit - prefix.size() - 2, 'x') + "\"}";
+  ASSERT_EQ(body.size(), limit);
+  auth::TurnstileConfig config;
+  config.secret_key = "fixture-secret";
+
+  LoopbackHttp exact({body});
+  EXPECT_TRUE(auth::detail::Siteverify(exact.Url("/siteverify"), config, "fixture-token") == body);
+  for (const auto &reply : {chat::test::HttpReply{body + " "}, chat::test::HttpReply{body, 404}})
+  {
+    SCOPED_TRACE(reply.status);
+    LoopbackHttp rejected(reply);
+    try
+    {
+      auth::detail::Siteverify(rejected.Url("/siteverify"), config, "fixture-token");
+      ADD_FAILURE() << "Siteverify accepted the invalid upstream response";
+    }
+    catch (const auth::Error &error)
+    {
+      EXPECT_EQ(error.code, auth::ErrorCode::TurnstileUnavailable);
+      EXPECT_EQ(error.origin, notify::ErrorOrigin::Turnstile);
+    }
+  }
+}
+
 TEST(SiteverifyTransport, ReportsUnavailableWhenTheResponseCannotBeStored)
 {
   using chat::test::LoopbackHttp;

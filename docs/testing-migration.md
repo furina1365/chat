@@ -57,7 +57,7 @@
 | MAIL-01–02 | 新增 `integration.core.api` 验证会话级重新验证，`integration.auth.email` 验证投递、绑定及邮箱登录 | |
 | MAIL-03–04 | 新增 `integration.core.api` 验证改密后必须再验证，`integration.auth.email` 验证期限与验证码限额 | |
 | MAIL-05–07 | 新增 `integration.auth.email` 覆盖更换、占用冲突、解绑和找回 | |
-| MAIL-08 | `integration.auth.registration`、`integration.notify.infra` 和新增 `integration.auth.email_tls` | |
+| MAIL-08 | `integration.auth.registration`、`integration.notify.infra`、`integration.auth.email_tls` 和 `integration.auth.email_starttls` | |
 | CHAT-01–03 | 新增 `integration.core.api` 验证匿名、模型公开字段、CRUD 和所有权；新增 `integration.history.progress` 验证历史和分页 |  |
 | CHAT-04–05 | `integration.chat.model_restore`、`integration.chat.first_output`、`integration.chat.continue_reply`、新增 `integration.protocol.*` | 各协议真实供应商联调 |
 | CHAT-06–08 | `integration.auth.credential`、`integration.chat.continue_reply`、`integration.net.disconnect`；新增 `integration.history.progress` | `integration.chat.model_restore` 验证跨流式与非流式模式重放及上游调用次数 |
@@ -175,6 +175,7 @@
 - `ModelClientTest.ReportsTransportFailureWhenCurlCannotRegisterOrRunTheTransfer` 分别在 libcurl 注册传输、推进传输和等待事件时注入失败，确认调用返回传输错误并保留未发出上游请求的状态。
 - `integration.protocol.*CannotBeStored` 使用回环上游和测试进程内的分配故障验证接收响应头或正文失败时中止传输。`StorageIntegration.RedisReportsAnAllocationFailureAndKeepsThePoolUsable` 验证分配失败后仍可取得连接并执行 `PING`。
 - `UpstreamProtocolTest.ReportsAStreamErrorWhenTheEventErrorCannotBeAllocated` 验证流事件错误本身无法分配时仍能返回通用错误。`SiteverifyTransport.ReportsUnavailableWhenTheResponseCannotBeStored` 验证响应缓冲分配失败映射为校验服务不可用，下一次调用仍能收取响应。
+- `SiteverifyTransport.AcceptsTheResponseLimitAndRejectsOversizedOrUnsuccessfulReplies` 验证 16 KiB 的响应上限和非成功的 HTTP 状态。`integration.auth.email_starttls` 使用本机 SMTP 完成 STARTTLS 升级，再验证身份认证和邮件投递。
 - `NotificationServiceTest` 验证分配不到启动通知通道时返回失败，通知队列分配失败后后续事件仍能投递。
 - 三个生产模型客户端均覆写 `ModelClient::ReadUsage`。协议单测和用量集成覆盖各自的解析逻辑，基类空实现留作派生调用方的默认行为。`UpstreamProtocolTest.MapsHttpErrorsWithoutLeakingTheUpstreamErrorBody` 验证状态错误映射及脱敏，GCC 把部分初始化计数归到 lambda 内部。
 - 将 `Types.cc` 单独编译为带三个尾随斜杠的 `CHAT_SOURCE_ROOT`，用源码根目录内外的路径验证正常的相对路径和回退规则。该构建的 `NormalizeSourcePath` 执行移除尾随斜杠的循环。
@@ -191,6 +192,7 @@
 - `MySqlArgumentsDeathTest.ReportsLibraryInitializationFailureAndAllowsARetry` 验证 MySQL 客户端库初始化失败能报告明确错误，下一次构造会重新尝试初始化并进入连接配置校验。
 - `ChatWorkers.SkipsCancelledJobsOnBothTheNormalAndDisconnectWorkers` 固定关停与取队列任务交错时的取消状态，验证普通工作线程和断线清理线程均跳过已取消的任务，继续执行下一项。
 - `HistoryIntegration.ConversationsAndMessagesArePaginatedAndOnlyVisibleToTheirOwner` 验证禁止续租用户消息并允许续租同一轮的助手回复。`StorageIntegration.MySqlBindsValuesAndReportsSqlErrorsWithoutChangingData` 验证没有结果集的 SQL 返回空行集合，随后仍可读取同一连接的会话变量。
+- `StorageIntegration.MySqlDiscardsTheConnectionWhenRollbackFails` 验证失效租约拒绝读写和开始新事务，提交返回结果未知。归还失效租约后，连接池发放不同的可用连接。
 - `SendStartupFailure` 和 `MakeChannel` 对同一份只读配置使用相同的 `Enabled()` 条件。配置启用后，`MakeChannel` 返回一个通道或抛异常，空通道返回只在未启用配置时发生。
 - Redis 会话续期、列表读取和设备撤销的命令错误已有 `integration.notify.infra`。其余运行时失败和可独立测试业务分支仍需逐项核对。
 - #101 的逐行和可达业务分支验收尚未完成。

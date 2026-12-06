@@ -228,3 +228,6 @@ chat_python_test(integration.auth.email "integration;auth" 90 tests.support.run_
 chat_python_test(integration.auth.email_tls "integration;auth" 60 tests.support.run_with_server
   --smtp untrusted --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_email_tests>"
   --gtest_filter=EmailTlsHttp.*)
+chat_python_test(integration.auth.email_starttls "integration;auth" 60 tests.support.run_with_server
+  --smtp starttls --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_email_tests>"
+  --gtest_filter=EmailHttp.UsesSmtpAuthenticationAndEncodesTheSenderDisplayName)

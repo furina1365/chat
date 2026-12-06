@@ -553,10 +553,16 @@ TEST(AccountHttp, PasswordVerificationRechecksAnAccountRemovedAfterAuthenticatio
   const auto authenticated = service.Authenticate(ticket->token);
   const auto *context = std::get_if<auth::AuthContext>(&authenticated);
   ASSERT_NE(context, nullptr);
+  const auto user = service.Get(*context);
+  ASSERT_TRUE(std::holds_alternative<auth::User>(user));
 
   auto connection = db::Take(mysql.Acquire());
   EXPECT_EQ(db::Take(connection.Execute("DELETE FROM users WHERE id=? AND username=?",
                                        {context->user_id, "removed_during_verification"})).affected_rows, 1u);
+  const auto missing = service.Get(*context);
+  const auto *missing_user = std::get_if<auth::Error>(&missing);
+  ASSERT_NE(missing_user, nullptr);
+  EXPECT_EQ(missing_user->code, auth::ErrorCode::Unauthenticated);
   const auto verified = service.VerifyPassword(*context, password);
   const auto *error = std::get_if<auth::Error>(&verified);
   ASSERT_NE(error, nullptr);
@@ -663,6 +669,8 @@ TEST(AccountHttp, PasswordChangeInvalidatesAllSessionsAndVerificationIsDeviceSco
   ASSERT_EQ(Register(owner, "changing_password").status, 201);
   ASSERT_EQ(Login(other, "changing_password").status, 200);
   ExpectError(owner.Post("/api/auth/email/unbind", json::object()), 403, "reauthentication_required");
+  ExpectError(owner.Post("/api/auth/password/verify", {{"password", std::string(513, 'x')}}),
+              401, "invalid_credentials");
   const auto verified = owner.Post("/api/auth/password/verify", {{"password", password}});
   ASSERT_EQ(verified.status, 200) << verified.body;
   EXPECT_GT(verified.Json().at("expires_in").get<int>(), 0);
