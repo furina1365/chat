@@ -2,7 +2,7 @@ import { $, formInput } from './dom';
 import { bindThemeToggle } from './theme';
 import { loadTurnstile } from './turnstile';
 import type { TurnstileApi } from './turnstile';
-import type { AccountView, AuthConfig, AuthenticatedSession, AuthMode, ChatRequest, Conversation, DeviceSession, GetResponses, HistoryCursor, Message, Model, PendingContinue, PendingRegenerate, PendingReply, PendingSend, PostContracts, ReasoningEffort, ReasoningView, Registration, TokenUsage, User } from './types';
+import type { AccountView, AuthConfig, AuthenticatedSession, AuthMode, ChatRequest, Conversation, DeviceSession, GetResponses, HistoryCursor, Message, MessageView, Model, PendingContinue, PendingRegenerate, PendingReply, PendingSend, PostContracts, ReasoningEffort, ReasoningView, Registration, StreamView, TokenUsage, User } from './types';
 import type * as MarkdownRenderer from './markdown';
 
 declare global {
@@ -44,8 +44,18 @@ const failures = new Map<string | null, string>();
 const notices = new Map<string | null, string>();
 const drafts = new Map<string | null, string>();
 const draftStoragePrefix = 'chat:draft:';
-const messageViews = new WeakMap<Message, HTMLElement>();
-const reasoningViews = new WeakMap<Message | PendingReply, ReasoningView>();
+const messageViews = new WeakMap<Message, MessageView>();
+const conversationMessageViews = new WeakMap<Conversation, Map<string, MessageView>>();
+const streamViews = new WeakMap<PendingReply, StreamView>();
+const turnViews = new WeakMap<MessageView, HTMLDivElement>();
+interface ActiveTurnAnchor {
+  userMessageId?: string;
+  requestId?: string;
+  element?: HTMLDivElement;
+  scrolled?: boolean;
+}
+const activeTurnByConversation = new Map<string, ActiveTurnAnchor>();
+const expandedReasoning = new WeakMap<Conversation, Set<string>>();
 let conversations: Conversation[] = [];
 let activeId: string | null = null;
 let historyError = '';
@@ -278,6 +288,8 @@ function updateRegistrationAvailability() {
   const closed = authConfig?.registration_enabled === false;
   $('#auth-switch').hidden = authMode === 'login' && closed;
   $('#auth-registration-closed').hidden = authMode !== 'login' || !closed;
+  $('#landing-cta').textContent = closed ? '登录使用' : '创建账号';
+  $('#landing-cta-note').hidden = !closed;
 }
 
 function loadAuthConfig(refresh = false): Promise<AuthConfig> {
@@ -475,7 +487,8 @@ function signedOut(message = '') {
   for (const flight of pending.values()) flight.controller.abort();
   for (const timer of polling.values()) clearTimeout(timer);
   polling.clear(); pending.clear(); pendingSends.clear(); pendingReplyActions.clear(); drafts.clear(); failures.clear(); notices.clear();
-  selectingBranches.clear(); conversationErrors.clear(); conversationLoad = null;
+  selectingBranches.clear(); conversationErrors.clear(); activeTurnByConversation.clear(); conversationLoad = null;
+  renamingTarget = null; renameSaving = false;
   creatingConversation = null; createError = '';
   conversations = []; activeId = null; models = []; defaultModel = null; defaultReasoningEffort = undefined;
   prompt.value = ''; formError = ''; historyError = ''; modelError = '';
@@ -483,12 +496,12 @@ function signedOut(message = '') {
   $('#password-form').reset(); $('#email-form').reset(); $('#email-verify-form').reset();
   clearTimeout(emailVerificationTimer); emailVerifiedUntil = 0;
   shell.hidden = true; $('#auth-screen').hidden = false;
-  setAuthMode('login', message);
+  openAuthModal('login', message);
   render();
 }
 async function startSession({ user, session_id }: AuthenticatedSession) {
   recoverSession = false;
-  clearAuthChallenge();
+  closeAuthModal();
   clearChatVerification();
   if (currentSessionId !== session_id) drafts.clear();
   clearStoredDrafts(session_id);
@@ -760,7 +773,32 @@ $('#auth-screen').addEventListener('submit', async (event) => {
   });
   if ((mode === 'login' || mode === 'register') && mode === authMode && !currentUser) void mountAuthChallenge(mode);
 });
+const authDialog = $<HTMLDialogElement>('#auth-dialog');
+
+function openAuthModal(mode: AuthMode, message = '') {
+  const closed = authConfig?.registration_enabled === false;
+  const resolved: AuthMode = mode === 'register' && closed ? 'login' : mode;
+  setAuthMode(resolved, message);
+  if (!authDialog.open) authDialog.showModal();
+  const focusId = resolved === 'register' ? '#auth-username'
+    : (resolved === 'forgot' || resolved === 'reset') ? '#auth-email' : '#auth-identifier';
+  document.querySelector<HTMLInputElement>(focusId)?.focus();
+}
+
+function closeAuthModal() {
+  clearAuthChallenge();
+  if (authDialog.open) authDialog.close();
+}
+
 $('#auth-switch').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'register' : 'login'));
+$('#landing-login').addEventListener('click', () => openAuthModal('login'));
+$('#landing-cta').addEventListener('click', () => openAuthModal(authConfig?.registration_enabled === false ? 'login' : 'register'));
+$('#auth-close').addEventListener('click', closeAuthModal);
+authDialog.addEventListener('click', (event) => { if (event.target === authDialog) closeAuthModal(); });
+authDialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  closeAuthModal();
+});
 $('#auth-screen').addEventListener('click', (event) => {
   if ((event.target as Element | null)?.closest('#auth-turnstile-retry') && (authMode === 'login' || authMode === 'register')) {
     void mountAuthChallenge(authMode);
@@ -911,6 +949,7 @@ function closeAccountMenu() {
 }
 function openAccount(view: AccountView = 'home') {
   if (!currentUser || $('#account-page').dataset.busy) return;
+  renamingTarget = null;
   closeAccountMenu();
   updateAccountUser(currentUser);
   closeSidebar();
@@ -928,12 +967,18 @@ function closeAccount(focus = true) {
 }
 $('#account-menu').addEventListener('beforetoggle', (event) => {
   if ((event as ToggleEvent).newState !== 'open') return;
-  const rect = $('#open-account').getBoundingClientRect();
+  const trigger = $('#open-account');
+  const rect = trigger.getBoundingClientRect();
+  const footer = trigger.closest('.sidebar-account')?.getBoundingClientRect();
+  const topEdge = footer ? Math.min(rect.top, footer.top) : rect.top;
   const menu = $('#account-menu');
-  menu.style.left = `${Math.max(8, rect.left)}px`;
-  menu.style.bottom = `${innerHeight - rect.top + 8}px`;
-  menu.style.width = `${Math.min(280, innerWidth - 16)}px`;
-  menu.style.maxHeight = `${Math.max(100, rect.top - 16)}px`;
+  const width = Math.min(rect.width, innerWidth - 16);
+  const left = Math.min(Math.max(8, rect.left), innerWidth - width - 8);
+  menu.style.left = `${left}px`;
+  menu.style.bottom = `${innerHeight - topEdge + 6}px`;
+  menu.style.width = `${width}px`;
+  menu.style.maxHeight = `${Math.max(100, topEdge - 16)}px`;
+  void refreshTokenUsage();
 });
 $('#account-menu').addEventListener('toggle', () => {
   $('#open-account').setAttribute('aria-expanded', String($('#account-menu').matches(':popover-open')));
@@ -1053,14 +1098,147 @@ $('#email-unbind').addEventListener('click', async () => {
   });
 });
 $('#more-history').addEventListener('click', () => loadHistory(true));
-$('#rename-conversation').addEventListener('click', async () => {
-  const conversation = currentConversation();
-  if (!conversation) return;
-  const title = window.prompt('对话标题', conversation.title)?.trim();
-  if (!title) return;
-  try { await api('/api/conversation/rename', { conversation_id: conversation.id, title }); conversation.title = title; render(); }
-  catch (error) { formError = errorMessage(error); updateComposer(); }
-});
+const renameForm = $<HTMLFormElement>('#rename-form');
+const renameInput = $<HTMLInputElement>('#rename-input');
+const conversationTitleEl = $('#conversation-title');
+const titleEncoder = new TextEncoder();
+
+const sidebarRenameForm = document.createElement('form');
+sidebarRenameForm.className = 'sidebar-rename-form';
+const sidebarRenameInput = document.createElement('input');
+sidebarRenameInput.className = 'sidebar-rename-input';
+sidebarRenameInput.name = 'title';
+sidebarRenameInput.type = 'text';
+sidebarRenameInput.maxLength = 256;
+sidebarRenameInput.autocomplete = 'off';
+sidebarRenameInput.setAttribute('aria-label', '对话标题');
+sidebarRenameForm.append(sidebarRenameInput);
+
+type RenameSource = 'topbar' | 'sidebar';
+interface RenameState {
+  id: string;
+  source: RenameSource;
+}
+let renamingTarget: RenameState | null = null;
+let renameSaving = false;
+
+const sidebarRowViews = new WeakMap<Conversation, {
+  row: HTMLDivElement;
+  link: HTMLButtonElement;
+  actions: HTMLDivElement;
+  renameButton: HTMLButtonElement;
+  removeButton: HTMLButtonElement;
+}>();
+
+function renameEditorControls(source: RenameSource) {
+  return source === 'topbar'
+    ? { form: renameForm, input: renameInput }
+    : { form: sidebarRenameForm, input: sidebarRenameInput };
+}
+
+function syncRenameUi(conversation = currentConversation()) {
+  const renamable = Boolean(conversation?.loaded);
+  const topbarEditing = Boolean(renamable && renamingTarget?.source === 'topbar' && renamingTarget.id === conversation!.id);
+  conversationTitleEl.hidden = topbarEditing;
+  conversationTitleEl.dataset.renamable = String(renamable);
+  conversationTitleEl.title = renamable ? '双击重命名对话' : '';
+  renameForm.hidden = !topbarEditing;
+  for (const controls of [renameEditorControls('topbar'), renameEditorControls('sidebar')]) {
+    controls.input.disabled = renameSaving;
+  }
+}
+
+function startRename(target: Conversation | undefined, source: RenameSource) {
+  if (!target || renameSaving) return;
+  if (source === 'topbar' && !target.loaded) return;
+  renamingTarget = { id: target.id, source };
+  const { input } = renameEditorControls(source);
+  input.value = target.title;
+  formError = '';
+  render();
+  input.focus({ preventScroll: true });
+  input.select();
+}
+
+function cancelRename(restoreFocus = false) {
+  if (!renamingTarget || renameSaving) return;
+  const previous = renamingTarget;
+  renamingTarget = null;
+  formError = '';
+  render();
+  if (restoreFocus && previous.source === 'sidebar') {
+    const conversation = conversations.find((item) => item.id === previous.id);
+    const view = conversation ? sidebarRowViews.get(conversation) : undefined;
+    view?.renameButton.focus({ preventScroll: true });
+  }
+}
+
+async function submitRename(source: RenameSource, trigger: 'submit' | 'blur' = 'submit') {
+  if (renameSaving || renamingTarget?.source !== source) return;
+  const target = conversations.find((item) => item.id === renamingTarget!.id);
+  if (!target) {
+    cancelRename(false);
+    return;
+  }
+  const { form, input } = renameEditorControls(source);
+  const title = input.value.trim();
+  if (!title) {
+    if (trigger === 'blur') {
+      cancelRename(false);
+      return;
+    }
+    formError = '请输入对话标题。';
+    updateComposer();
+    input.focus({ preventScroll: true });
+    return;
+  }
+  if (titleEncoder.encode(title).byteLength > 256) {
+    formError = '对话标题须为 1–256 字节。';
+    updateComposer();
+    input.focus({ preventScroll: true });
+    return;
+  }
+  if (title === target.title) {
+    cancelRename(trigger === 'submit' && source === 'sidebar');
+    return;
+  }
+  const epoch = authEpoch;
+  renameSaving = true;
+  formError = '';
+  syncRenameUi();
+  updateComposer();
+  try {
+    await api('/api/conversation/rename', { conversation_id: target.id, title });
+    if (epoch !== authEpoch || !conversations.includes(target)) return;
+    target.title = title;
+    if (renamingTarget?.id === target.id && renamingTarget.source === source) {
+      renamingTarget = null;
+    }
+    render();
+    if (trigger === 'submit' && source === 'sidebar') {
+      sidebarRowViews.get(target)?.renameButton.focus({ preventScroll: true });
+    }
+  } catch (error) {
+    if (epoch !== authEpoch || !conversations.includes(target)) return;
+    formError = errorMessage(error);
+    updateComposer();
+  } finally {
+    renameSaving = false;
+    if (epoch === authEpoch) {
+      syncRenameUi(currentConversation());
+      if (renamingTarget?.source === source && !form.hidden && form.isConnected) {
+        input.focus({ preventScroll: true });
+        input.select();
+      }
+    }
+  }
+}
+
+conversationTitleEl.addEventListener('dblclick', () => startRename(currentConversation(), 'topbar'));
+renameForm.addEventListener('submit', (event) => { event.preventDefault(); void submitRename('topbar', 'submit'); });
+sidebarRenameForm.addEventListener('submit', (event) => { event.preventDefault(); void submitRename('sidebar', 'submit'); });
+renameInput.addEventListener('blur', () => { void submitRename('topbar', 'blur'); });
+sidebarRenameInput.addEventListener('blur', () => { void submitRename('sidebar', 'blur'); });
 
 function currentConversation() {
   return conversations.find((item) => item.id === activeId);
@@ -1101,10 +1279,12 @@ function forgetConversation(id: string, message = '') {
   notices.delete(id);
   writeDraft(id, '');
   conversationErrors.delete(id);
+  activeTurnByConversation.delete(id);
   clearTimeout(polling.get(id));
   polling.delete(id);
   conversations = conversations.filter((conversation) => conversation.id !== id);
 
+  if (renamingTarget?.id === id) renamingTarget = null;
   if (activeId === id) {
     activeId = null;
     conversationLoad = null;
@@ -1119,6 +1299,10 @@ function forgetConversation(id: string, message = '') {
 async function switchConversation(id: string | null, replace = false) {
   if (!$('#account-page').hidden) closeAccount(false);
   if (!activeId || currentConversation()?.loaded) writeDraft(activeId, prompt.value);
+  if (activeId && activeId !== id && !pending.has(activeId)) {
+    activeTurnByConversation.delete(activeId);
+  }
+  if (activeId !== id) renamingTarget = null;
   activeId = id;
   const load = id && !pending.has(id) ? { id } : null;
   conversationLoad = load;
@@ -1126,9 +1310,10 @@ async function switchConversation(id: string | null, replace = false) {
   prompt.value = drafts.get(id) ?? '';
   updateConversationUrl(id, replace);
   closeSidebar();
+  const hadLoadedMessages = Boolean(currentConversation()?.messages.length);
   render();
   resizePrompt();
-  scrollToEnd();
+  alignConversationView(id);
   if (load) {
     const conversation = currentConversation();
     try {
@@ -1154,9 +1339,9 @@ async function switchConversation(id: string | null, replace = false) {
     }
     if (conversationLoad !== load) return;
     conversationLoad = null;
-    const follow = isNearEnd();
+    const follow = !hadLoadedMessages || isNearEnd();
     render();
-    if (follow) scrollToEnd();
+    if (follow) alignConversationView(id);
   }
   if (!prompt.disabled && (document.activeElement === document.body || document.activeElement === prompt)) {
     prompt.focus({ preventScroll: true });
@@ -1174,29 +1359,48 @@ function newConversation() {
 }
 
 function renderList() {
-  list.replaceChildren();
+  const rows: HTMLElement[] = [];
   for (const conversation of conversations) {
-    const row = document.createElement('div');
-    row.className = `conversation-item${conversation.id === activeId ? ' active' : ''}`;
-    const link = document.createElement('button');
-    link.className = 'conversation-link';
-    link.textContent = conversation.title;
-    link.title = conversation.title;
-    if (conversation.id === activeId) link.setAttribute('aria-current', 'page');
-    link.addEventListener('click', () => switchConversation(conversation.id));
-    const remove = document.createElement('button');
-    remove.className = 'icon-button delete-conversation';
-    remove.setAttribute('aria-label', `删除对话：${conversation.title}`);
-    remove.title = '删除对话';
-    remove.append(icon('trash'));
-    remove.addEventListener('click', async () => {
-      try { await api('/api/conversation/delete', { conversation_id: conversation.id }); }
-      catch (error) { formError = errorMessage(error); updateComposer(); return; }
-      forgetConversation(conversation.id);
-    });
-    row.append(link, remove);
-    list.append(row);
+    let view = sidebarRowViews.get(conversation);
+    if (!view) {
+      const row = document.createElement('div');
+      const link = document.createElement('button');
+      link.className = 'conversation-link';
+      link.addEventListener('click', () => switchConversation(conversation.id));
+      const actions = document.createElement('div');
+      actions.className = 'conversation-actions';
+      const renameButton = document.createElement('button');
+      renameButton.type = 'button';
+      renameButton.className = 'icon-button rename-conversation-item';
+      renameButton.title = '重命名';
+      renameButton.append(icon('edit'));
+      renameButton.addEventListener('click', () => startRename(conversation, 'sidebar'));
+      const removeButton = document.createElement('button');
+      removeButton.type = 'button';
+      removeButton.className = 'icon-button delete-conversation';
+      removeButton.title = '删除对话';
+      removeButton.append(icon('trash'));
+      removeButton.addEventListener('click', async () => {
+        try { await api('/api/conversation/delete', { conversation_id: conversation.id }); }
+        catch (error) { formError = errorMessage(error); updateComposer(); return; }
+        forgetConversation(conversation.id);
+      });
+      actions.append(renameButton, removeButton);
+      view = { row, link, actions, renameButton, removeButton };
+      sidebarRowViews.set(conversation, view);
+    }
+    view.row.className = `conversation-item${conversation.id === activeId ? ' active' : ''}`;
+    view.link.textContent = conversation.title;
+    view.link.title = conversation.title;
+    if (conversation.id === activeId) view.link.setAttribute('aria-current', 'page');
+    else view.link.removeAttribute('aria-current');
+    view.renameButton.setAttribute('aria-label', `重命名对话：${conversation.title}`);
+    view.removeButton.setAttribute('aria-label', `删除对话：${conversation.title}`);
+    const editingRow = renamingTarget?.source === 'sidebar' && renamingTarget.id === conversation.id;
+    syncChildren(view.row, editingRow ? [sidebarRenameForm] : [view.link, view.actions]);
+    rows.push(view.row);
   }
+  syncChildren(list, rows);
   $('#history-empty').hidden = conversations.length > 0;
 }
 
@@ -1205,24 +1409,78 @@ function renderContent(parent: HTMLElement, text: string) {
   else parent.textContent = text;
 }
 
-function reasoningBlock(owner: Message | PendingReply, text: string, state: 'thinking' | 'interrupted' | 'done') {
-  let view = reasoningViews.get(owner);
-  if (!view) {
-    const details = document.createElement('details');
-    details.className = 'thinking';
-    const summary = document.createElement('summary');
-    const title = document.createElement('span');
-    title.className = 'thinking-title';
-    summary.append(title, icon('chevron-down'));
-    const content = document.createElement('div');
-    content.className = 'message-content thinking-content';
-    details.append(summary, content);
-    view = { details, title, content, text: '' };
-    reasoningViews.set(owner, view);
+function setReasoningExpanded(conversation: Conversation | undefined, messageId: string | undefined, open: boolean) {
+  if (!conversation || !messageId) return;
+  let expanded = expandedReasoning.get(conversation);
+  if (open) {
+    if (!expanded) {
+      expanded = new Set();
+      expandedReasoning.set(conversation, expanded);
+    }
+    expanded.add(messageId);
+  } else {
+    expanded?.delete(messageId);
   }
-  view.details.dataset.state = state;
-  view.title.textContent = state === 'thinking' ? '正在思考…' : state === 'interrupted' ? '思考已中断' : '思考过程';
-  if (view.text !== text) { renderContent(view.content, text); view.text = text; }
+}
+
+function isReasoningExpanded(conversation: Conversation | undefined, messageId: string | undefined) {
+  return Boolean(conversation && messageId && expandedReasoning.get(conversation)?.has(messageId));
+}
+
+function syncChildren(parent: HTMLElement, desired: readonly HTMLElement[]) {
+  const keep = new Set<Element>(desired);
+  for (const child of Array.from(parent.children)) {
+    if (!keep.has(child)) child.remove();
+  }
+  let next = parent.firstElementChild;
+  for (const child of desired) {
+    if (child !== next) parent.insertBefore(child, next);
+    next = child.nextElementSibling;
+  }
+}
+
+function createReasoningView(conversation: Conversation | undefined, messageId?: string): ReasoningView {
+  const details = document.createElement('details');
+  details.className = 'thinking';
+  if (isReasoningExpanded(conversation, messageId)) details.open = true;
+  const summary = document.createElement('summary');
+  const title = document.createElement('span');
+  title.className = 'thinking-title';
+  summary.append(title, icon('chevron-down'));
+  const content = document.createElement('div');
+  content.className = 'message-content thinking-content';
+  details.append(summary, content);
+  const view: ReasoningView = { details, title, content, text: '', messageId };
+  details.addEventListener('toggle', () => {
+    setReasoningExpanded(conversation, view.messageId, details.open);
+    if (details.open && details.dataset.state === 'thinking') scrollToEnd(content);
+  });
+  return view;
+}
+
+function syncReasoningView(
+  view: ReasoningView, text: string, state: 'thinking' | 'interrupted' | 'done',
+  conversation: Conversation | undefined, messageId?: string,
+) {
+  if (messageId && view.messageId !== messageId) {
+    view.messageId = messageId;
+    if (view.details.open) setReasoningExpanded(conversation, messageId, true);
+    else if (isReasoningExpanded(conversation, messageId)) view.details.open = true;
+  }
+  if (view.details.dataset.state !== state) view.details.dataset.state = state;
+  const heading = state === 'thinking' ? '正在思考…' : state === 'interrupted' ? '思考已中断' : '思考过程';
+  if (view.title.textContent !== heading) view.title.textContent = heading;
+  if (view.text !== text) {
+    const follow = state === 'thinking' && view.details.open && isNearEnd(view.content, 40);
+    renderContent(view.content, text);
+    view.text = text;
+    if (follow) {
+      if (view.content.isConnected) scrollToEnd(view.content);
+      else requestAnimationFrame(() => {
+        if (view.details.open && view.details.dataset.state === 'thinking') scrollToEnd(view.content);
+      });
+    }
+  }
   return view.details;
 }
 
@@ -1303,160 +1561,293 @@ function replyVersionPicker(conversation: Conversation, message: Message) {
   return picker;
 }
 
-function createMessageView(conversation: Conversation, message: Message) {
+function createMessageView(conversation: Conversation, message: Message): MessageView {
   const article = document.createElement('article');
   article.className = `message ${message.role}`;
   if (message.id) article.dataset.messageId = message.id;
   article.setAttribute('aria-label', message.role === 'user' ? '你' : 'AI 的回复');
-  if (message.role === 'user') article.textContent = message.content;
-  else {
-    const hasBody = Boolean(message.content.trim());
-    const showRefusal = !hasBody && message.state === 'completed' && message.finish_reason === 'refusal';
-    const content = document.createElement('div');
-    content.className = 'message-content';
-    renderContent(content, showRefusal ? '模型拒绝回答此问题。' : message.content);
-    const actions = document.createElement('div');
-    actions.className = 'message-actions';
-    const copy = document.createElement('button');
-    copy.className = 'icon-button';
-    copy.title = '复制回复';
-    copy.setAttribute('aria-label', '复制回复');
-    copy.append(icon('copy'));
-    copy.hidden = !hasBody;
-    copy.addEventListener('click', async () => {
-      try {
-        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(message.content);
-        else {
-          const field = document.createElement('textarea');
-          field.value = message.content;
-          field.style.position = 'fixed';
-          field.style.opacity = '0';
-          document.body.append(field);
-          field.select();
-          const copied = document.execCommand('copy');
-          field.remove();
-          if (!copied) throw new Error('copy failed');
-        }
-        copy.title = '已复制';
-        copy.setAttribute('aria-label', '已复制');
-      } catch {
-        copy.title = '复制失败，请选择文字复制';
-        copy.setAttribute('aria-label', copy.title);
+  if (message.role === 'user') return { role: 'user', article, message };
+
+  const content = document.createElement('div');
+  content.className = 'message-content';
+  const actions = document.createElement('div');
+  actions.className = 'message-actions';
+  const copy = document.createElement('button');
+  copy.className = 'icon-button';
+  copy.title = '复制回复';
+  copy.setAttribute('aria-label', '复制回复');
+  copy.append(icon('copy'));
+  const regenerate = document.createElement('button');
+  regenerate.className = 'regenerate-button';
+  const view: MessageView = {
+    role: 'assistant', article, message, content, actions, copy, regenerate,
+  };
+  copy.addEventListener('click', async () => {
+    try {
+      const text = view.message.content;
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+      else {
+        const field = document.createElement('textarea');
+        field.value = text;
+        field.style.position = 'fixed';
+        field.style.opacity = '0';
+        document.body.append(field);
+        field.select();
+        const copied = document.execCommand('copy');
+        field.remove();
+        if (!copied) throw new Error('copy failed');
       }
-    });
-    actions.append(copy);
-    const regenerate = document.createElement('button');
-    regenerate.className = 'regenerate-button';
-    const showRegenerateLabel = !hasBody && !message.continue_from
-      && (message.state === 'failed' || message.state === 'interrupted');
-    regenerate.title = showRegenerateLabel ? '重新生成' : '重新生成这条回复';
-    regenerate.setAttribute('aria-label', regenerate.title);
-    regenerate.append(icon('retry'));
-    if (showRegenerateLabel) {
-      regenerate.classList.add('regenerate-labeled');
-      regenerate.append('重新生成');
+      copy.title = '已复制';
+      copy.setAttribute('aria-label', '已复制');
+    } catch {
+      copy.title = '复制失败，请选择文字复制';
+      copy.setAttribute('aria-label', copy.title);
     }
-    regenerate.addEventListener('click', () => regenerateReply(conversation));
-    if (message.continue_from) {
+  });
+  regenerate.addEventListener('click', () => regenerateReply(conversation));
+  return view;
+}
+
+function syncAssistantMessage(conversation: Conversation, view: Extract<MessageView, { role: 'assistant' }>, message: Message) {
+  const hasBody = Boolean(message.content.trim());
+  const showRefusal = !hasBody && message.state === 'completed' && message.finish_reason === 'refusal';
+  const bodyText = showRefusal ? '模型拒绝回答此问题。' : hasBody ? message.content : '';
+  const interrupted = message.state !== 'generating' && message.interrupted;
+
+  view.copy.hidden = !hasBody;
+  const showRegenerateLabel = !hasBody && !message.continue_from
+    && (message.state === 'failed' || message.state === 'interrupted');
+  if (view.showRegenerateLabel !== showRegenerateLabel) {
+    view.showRegenerateLabel = showRegenerateLabel;
+    const title = showRegenerateLabel ? '重新生成' : '重新生成这条回复';
+    view.regenerate.title = title;
+    view.regenerate.setAttribute('aria-label', title);
+    view.regenerate.classList.toggle('regenerate-labeled', showRegenerateLabel);
+    view.regenerate.replaceChildren(icon('retry'), ...(showRegenerateLabel ? ['重新生成'] : []));
+  }
+
+  if (message.continue_from) {
+    if (!view.continueButton) {
       const continueButton = document.createElement('button');
       continueButton.type = 'button';
       continueButton.className = 'continue-button';
       continueButton.textContent = '继续生成';
-      continueButton.addEventListener('click', () => continueReply(conversation, message));
-      actions.append(continueButton);
+      continueButton.addEventListener('click', () => continueReply(conversation, view.message));
+      view.continueButton = continueButton;
     }
-    actions.append(regenerate);
-    const versions = replyVersionPicker(conversation, message);
-    if (versions) actions.append(versions);
-    const interrupted = message.state !== 'generating' && message.interrupted;
-    if (message.reasoning?.trim()) {
-      const state = message.state === 'generating' && !hasBody ? 'thinking'
-        : interrupted && !hasBody ? 'interrupted' : 'done';
-      article.append(reasoningBlock(message, message.reasoning, state));
+  } else {
+    view.continueButton = undefined;
+  }
+
+  const versionsKey = JSON.stringify(message.versions ?? null);
+  if (view.versionsKey !== versionsKey) {
+    view.versionsKey = versionsKey;
+    view.versionsElement = replyVersionPicker(conversation, message);
+  }
+
+  const actionChildren: HTMLElement[] = [view.copy];
+  if (view.continueButton) actionChildren.push(view.continueButton);
+  actionChildren.push(view.regenerate);
+  if (view.versionsElement) actionChildren.push(view.versionsElement);
+  syncChildren(view.actions, actionChildren);
+
+  const parts: HTMLElement[] = [];
+  if (message.reasoning?.trim()) {
+    const state = message.state === 'generating' && !hasBody ? 'thinking'
+      : interrupted && !hasBody ? 'interrupted' : 'done';
+    view.reasoning ??= createReasoningView(conversation, message.id);
+    parts.push(syncReasoningView(view.reasoning, message.reasoning, state, conversation, message.id));
+  }
+  if (hasBody || showRefusal) {
+    if (view.bodyText !== bodyText) {
+      renderContent(view.content, bodyText);
+      view.bodyText = bodyText;
     }
-    if (hasBody || showRefusal) article.append(content);
-    if (message.error || message.truncated || interrupted) {
+    parts.push(view.content);
+  }
+  const noteText = message.error || (interrupted
+    ? message.state ? '生成已中断，以上是已收到的内容。' : '接收已中断，以上是已收到的内容。'
+    : message.truncated ? '回复达到长度限制。' : '');
+  if (noteText) {
+    if (!view.note) {
       const note = document.createElement('p');
       note.className = 'truncated-note';
-      note.textContent = message.error || (interrupted
-        ? message.state ? '生成已中断，以上是已收到的内容。' : '接收已中断，以上是已收到的内容。'
-        : '回复达到长度限制。');
-      article.append(note);
+      view.note = note;
     }
-    article.append(actions);
+    if (view.note.textContent !== noteText) view.note.textContent = noteText;
+    parts.push(view.note);
   }
-  return article;
+  parts.push(view.actions);
+  syncChildren(view.article, parts);
 }
 
-function renderMessages() {
+function syncMessageView(conversation: Conversation, message: Message): MessageView {
+  let cache = message.id ? conversationMessageViews.get(conversation) : undefined;
+  if (message.id && !cache) {
+    cache = new Map();
+    conversationMessageViews.set(conversation, cache);
+  }
+  let view = message.id ? cache!.get(message.id) : messageViews.get(message);
+  if (!view || view.role !== message.role) {
+    view = createMessageView(conversation, message);
+    if (message.id) cache!.set(message.id, view);
+    else messageViews.set(message, view);
+  }
+  view.message = message;
+  if (message.id && view.article.dataset.messageId !== message.id) {
+    view.article.dataset.messageId = message.id;
+  }
+  if (view.role === 'user') {
+    if (view.bodyText !== message.content) {
+      view.article.textContent = message.content;
+      view.bodyText = message.content;
+    }
+    return view;
+  }
+  syncAssistantMessage(conversation, view, message);
+  return view;
+}
+
+function buildStreamElement(): HTMLElement | null {
   const conversation = currentConversation();
-  const articles: HTMLElement[] = [];
-  if (conversation) {
-    const busy = conversationBusy(conversation);
-    const last = conversation.messages.at(-1);
-    const continueId = pending.get(conversation.id)?.continueId;
-    for (const message of conversation.messages) {
-      if (continueId && message.id === continueId) continue;
-      let article = messageViews.get(message);
-      if (!article) {
-        article = createMessageView(conversation, message);
-        messageViews.set(message, article);
-      }
-      if (message.role === 'assistant') {
-        const regenerate = article.querySelector<HTMLButtonElement>('.regenerate-button')!;
-        regenerate.hidden = message !== last;
-        regenerate.disabled = busy;
-        const continuation = article.querySelector<HTMLButtonElement>('.continue-button');
-        if (continuation) {
-          continuation.hidden = message !== last;
-          continuation.disabled = busy;
-        }
-        if (message.versions && message.versions.total > 1) {
-          article.querySelector<HTMLButtonElement>('.reply-version-previous')!.disabled = busy || !message.versions.previous_id;
-          article.querySelector<HTMLButtonElement>('.reply-version-next')!.disabled = busy || !message.versions.next_id;
-        }
-      }
-      articles.push(article);
-    }
-  }
-  const visible = new Set(articles);
-  for (const child of Array.from(messagesElement.children)) {
-    if (child instanceof HTMLElement && child !== streamElement && !visible.has(child)) child.remove();
-  }
-  let next = messagesElement.firstElementChild;
-  for (const article of articles) {
-    if (article !== next) messagesElement.insertBefore(article, next);
-    next = article.nextElementSibling;
-  }
-  renderPendingReply();
-}
-
-function renderPendingReply() {
-  streamElement?.remove();
-  streamElement = null;
   const flight = pending.get(activeId);
   const hasBody = Boolean(flight?.text.trim());
   const hasReasoning = Boolean(flight?.reasoning.trim());
   if (flight && (hasBody || hasReasoning || flight.continueId)) {
-    const article = document.createElement('article');
-    article.className = 'message assistant streaming';
-    if (flight.continueId) article.dataset.messageId = flight.continueId;
-    article.setAttribute('aria-label', 'AI 正在回复');
-    const content = document.createElement('div');
-    content.className = 'message-content';
-    renderContent(content, flight.text);
-    if (hasReasoning) article.append(reasoningBlock(flight, flight.reasoning, hasBody ? 'done' : 'thinking'));
-    if (hasBody) article.append(content);
-    streamElement = article;
-  } else if (flight) {
-    const waiting = document.createElement('div');
-    waiting.className = 'pending';
-    const dot = document.createElement('span');
-    dot.className = 'pending-dot';
-    waiting.append(dot, document.createTextNode(!flight.assistantId && !flight.regenerate ? '正在发送并等待回复…' : '正在等待回复…'));
-    streamElement = waiting;
+    let view = streamViews.get(flight);
+    if (!view) {
+      const article = document.createElement('article');
+      article.className = 'message assistant streaming';
+      if (flight.continueId) article.dataset.messageId = flight.continueId;
+      article.setAttribute('aria-label', 'AI 正在回复');
+      const content = document.createElement('div');
+      content.className = 'message-content';
+      view = { article, content, text: '' };
+      streamViews.set(flight, view);
+    }
+    const parts: HTMLElement[] = [];
+    const messageId = flight.assistantId ?? flight.continueId;
+    if (hasReasoning) {
+      view.reasoning ??= createReasoningView(conversation, messageId);
+      parts.push(syncReasoningView(view.reasoning, flight.reasoning, hasBody ? 'done' : 'thinking', conversation, messageId));
+    }
+    if (hasBody) {
+      if (view.text !== flight.text) {
+        renderContent(view.content, flight.text);
+        view.text = flight.text;
+      }
+      parts.push(view.content);
+    }
+    syncChildren(view.article, parts);
+    if (streamElement !== view.article) {
+      const previous = streamElement;
+      streamElement = view.article;
+      if (previous?.parentElement) previous.replaceWith(streamElement);
+    }
+    return streamElement;
   }
-  if (streamElement) messagesElement.append(streamElement);
+  if (flight) {
+    if (!streamElement?.classList.contains('pending')) {
+      const previous = streamElement;
+      const waiting = document.createElement('div');
+      waiting.className = 'pending';
+      const dot = document.createElement('span');
+      dot.className = 'pending-dot';
+      waiting.append(dot, document.createTextNode(!flight.assistantId && !flight.regenerate ? '正在发送并等待回复…' : '正在等待回复…'));
+      streamElement = waiting;
+      if (previous?.parentElement) previous.replaceWith(streamElement);
+    }
+    return streamElement;
+  }
+  streamElement?.remove();
+  streamElement = null;
+  return null;
+}
+
+function renderMessages() {
+  syncTurnMinHeight();
+  const conversation = currentConversation();
+  const anchor = conversation ? activeTurnByConversation.get(conversation.id) : undefined;
+  const flight = conversation ? pending.get(conversation.id) : undefined;
+  const currentStream = buildStreamElement();
+  const turns: { owner?: MessageView; userId?: string; articles: HTMLElement[] }[] = [];
+  if (conversation) {
+    const busy = conversationBusy(conversation);
+    const last = conversation.messages.at(-1);
+    const hiddenMessageId = flight?.continueId ?? (flight?.finished ? flight.assistantId : undefined);
+    for (const message of conversation.messages) {
+      if (hiddenMessageId && message.id === hiddenMessageId) continue;
+      const view = syncMessageView(conversation, message);
+      if (view.role === 'assistant') {
+        view.regenerate.hidden = message !== last;
+        view.regenerate.disabled = busy;
+        if (view.continueButton) {
+          view.continueButton.hidden = message !== last;
+          view.continueButton.disabled = busy;
+        }
+        if (message.versions && message.versions.total > 1) {
+          view.article.querySelector<HTMLButtonElement>('.reply-version-previous')!.disabled = busy || !message.versions.previous_id;
+          view.article.querySelector<HTMLButtonElement>('.reply-version-next')!.disabled = busy || !message.versions.next_id;
+        }
+      }
+      if (message.role === 'user' || !turns.length) {
+        turns.push({ owner: view, userId: message.role === 'user' ? message.id : undefined, articles: [view.article] });
+      } else {
+        turns[turns.length - 1]!.articles.push(view.article);
+      }
+    }
+  }
+  const hasPendingTurn = Boolean(flight && anchor && anchor.requestId === flight.requestId && !anchor.userMessageId);
+  const attachStreamToLastTurn = Boolean(currentStream && !hasPendingTurn && turns.length);
+  const turnElements: HTMLDivElement[] = [];
+  for (let index = 0; index < turns.length; ++index) {
+    const turn = turns[index]!;
+    let turnEl = turn.owner ? turnViews.get(turn.owner) : undefined;
+    if (!turnEl) {
+      if (anchor?.element && anchor.userMessageId && anchor.userMessageId === turn.userId) {
+        turnEl = anchor.element;
+      } else {
+        turnEl = document.createElement('div');
+        turnEl.className = 'chat-turn';
+      }
+      if (turn.owner) turnViews.set(turn.owner, turnEl);
+    }
+    const active = Boolean(anchor?.userMessageId && turn.userId && anchor.userMessageId === turn.userId);
+    turnEl.classList.toggle('active-turn', active);
+    if (active && anchor) anchor.element = turnEl;
+    const children = attachStreamToLastTurn && index === turns.length - 1 && currentStream
+      ? [...turn.articles, currentStream] : turn.articles;
+    syncChildren(turnEl, children);
+    turnElements.push(turnEl);
+  }
+  if (hasPendingTurn && anchor) {
+    let pendingTurnEl = anchor.element;
+    if (!pendingTurnEl || turnElements.includes(pendingTurnEl)) {
+      pendingTurnEl = document.createElement('div');
+      pendingTurnEl.className = 'chat-turn active-turn';
+      anchor.element = pendingTurnEl;
+    } else {
+      pendingTurnEl.classList.add('active-turn');
+    }
+    syncChildren(pendingTurnEl, currentStream ? [currentStream] : []);
+    turnElements.push(pendingTurnEl);
+  } else if (currentStream && !attachStreamToLastTurn) {
+    const fallbackTurn = document.createElement('div');
+    fallbackTurn.className = 'chat-turn';
+    fallbackTurn.append(currentStream);
+    turnElements.push(fallbackTurn);
+  }
+  syncChildren(messagesElement, turnElements);
+}
+
+function renderPendingReply() {
+  const nextStream = buildStreamElement();
+  if (!nextStream) return;
+  const lastTurn = messagesElement.lastElementChild;
+  const target = lastTurn instanceof HTMLElement && lastTurn.classList.contains('chat-turn') ? lastTurn : messagesElement;
+  if (nextStream.parentElement !== target || target.lastElementChild !== nextStream) {
+    target.append(nextStream);
+  }
 }
 
 function updateComposer() {
@@ -1509,9 +1900,15 @@ function updateComposer() {
 function render() {
   const conversation = currentConversation();
   const title = conversation?.title || (activeId === null ? '新对话' : '对话');
+  if (renamingTarget && !conversations.some((item) => item.id === renamingTarget!.id)) {
+    renamingTarget = null;
+  }
+  if (renamingTarget?.source === 'topbar' && renamingTarget.id !== conversation?.id) {
+    renamingTarget = null;
+  }
   workspace.classList.toggle('empty', activeId === null);
-  $('#conversation-title').textContent = title;
-  $('#rename-conversation').hidden = !conversation?.loaded;
+  conversationTitleEl.textContent = title;
+  syncRenameUi(conversation);
   document.title = `Chat · ${title}`;
   syncModelSelect();
   renderList();
@@ -1524,20 +1921,60 @@ function resizePrompt() {
   prompt.style.height = `${Math.min(prompt.scrollHeight, 220)}px`;
 }
 
-function scrollToEnd() {
-  scrollArea.scrollTo({ top: scrollArea.scrollHeight, behavior: 'instant' });
+function syncTurnMinHeight() {
+  const style = getComputedStyle(messagesElement);
+  const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+  const minHeight = Math.max(0, Math.floor(scrollArea.clientHeight - padY));
+  messagesElement.style.setProperty('--chat-turn-min-height', `${minHeight}px`);
 }
 
-function isNearEnd() {
-  return scrollArea.scrollHeight - scrollArea.scrollTop - scrollArea.clientHeight < 120;
+function scrollTurnToTop(turnEl: HTMLElement | undefined, behavior: ScrollBehavior = 'smooth') {
+  if (!turnEl || !turnEl.isConnected) return;
+  const paddingTop = parseFloat(getComputedStyle(messagesElement).paddingTop) || 0;
+  const offset = turnEl.getBoundingClientRect().top - scrollArea.getBoundingClientRect().top - paddingTop;
+  if (Math.abs(offset) < 1) return;
+  scrollArea.scrollTo({ top: scrollArea.scrollTop + offset, behavior });
+}
+
+function alignConversationView(id: string | null) {
+  if (!id) return;
+  const conversation = currentConversation();
+  const anchor = activeTurnByConversation.get(id);
+  if (anchor?.element) {
+    scrollTurnToTop(anchor.element, 'instant');
+    return;
+  }
+  if (conversation && isGenerating(conversation)) {
+    const lastUser = [...conversation.messages].reverse().find((message) => message.role === 'user' && message.id);
+    if (lastUser?.id) {
+      activeTurnByConversation.set(id, { userMessageId: lastUser.id, scrolled: true });
+      renderMessages();
+      const updated = activeTurnByConversation.get(id);
+      if (updated?.element) {
+        scrollTurnToTop(updated.element, 'instant');
+        return;
+      }
+    }
+  }
+  scrollToEnd();
+}
+
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(() => syncTurnMinHeight()).observe(scrollArea);
+}
+
+function scrollToEnd(target: HTMLElement = scrollArea) {
+  target.scrollTo({ top: target.scrollHeight, behavior: 'instant' });
+}
+
+function isNearEnd(target: HTMLElement = scrollArea, threshold = 120) {
+  return target.scrollHeight - target.scrollTop - target.clientHeight < threshold;
 }
 
 function renderReplyProgress() {
-  const follow = isNearEnd();
   syncModelSelect();
   renderMessages();
   updateComposer();
-  if (follow) scrollToEnd();
 }
 
 function modelKey(model: Model) { return JSON.stringify([model.provider, model.model]); }
@@ -1821,10 +2258,8 @@ function paintStream(id: string) {
   if (activeId !== id || streamFrame !== null) return;
   streamFrame = requestAnimationFrame(() => {
     streamFrame = null;
-    const follow = isNearEnd();
     renderPendingReply();
     updateComposer();
-    if (follow) scrollToEnd();
   });
 }
 
@@ -1981,9 +2416,26 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
     conversation.reasoningEffort = request.reasoningEffort;
   }
 
+  if ('content' in request) {
+    const lastMessage = conversation.messages.at(-1);
+    if (retry && lastMessage?.role === 'user' && lastMessage.id) {
+      activeTurnByConversation.set(id, { userMessageId: lastMessage.id, requestId: request.requestId });
+    } else if (!retry || !activeTurnByConversation.has(id)) {
+      activeTurnByConversation.set(id, { requestId: request.requestId });
+    }
+  } else if ('questionId' in request) {
+    activeTurnByConversation.set(id, { userMessageId: request.questionId });
+  }
+
   if (activeId === id) {
     render();
-    scrollToEnd();
+    if ('content' in request || 'questionId' in request) {
+      const anchor = activeTurnByConversation.get(id);
+      if (anchor?.element && !anchor.scrolled) {
+        anchor.scrolled = true;
+        scrollTurnToTop(anchor.element, 'smooth');
+      }
+    }
   } else renderList();
   let savedFlightError = '';
   let quotaError = '';
@@ -2007,6 +2459,10 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
         }
         if ('content' in request) {
           clearConfirmedSend(id, request);
+          const anchor = activeTurnByConversation.get(id);
+          if (anchor && anchor.requestId === flight.requestId && !anchor.userMessageId) {
+            anchor.userMessageId = data.user_message_id;
+          }
           if (!retry && !conversation.messages.some((message) => message.id === data.user_message_id)) {
             conversation.messages.push({ id: data.user_message_id, role: 'user', state: 'completed', content: request.content });
           }
@@ -2085,6 +2541,10 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
     }
     if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
     if (pending.get(id) === flight) pending.delete(id);
+    const activeAnchor = activeTurnByConversation.get(id);
+    if (activeAnchor?.requestId === request.requestId && !flight.assistantId && !activeAnchor.userMessageId) {
+      activeTurnByConversation.delete(id);
+    }
     if (continuing && pendingReplyActions.get(id) === request) {
       if (flight.finished || (refreshed && !isGenerating(conversation) && !matchingPendingReplyAction(conversation))) {
         pendingReplyActions.delete(id);
@@ -2251,15 +2711,170 @@ $('#close-sidebar').addEventListener('click', () => {
 });
 $('#sidebar-overlay').addEventListener('click', closeSidebar);
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
-  if ($('#account-menu').matches(':popover-open')) {
+  if (event.key !== 'Escape' || event.isComposing) return;
+  if (renamingTarget) {
+    event.preventDefault();
+    cancelRename(true);
+  } else if ($('#account-menu').matches(':popover-open')) {
     event.preventDefault();
     closeAccountMenu();
     $('#open-account').focus();
   } else closeSidebar();
 });
 window.addEventListener('resize', () => { closeModelMenu(); closeSidebar(); resizePrompt(); });
-bindThemeToggle($('#theme-toggle'));
+type DemoSceneId = 'reasoning' | 'versions';
+
+interface DemoReplyVersion {
+  reasoning?: string;
+  reasoningOpen?: boolean;
+  body: string;
+  continued?: boolean;
+}
+
+interface DemoScene {
+  model: string;
+  question: string;
+  versions: readonly DemoReplyVersion[];
+}
+
+const DEMO_SCENES: Record<DemoSceneId, DemoScene> = {
+  reasoning: {
+    model: 'deepseek / deepseek-flash · High',
+    question: '推导等比数列前 n 项和并给出 TypeScript 实现',
+    versions: [
+      {
+        reasoningOpen: false,
+        reasoning: '设公比为 $q$，记 $S_n = \\sum_{k=0}^{n-1} a_1 q^k$。将 $S_n$ 与 $q S_n$ 错位相减得 $(1 - q) S_n = a_1 (1 - q^n)$，另单独处理 $q = 1$ 的情况。',
+        body: '当 $q \\neq 1$ 时：\n\n$$S_n = a_1 \\frac{1 - q^n}{1 - q}$$\n\n```ts\nfunction geo(a: number, q: number, n: number) {\n  if (q === 1) return a * n;\n  return (a * (1 - q ** n)) / (1 - q);\n}\n```',
+      },
+    ],
+  },
+  versions: {
+    model: 'openai / gpt-5 · 续写 & 多版本',
+    question: '如何保证长回复在网络抖动时不丢失？',
+    versions: [
+      {
+        reasoning: '从前端幂等与服务端持久化两个层次归纳核心机制，突出恢复入口。',
+        body: '**精简概览**\n\n1. 客户端携带固定 `request_id` 重试，避免重复生成。\n2. 服务端定期落库进度快照并续期生成租约。\n3. 断流后可通过历史恢复已输出内容，或从原回复继续生成。',
+      },
+      {
+        reasoningOpen: false,
+        reasoning: '对比常规无状态 SSE 代理：仅靠浏览器缓存会在刷新或切换设备时失效，需要结合数据库状态机与 `continue_from` 修订号防冲突。',
+        continued: true,
+        body: '**三层可靠性保障**\n\n- **请求幂等**：以 `request_id` 去重，连接断开后可用原请求安全重连回放。\n- **定时进度落库**：生成期间持续保存进度快照，刷新或换设备仍可同步。\n- **原回复续写与分支**：保留思考过程与已收到的正文，支持断流续写或多版本切换对比。',
+      },
+    ],
+  },
+};
+
+function initLandingDemo() {
+  const thread = $('#landing-demo-thread');
+  const modelPill = $('#landing-demo-model');
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('.demo-tab')];
+  const sidebarItems = [...document.querySelectorAll<HTMLButtonElement>('.demo-sidebar-item[data-demo-scene]')];
+  let sceneId: DemoSceneId = 'reasoning';
+  let versionIndex = 0;
+
+  function renderDemo() {
+    const scene = DEMO_SCENES[sceneId];
+    const version = scene.versions[versionIndex] ?? scene.versions[0]!;
+    for (const tab of tabs) {
+      tab.setAttribute('aria-selected', String(tab.dataset.demoScene === sceneId));
+    }
+    for (const item of sidebarItems) {
+      item.setAttribute('aria-current', String(item.dataset.demoScene === sceneId));
+    }
+    modelPill.textContent = scene.model;
+
+    const user = document.createElement('div');
+    user.className = 'demo-user';
+    user.textContent = scene.question;
+
+    const assistant = document.createElement('div');
+    assistant.className = 'demo-assistant';
+
+    if (version.reasoning) {
+      const details = document.createElement('details');
+      details.className = 'thinking';
+      details.dataset.state = 'done';
+      if (version.reasoningOpen) details.open = true;
+      const summary = document.createElement('summary');
+      const title = document.createElement('span');
+      title.className = 'thinking-title';
+      title.textContent = '思考过程';
+      summary.append(title, icon('chevron-down'));
+      const reasoningBody = document.createElement('div');
+      reasoningBody.className = 'message-content thinking-content';
+      renderContent(reasoningBody, version.reasoning);
+      details.append(summary, reasoningBody);
+      assistant.append(details);
+    }
+
+    const body = document.createElement('div');
+    body.className = 'message-content';
+    renderContent(body, version.body);
+    assistant.append(body);
+
+    if (scene.versions.length > 1 || version.continued) {
+      const actions = document.createElement('div');
+      actions.className = 'demo-actions';
+      if (version.continued) {
+        const badge = document.createElement('span');
+        badge.className = 'demo-continue-badge';
+        badge.textContent = '已从中断处续写完成';
+        actions.append(badge);
+      }
+      if (scene.versions.length > 1) {
+        const picker = document.createElement('div');
+        picker.className = 'reply-versions';
+        picker.setAttribute('role', 'group');
+        picker.setAttribute('aria-label', '演示回复版本');
+        const prev = document.createElement('button');
+        prev.type = 'button';
+        prev.className = 'icon-button demo-version-previous';
+        prev.title = '上一版示例';
+        prev.setAttribute('aria-label', '上一版示例');
+        prev.disabled = versionIndex <= 0;
+        prev.append(icon('chevron-down'));
+        prev.addEventListener('click', () => {
+          if (versionIndex > 0) { --versionIndex; renderDemo(); }
+        });
+        const count = document.createElement('span');
+        count.className = 'demo-version-count reply-version-count';
+        count.textContent = `${versionIndex + 1}/${scene.versions.length}`;
+        const next = document.createElement('button');
+        next.type = 'button';
+        next.className = 'icon-button demo-version-next';
+        next.title = '下一版示例';
+        next.setAttribute('aria-label', '下一版示例');
+        next.disabled = versionIndex >= scene.versions.length - 1;
+        next.append(icon('chevron-down'));
+        next.addEventListener('click', () => {
+          if (versionIndex < scene.versions.length - 1) { ++versionIndex; renderDemo(); }
+        });
+        picker.append(prev, count, next);
+        actions.append(picker);
+      }
+      assistant.append(actions);
+    }
+
+    thread.replaceChildren(user, assistant);
+  }
+
+  for (const control of [...tabs, ...sidebarItems]) {
+    control.addEventListener('click', () => {
+      const nextScene = control.dataset.demoScene;
+      if (nextScene !== 'reasoning' && nextScene !== 'versions') return;
+      sceneId = nextScene;
+      versionIndex = DEMO_SCENES[sceneId].versions.length - 1;
+      renderDemo();
+    });
+  }
+  renderDemo();
+}
+
+bindThemeToggle($('#theme-toggle'), $('#auth-theme-toggle'));
+initLandingDemo();
 closeSidebar();
 render();
 resizePrompt();
@@ -2268,5 +2883,8 @@ api('/api/auth/me').then(startSession).catch((error) => {
   if (currentUser) return;
   if (errorCode(error) === 'unauthenticated') clearStoredDrafts();
   $('#auth-screen').hidden = false;
-  setAuthMode('login', errorCode(error) === 'unauthenticated' ? '' : errorMessage(error) || '无法连接服务。');
+  updateRegistrationAvailability();
+  if (errorCode(error) !== 'unauthenticated') {
+    openAuthModal('login', errorMessage(error) || '无法连接服务。');
+  }
 });

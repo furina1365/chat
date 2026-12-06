@@ -96,6 +96,7 @@ async function registerAndSend(context) {
   const { page, trace } = await openPage(context, false, undefined, false);
   const username = `browser_${randomBytes(8).toString('hex')}`;
   const password = process.env.CHAT_BROWSER_TEST_PASSWORD;
+  await page.locator('#landing-login').click();
   await page.locator('#auth-switch').click();
   await page.locator('#auth-username').fill(username);
   await page.locator('#auth-password').fill(password);
