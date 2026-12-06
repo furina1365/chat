@@ -522,6 +522,14 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
         self.assertRegex(release_job, r"(?m)^\s+runs-on:\s*ubuntu-24\.04\s*$")
         self.assertRegex(release_job, r"(?m)^\s+contents:\s*write\s*$")
         self.assertNotRegex(release_job, r"(?m)^\s+packages:\s*write\s*$")
+        self.assertIn("prerelease: ${{ steps.tags.outputs.prerelease }}", release_job)
+
+        deploy_job = _extract_job_block(text, "deploy")
+        self.assertRegex(deploy_job, r"(?m)^\s+needs:\s*create-release\s*$")
+        self.assertRegex(deploy_job, r"(?m)^\s+contents:\s*read\s*$")
+        self.assertIn("needs.create-release.outputs.prerelease != 'true'", deploy_job)
+        self.assertIn("uses: ./.github/workflows/deploy.yml", deploy_job)
+        self.assertIn("secrets: inherit", deploy_job)
 
     def test_workflow_matrix_and_oci_metadata(self):
         text = self._read_workflow()
@@ -628,13 +636,15 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
             self.assertIsInstance(triggers, dict)
             self.assertIn("v*", triggers["push"]["tags"])
             jobs = parsed["jobs"]
-            self.assertEqual(list(jobs.keys()), ["build-and-smoke", "publish-manifest", "create-release"])
+            self.assertEqual(list(jobs.keys()), ["build-and-smoke", "publish-manifest", "create-release", "deploy"])
             self.assertEqual(jobs["build-and-smoke"]["permissions"], {"contents": "read", "packages": "write"})
             self.assertEqual(jobs["publish-manifest"]["permissions"], {"contents": "read", "packages": "write"})
             self.assertEqual(jobs["create-release"]["permissions"], {"contents": "write"})
+            self.assertEqual(jobs["deploy"]["permissions"], {"contents": "read"})
+            self.assertEqual(jobs["deploy"]["uses"], "./.github/workflows/deploy.yml")
             yaml_run_steps = 0
             for job in jobs.values():
-                for step in job["steps"]:
+                for step in job.get("steps", []):
                     if "run" in step:
                         yaml_run_steps += 1
                     run_cmd = step.get("run", "")

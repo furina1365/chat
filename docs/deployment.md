@@ -229,10 +229,11 @@ docker compose up -d --pull never
 ```
 
 > [!NOTE]
-> **维护者发版提示：** 推送语义化版本标签即可触发 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 自动构建双架构（`linux/amd64`、`linux/arm64`）镜像并发布 GitHub Release（含 `chat-deploy-vX.Y.Z.tar.gz` 与 `SHA256SUMS.txt`）：
+> **维护者发版与自动部署：** 推送语义化版本标签即可触发 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 自动构建双架构（`linux/amd64`、`linux/arm64`）镜像并发布 GitHub Release（含 `chat-deploy-vX.Y.Z.tar.gz` 与 `SHA256SUMS.txt`）：
 > ```bash
 > git tag vX.Y.Z && git push origin vX.Y.Z
 > ```
+> 对正式版本标签（非预发布），发版流水线会自动调用 [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml) 通过 SSH（`production` 环境 Secrets：`DEPLOY_HOST`、`DEPLOY_PORT`、`DEPLOY_USER`、`DEPLOY_DIR`、`DEPLOY_SSH_KEY`、`DEPLOY_SSH_KNOWN_HOSTS`）在目标部署目录执行 [`scripts/deploy.py`](../scripts/deploy.py)：校验包签名、检查是否出现未执行的新增 SQL 迁移（发现新增或变更的迁移脚本时会自动中止以保护数据库）、预拉取镜像、备份并更新编排文件（保留 `config.json`）、启动服务并验证 `/` 与 `/api/models` 健康状态，若失败则自动回滚到上一版本。也可在 GitHub Actions 中手动触发 `Deploy` 工作流重部署或回滚指定版本。
 > 首次发版完成后，请前往 [GHCR 包管理页](https://github.com/users/furina1365/packages?repo_name=chat) 检查并确认 `chat` 包的可见性已设为 **Public**（仅首次需要核对，后续发版会自动保持 Public）。
 
 ---
