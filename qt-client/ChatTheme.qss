@@ -1,0 +1,384 @@
+/* The palette tokens are supplied by ChatTheme. */
+QMainWindow, QWidget#chatPane {
+  background: @background@;
+  color: @text@;
+}
+
+QWidget#loginPage, QWidget#historySidebar {
+  background: @sidebar@;
+}
+
+QLabel {
+  color: @text@;
+}
+
+QLabel#loginBrand, QLabel#sidebarBrand {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+QFrame#loginCard {
+  background: @surface@;
+  border: 1px solid @border@;
+  border-radius: 14px;
+}
+
+QLabel#loginTitle {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+QLabel#historyLabel, QLabel#chatStatus {
+  color: @muted@;
+  font-size: 12px;
+}
+
+QLabel#loginStatus, QLabel#promptLimitHint {
+  color: @error@;
+  font-size: 12px;
+}
+
+QLineEdit {
+  background: @surface@;
+  border: 1px solid @strongBorder@;
+  border-radius: 7px;
+  color: @text@;
+  selection-background-color: @selection@;
+  padding: 0 10px;
+}
+
+QLineEdit:focus {
+  border-color: @text@;
+}
+
+QLineEdit:disabled {
+  background: @subtle@;
+}
+
+QPushButton {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: @secondary@;
+  padding: 4px 8px;
+}
+
+QPushButton:hover {
+  background: @hover@;
+  color: @text@;
+}
+
+QPushButton:focus {
+  border-color: @muted@;
+}
+
+QPushButton:disabled {
+  color: @disabled@;
+}
+
+QPushButton[variant="primary"], QPushButton#stopButton {
+  background: @accent@;
+  color: @accentText@;
+  font-weight: 600;
+}
+
+QPushButton[variant="primary"]:hover, QPushButton#stopButton:hover {
+  background: @accentHover@;
+}
+
+QPushButton[variant="primary"]:disabled, QPushButton#stopButton:disabled {
+  background: @subtle@;
+  color: @disabled@;
+}
+
+QPushButton#sendButton, QPushButton#stopButton {
+  border-radius: 8px;
+  font-size: 16px;
+  padding: 0;
+}
+
+QPushButton#newConversation {
+  background: @surface@;
+  border-color: @border@;
+  color: @text@;
+  text-align: left;
+  padding-left: 10px;
+}
+
+QPushButton#newConversation:hover, QPushButton#newConversation:disabled {
+  background: @subtle@;
+}
+
+QPushButton#newConversation:focus {
+  border-color: @muted@;
+}
+
+QListWidget#conversationHistory {
+  background: @sidebar@;
+  border: 0;
+  outline: 0;
+}
+
+QFrame#accountBar, QFrame#chatHeader {
+  border-color: @border@;
+  border-style: solid;
+  border-width: 0;
+}
+
+QFrame#accountBar {
+  border-top-width: 1px;
+}
+
+QFrame#chatHeader {
+  border-bottom-width: 1px;
+}
+
+QLabel#accountAvatar {
+  background: @accent@;
+  border-radius: 12px;
+  color: @accentText@;
+  font-weight: 600;
+}
+
+QSplitter#chatPage::handle {
+  background: @border@;
+}
+
+QLabel#chatTitle, QLineEdit#chatTitleInput {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+QLineEdit#chatTitleInput {
+  padding: 0 8px;
+}
+
+QLabel#emptyTitle {
+  font-size: 25px;
+  font-weight: 600;
+}
+
+QLabel#emptyHint {
+  font-size: 13px;
+  color: @muted@;
+}
+
+QPushButton#reasoningToggle {
+  background: @subtle@;
+  border: 1px solid @border@;
+  border-radius: 7px;
+  color: @secondary@;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 4px 9px;
+}
+
+QPushButton#reasoningToggle:hover {
+  background: @hover@;
+  color: @text@;
+}
+
+QPushButton#reasoningToggle:focus {
+  border-color: @muted@;
+}
+
+QTextBrowser#reasoningContent {
+  background: @subtle@;
+  color: @secondary@;
+  border: 0;
+  border-left: 2px solid @strongBorder@;
+  border-top-right-radius: 7px;
+  border-bottom-right-radius: 7px;
+  font-size: 13px;
+}
+
+QTextBrowser#transcript {
+  background: @background@;
+  border: 0;
+  color: @text@;
+  font-size: 15px;
+  selection-background-color: @selection@;
+  selection-color: @text@;
+}
+
+QFrame#composerBox {
+  background: @surface@;
+  border: 1px solid @strongBorder@;
+  border-radius: 14px;
+}
+
+QFrame#composerBox[editing="true"] {
+  border-color: @secondary@;
+}
+
+QPlainTextEdit#composer {
+  background: @surface@;
+  border: 0;
+  color: @text@;
+  font-size: 15px;
+  selection-background-color: @selection@;
+  selection-color: @text@;
+}
+
+QPushButton#models {
+  background: @subtle@;
+  border: 1px solid @border@;
+  border-radius: 7px;
+  padding: 0;
+  font-size: 12px;
+}
+
+QPushButton#models:hover {
+  background: @hover@;
+}
+
+QPushButton#models:focus {
+  border-color: @muted@;
+}
+
+QMenu#modelMenu {
+  background: @surface@;
+  border: 1px solid @border@;
+  border-radius: 10px;
+  padding: 4px;
+  color: @text@;
+  menu-scrollable: 1;
+}
+
+QMenu#modelMenu::item {
+  padding: 7px 10px 7px 24px;
+  border-radius: 7px;
+}
+
+QMenu#modelMenu::item:selected, QMenu#modelMenu::item:checked {
+  background: @subtle@;
+}
+
+QMenu#modelMenu::separator {
+  height: 1px;
+  background: @border@;
+  margin: 4px 6px;
+}
+
+QLabel#effortCaption {
+  color: @muted@;
+  font-size: 11px;
+}
+
+QLabel#effortValue {
+  color: @text@;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+QSlider#reasoningEffortSlider::groove:horizontal {
+  height: 4px;
+  background: @strongBorder@;
+  border-radius: 2px;
+}
+
+QSlider#reasoningEffortSlider::handle:horizontal {
+  width: 14px;
+  height: 14px;
+  margin: -5px 0;
+  border: 1px solid @strongBorder@;
+  border-radius: 7px;
+  background: @accent@;
+}
+
+QSlider#reasoningEffortSlider::handle:horizontal:focus {
+  border-color: @muted@;
+}
+
+QScrollBar:vertical {
+  background: transparent;
+  width: 7px;
+  margin: 0;
+}
+
+QScrollBar::handle:vertical {
+  background: @strongBorder@;
+  border-radius: 3px;
+  min-height: 24px;
+}
+
+QScrollBar::handle:vertical:hover {
+  background: @disabled@;
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+  height: 0;
+}
+
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+  background: transparent;
+}
+
+QPushButton#accountEntry {
+  padding: 0;
+  text-align: left;
+}
+
+QMenu#accountMenu {
+  background: @surface@;
+  border: 1px solid @border@;
+  border-radius: 10px;
+  padding: 5px;
+  color: @text@;
+}
+
+QMenu#accountMenu::item {
+  min-height: 21px;
+  padding: 6px 12px 6px 29px;
+  border-radius: 7px;
+}
+
+QMenu#accountMenu::item:selected {
+  background: @hover@;
+}
+
+QMenu#accountMenu::separator {
+  height: 1px;
+  margin: 4px;
+  background: @border@;
+}
+
+QPushButton#logoutButton {
+  color: @error@;
+  padding: 6px 8px;
+  text-align: left;
+}
+
+QLabel#usageCaption {
+  color: @muted@;
+  font-size: 11px;
+}
+
+QLabel#personalTokenUsage, QLabel#siteTokenUsage {
+  color: @secondary@;
+  font-size: 11px;
+}
+
+QProgressBar#usageBar {
+  background: @hover@;
+  border: 0;
+  border-radius: 1px;
+}
+
+QProgressBar#usageBar::chunk {
+  background: @accent@;
+  border-radius: 1px;
+}
+
+QDialog#accountDialog {
+  background: @surface@;
+}
+
+QLabel#accountHeading {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+QLabel#accountStatus {
+  color: @secondary@;
+}
