@@ -25,7 +25,7 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Qt build and packaging dependencies
         run: |
@@ -56,7 +56,7 @@ jobs:
 
       - name: Upload Qt client package
         if: inputs.tag != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: qt-client-${{ matrix.arch }}
           path: dist/qt/chat-qt-${{ inputs.tag }}-linux-${{ matrix.arch }}.deb

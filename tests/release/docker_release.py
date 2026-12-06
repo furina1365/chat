@@ -620,7 +620,7 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
         self.assertIn("GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}", release_job)
         self.assertIn("dist/chat-deploy-${GITHUB_REF_NAME}.tar.gz", release_job)
         self.assertIn("dist/SHA256SUMS.txt", release_job)
-        self.assertIn("actions/download-artifact@v4", release_job)
+        self.assertIn("actions/download-artifact@v7", release_job)
         self.assertIn("pattern: qt-client-*", release_job)
         self.assertIn("for arch in amd64 arm64", release_job)
         self.assertIn("dist/qt/chat-qt-${GITHUB_REF_NAME}-linux-${arch}.deb", release_job)

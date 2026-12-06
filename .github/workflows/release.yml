@@ -220,7 +220,7 @@ jobs:
           python3 scripts/release-bundle.py package --tag "${GITHUB_REF_NAME}" --output-dir dist
 
       - name: Download Qt client packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: dist/qt
           pattern: qt-client-*
