@@ -130,7 +130,7 @@
 
 ## 单测覆盖记录
 
-GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 256 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 258 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
@@ -144,7 +144,7 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 | http | 243/415 (58.6%) | 211/444 (47.5%) | 243/415 (58.6%) | 211/444 (47.5%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
 | net | 486/856 (56.8%) | 313/580 (54.0%) | 486/824 (59.0%) | 313/632 (49.5%) |
-| notify | 452/519 (87.1%) | 571/720 (79.3%) | 452/519 (87.1%) | 571/720 (79.3%) |
+| notify | 458/519 (88.2%) | 573/720 (79.6%) | 458/519 (88.2%) | 573/720 (79.6%) |
 | quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 137/158 (86.7%) |
 
 [集成用例覆盖归属命令](testing.md#集成用例覆盖归属)逐项运行 Proactor 集成入口，为单测未命中的源码行列出命中的集成用例，并汇总两类测试均未命中的行。
@@ -155,8 +155,9 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
 - `HttpConnection::Drain` 在写入前把本次字节数限制为发送缓冲剩余空间，`Buffer::append` 使用同一容量条件判断是否拒绝写入。`HttpKeepAlive.ResumesThePipelineWhenOneResponseExactlyFillsTheSendBuffer` 执行满缓冲暂停分支，并验证发送缓冲降至低水位后继续应答。
-- `integration.http.response_cancel` 使用真实套接字和事件循环验证 SSE 唤醒被退出中的循环拒绝时，响应立即取消并只通知业务一次。
+- `integration.http.response_cancel` 使用真实套接字和事件循环验证 SSE 唤醒被退出中的循环拒绝时，响应立即取消并只通知业务一次；关闭连接后，已经排队的唤醒会被跳过，后续任务仍正常执行。
 - 两个网络后端关闭连接时同步调用 `HttpConnection::OnClose`，取消该连接的心跳。`TimerQueue.CancelsCallbacksAlreadyDueAndDefersNewCallbacksToTheNextRun` 验证同一轮中已经到期的回调仍然可以取消。已关闭连接的心跳回调仍包含在 GCC 的原始分支统计中。
+- 心跳触发后，两个后端的 `ContinueHandling` 都会处理当前响应。仍在发送的 SSE 由 `Drain` 预约下一次心跳，已完成或已关闭的响应退出心跳循环。`SseIdle.DownstreamHeartbeatKeepsSilentStreamOpen` 验证这条循环。
 - `TcpServerBase::Dispatch` 在所有工作线程和连接容器准备完毕后才可能运行。它从 `LoopThreadPool::GetNextIndex` 取得索引，正常运行和退出期间工作线程列表大小保持不变。`TcpServerIntegration.RunsItsMainLoopAndDispatchesConnectionsOnAWorker` 验证实际交接，启动失败用例覆盖未能准备工作线程时的退出路径。
 - Proactor 的 `Receive` 每次提交时按输入缓冲的剩余容量限制读入字节数。HTTP 业务只消费已有输入，未完成读操作的返回值受提交长度约束。输入满载、延迟消费及恢复读取由 `ConnectionLifecycle.ResumesReadingAfterTheInputBufferFills` 验证。
 - `AcceptorIntegration.RetriesAcceptWhenDataOperationsReachCapacity` 让 Proactor 处理首条连接时占满数据操作配额，验证接入器推迟重试，并在容量恢复后处理另一条正在等待的连接。
@@ -164,6 +165,9 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `InetAddress::GetIp` 只在识别到 IPv4 或 IPv6 时调用 `inet_ntop`，并提供 `INET6_ADDRSTRLEN` 字节的缓冲区。合法地址因此满足该调用的地址族和缓冲区要求，两个失败返回仍计入原始覆盖率。[Linux 手册 inet_ntop(3)](https://man7.org/linux/man-pages/man3/inet_ntop.3.html)
 - `ServerConfigTest.RejectsAWebhookWhenCurlCannotReadItsSchemeOrHost` 和 `ModelManagerTest.RejectsAnUpstreamWhenCurlCannotReadItsScheme` 将 libcurl 读取 URL 字段的失败限定在单测程序中，检查配置诊断及后续有效配置能否正常加载。`ModelClientTest.RejectsContinuationWhenCurlCannotAssembleTheFinalAddress` 验证续写地址组装失败在发起上游请求前结束。
 - `ModelClientTest.ReportsTransportFailureWhenCurlCannotRegisterOrRunTheTransfer` 分别在 libcurl 注册传输、推进传输和等待事件时注入失败，确认调用返回传输错误并保留未发出上游请求的状态。
+- `integration.protocol.*CannotBeStored` 使用回环上游和测试进程内的分配故障验证接收响应头或正文失败时中止传输。`StorageIntegration.RedisReportsAnAllocationFailureAndKeepsThePoolUsable` 验证分配失败后仍可取得连接并执行 `PING`。
+- `NotificationServiceTest` 验证分配不到启动通知通道时返回失败，通知队列分配失败后后续事件仍能投递。
+- 三个生产模型客户端均覆写 `ModelClient::ReadUsage`。协议单测和用量集成覆盖各自的解析逻辑，基类空实现留作派生调用方的默认行为。`UpstreamProtocolTest.MapsHttpErrorsWithoutLeakingTheUpstreamErrorBody` 验证状态错误映射及脱敏，GCC 把部分初始化计数归到 lambda 内部。
 - `AuthSession.SendsHashedReplacementKeysAndExplicitRecoveryFlag` 校验 `Session.cc` 中 Redis 参数的 TTL 和恢复标志。`AuthResults.PreservesApplicationErrorsAndTranslatesDependencyOutcomes` 与 `HistoryResults.PreservesDependencyMetadataUnlessTheFailureIsAConflict` 断言两类错误包装的消息与元数据，覆盖报告把部分聚合初始化行留作未命中。
 - `QuotaLedger.UsesBothScopeKeysAndSerializesChecksReadsAndSettlements` 逐项验证 `Ledger::Arguments` 返回的命令、两级键和额度。`ApiOutput.UsesStringIdentifiersAndPreservesOnlyPublicMetadata` 验证消息的 `error`、`interrupted` 和 `truncated` 字段。两组代码的跨行初始化在 GCC 报告中仍有逐行计数缺口。
 - `integration.core.api` 的 `AccountHttp.RevokesOnlyTheRequestedAccountAndDevices` 验证设备列表中的创建、最近活动和到期时间顺序。`FeishuPayload` 单测验证告警版本字段及汇总窗口的 UTC 起止时间。GCC 报告中对应的跨行构造和流写入仍有计数缺口。

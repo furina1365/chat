@@ -1,4 +1,5 @@
 #include "../support/loopback_http.hpp"
+#include "support/allocation_fault.hpp"
 #include "ai/src/protocols/ChatCompletionsClient.hpp"
 #include "ai/src/protocols/MessagesClient.hpp"
 #include "ai/src/protocols/ResponsesClient.hpp"
@@ -561,6 +562,39 @@ TEST(UpstreamProtocolTest, EnforcesTransportLimitsAndHandlesConsumerStop)
     ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
     ExpectError(client.Stream(Prompt(), accept, nullptr), ErrorCode::InvalidResponse);
   }
+}
+
+TEST(UpstreamProtocolTest, AbortsSafelyWhenAnUpstreamHeaderCannotBeStored)
+{
+  const std::string header = "X-Test-Allocation: " + std::string(847, 'x') + "\r\n";
+  LoopbackHttp upstream(LoopbackHttp::RawResponse{}, "HTTP/1.1 200 OK\r\n" + header +
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n");
+  const ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
+  const auto prompt = Prompt();
+  const auto [result, triggered] = [&] {
+    chat::test::AllocationFault fault(header.size() + 1);
+    auto outcome = client.Generate(prompt, nullptr);
+    return std::make_pair(std::move(outcome), fault.Triggered());
+  }();
+  EXPECT_TRUE(triggered);
+  ExpectError(result, ErrorCode::Transport);
+}
+
+TEST(UpstreamProtocolTest, AbortsSafelyWhenAnUpstreamBodyCannotBeStored)
+{
+  const std::string body(777, 'x');
+  LoopbackHttp upstream({body});
+  const ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
+  const auto prompt = Prompt();
+  const auto [result, triggered] = [&] {
+    chat::test::AllocationFault fault(body.size() + 1);
+    auto outcome = client.Generate(prompt, nullptr);
+    return std::make_pair(std::move(outcome), fault.Triggered());
+  }();
+  EXPECT_TRUE(triggered);
+  ExpectError(result, ErrorCode::Internal);
+  ASSERT_NE(std::get_if<Error>(&result), nullptr);
+  EXPECT_EQ(std::get<Error>(result).message, "接收模型响应失败。");
 }
 
 TEST(UpstreamProtocolTest, StopsAfterAConsumerThrowsAndPreservesReportedUsage)

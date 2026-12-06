@@ -2,6 +2,7 @@
 #include "db/MySql.hpp"
 #include "db/Redis.hpp"
 #include "net/src/common/Socket.hpp"
+#include "support/allocation_fault.hpp"
 
 #include <gtest/gtest.h>
 #include <mysql.h>
@@ -451,6 +452,21 @@ TEST_F(StorageIntegration, RedisReturnsPoolExhaustionThenReusesReleasedConnectio
   }
   auto available = Value(redis.Acquire());
   EXPECT_EQ(Value(available.Command({"PING"})).text, "PONG");
+}
+
+TEST_F(StorageIntegration, RedisReportsAnAllocationFailureAndKeepsThePoolUsable)
+{
+  db::Redis redis(config_.redis);
+  const auto [failure, triggered] = [&] {
+    chat::test::AllocationFault fault;
+    auto result = redis.Acquire();
+    return std::make_pair(std::move(result), fault.Triggered());
+  }();
+  EXPECT_TRUE(triggered);
+  ExpectError(failure, ErrorCode::Unavailable);
+
+  auto connection = Value(redis.Acquire());
+  EXPECT_EQ(Value(connection.Command({"PING"})).text, "PONG");
 }
 
 TEST_F(StorageIntegration, RedisMapsAnUnsupportedResp3ReplyAndKeepsTheConnectionUsable)

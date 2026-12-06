@@ -143,25 +143,44 @@ TEST(HttpServer, TruncatedRegistrationDoesNotCreateAnAccount)
   EXPECT_EQ(retried.Json().at("user").at("username"), "truncated_registration");
 }
 
-TEST(HttpConnection, CancelsAStreamWhenItsEventLoopRejectsTheWakeup)
+class HttpConnectionLifecycle : public testing::Test
 {
+protected:
+  void SetUp() override
+  {
+    ASSERT_TRUE(loop.Init());
+    int descriptors[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, descriptors), 0);
+    client = Socket(descriptors[0]);
+    Socket server(descriptors[1]);
+    constexpr std::string_view request = "GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    ASSERT_EQ(send(client.fd(), request.data(), request.size(), MSG_NOSIGNAL), static_cast<ssize_t>(request.size()));
+    connection = http::detail::MakeConnection(&loop, server.Release(), handler);
+    loop.SetShutdownCallback([&] { connection->Stop(); });
+    loop.timerQueue().AddTimer(NowMs() + 2000, [&] { loop.Quit(); });
+  }
+
+  void Run()
+  {
+    loop.Loop();
+    loop.Shutdown();
+    EXPECT_TRUE(connection->CanDestroy());
+  }
+
   EventLoop loop;
-  ASSERT_TRUE(loop.Init());
-  int descriptors[2];
-  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, descriptors), 0);
-  Socket client(descriptors[0]), server(descriptors[1]);
-  constexpr std::string_view request = "GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n";
-  ASSERT_EQ(send(client.fd(), request.data(), request.size(), MSG_NOSIGNAL), static_cast<ssize_t>(request.size()));
+  Socket client;
   std::shared_ptr<HttpResponse> stream;
   unsigned cancellations = 0;
-  const HttpHandler handler = [&](const HttpRequest &, const auto &response) {
+  const HttpHandler handler = [this](const HttpRequest &, const auto &response) {
     stream = response;
-    stream->SetCancelHandler([&] { ++cancellations; });
+    stream->SetCancelHandler([this] { ++cancellations; });
     stream->StartStream();
   };
-  auto connection = http::detail::MakeConnection(&loop, server.Release(), handler);
-  loop.SetShutdownCallback([&] { connection->Stop(); });
+  std::unique_ptr<TcpConnection> connection;
+};
 
+TEST_F(HttpConnectionLifecycle, CancelsAStreamWhenItsEventLoopRejectsTheWakeup)
+{
   bool cancelled_before_close = false;
   loop.SetEveryLoopCallback([&] {
     if (!stream)
@@ -171,14 +190,33 @@ TEST(HttpConnection, CancelsAStreamWhenItsEventLoopRejectsTheWakeup)
     EXPECT_TRUE(stream->SendEvent("delta", "pending wakeup"));
     cancelled_before_close = stream->cancelToken()->load();
   });
-  loop.timerQueue().AddTimer(NowMs() + 2000, [&] { loop.Quit(); });
-  loop.Loop();
-  loop.Shutdown();
+  Run();
 
   ASSERT_NE(stream, nullptr);
   EXPECT_TRUE(cancelled_before_close);
   EXPECT_EQ(cancellations, 1u);
-  EXPECT_TRUE(connection->CanDestroy());
+}
+
+TEST_F(HttpConnectionLifecycle, DiscardsAQueuedWakeupAfterTheConnectionCloses)
+{
+  bool continued = false;
+  loop.SetEveryLoopCallback([&] {
+    if (!stream)
+      return;
+    EXPECT_TRUE(stream->SendEvent("delta", "pending wakeup"));
+    const std::weak_ptr<HttpResponse> pending = stream;
+    connection->Stop();
+    stream.reset();
+    EXPECT_TRUE(pending.expired());
+    EXPECT_TRUE(loop.QueueInLoop([&] {
+      continued = true;
+      loop.Quit();
+    }));
+  });
+  Run();
+
+  EXPECT_TRUE(continued);
+  EXPECT_EQ(cancellations, 1u);
 }
 
 std::size_t OpenDescriptors(const std::filesystem::path &process)

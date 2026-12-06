@@ -1,6 +1,7 @@
 #include "common/BuildInfo.hpp"
 #include "notify/Notify.hpp"
 #include "notify/src/FeishuPayload.hpp"
+#include "support/allocation_fault.hpp"
 #include "support/curl_allocation_fault.hpp"
 #include "support/notification_test_peer.hpp"
 #include "support/syscall_fault.hpp"
@@ -8,6 +9,7 @@
 #include <gtest/gtest.h>
 #include <openssl/evp.h>
 
+#include <array>
 #include <cstdlib>
 #include <ctime>
 #include <iostream>
@@ -252,6 +254,60 @@ TEST(NotificationServiceTest, RunsWithoutAWorkerWhenAllChannelsAreDisabled)
   service.Report(Event{});
   service.Stop();
   service.Stop();
+}
+
+TEST(NotificationServiceTest, ReturnsFailureWhenTheStartupChannelCannotBeAllocated)
+{
+  Config config;
+  config.channels.critical.webhook_url = "http://127.0.0.1:1/startup-fixture";
+  const std::string server_host = "localhost";
+  const std::string summary = "Startup failed";
+
+  bool sent, allocation_failed;
+  {
+    chat::test::AllocationFault fault;
+    sent = SendStartupFailure(config, server_host, 8080, {}, summary);
+    allocation_failed = fault.Triggered();
+  }
+  EXPECT_TRUE(allocation_failed);
+  EXPECT_FALSE(sent);
+}
+
+TEST(NotificationServiceTest, CanDeliverNewEventsAfterFailingToAllocateAQueueEntry)
+{
+  Config config;
+  config.queue_size = 16;
+  config.critical_cooldown = std::chrono::seconds(0);
+  Service service(config, "localhost", 8080);
+  auto channel = std::make_unique<RecordingChannel>();
+  auto *recorded = channel.get();
+  ServiceTestPeer::UseChannels(service, std::move(channel), nullptr, nullptr);
+  std::array<Event, 16> events;
+  for (auto &event : events)
+  {
+    event.severity = Severity::Critical;
+    event.event_code = "queued";
+  }
+
+  std::size_t attempts = 0;
+  bool allocation_failed;
+  {
+    chat::test::AllocationFault fault;
+    while (!fault.Triggered() && attempts < events.size())
+      service.Report(std::move(events[attempts++]));
+    allocation_failed = fault.Triggered();
+  }
+  ASSERT_TRUE(allocation_failed);
+  ServiceTestPeer::ProcessPending(service);
+  EXPECT_EQ(recorded->alerts.size(), attempts - 1);
+
+  Event recovered;
+  recovered.severity = Severity::Critical;
+  recovered.event_code = "recovered";
+  service.Report(std::move(recovered));
+  ServiceTestPeer::ProcessPending(service);
+  ASSERT_EQ(recorded->alerts.size(), attempts);
+  EXPECT_EQ(recorded->alerts.back().event.event_code, "recovered");
 }
 
 TEST(NotificationDeliveryDeathTest, LoggingFailureDoesNotAbortAFailedDelivery)
