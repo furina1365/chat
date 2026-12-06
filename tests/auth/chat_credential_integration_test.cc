@@ -359,7 +359,16 @@ TEST_F(ChatCredential, GlobalSwitchControlsAllChallengesIndependentlyOfRegistrat
       EXPECT_EQ(issued.Json(), (Json{{"expires_in", 30}, {"max_generations", 1}}));
     }
     else
+    {
       ExpectCode(Issue(client), 403, "chat_credential_disabled");
+      const auto disabled_config = LoadServerConfig(Env("CHAT_TEST_CREDENTIAL_CONFIG").c_str());
+      db::MySql mysql(disabled_config.mysql);
+      db::Redis redis(disabled_config.redis);
+      auth::Auth service(mysql, redis, disabled_config.auth);
+      EXPECT_FALSE(service.ChatCredentialEnabled());
+      EXPECT_TRUE(std::holds_alternative<std::monostate>(service.CheckChatCredential({}, {})));
+      EXPECT_TRUE(std::holds_alternative<std::monostate>(service.AdmitChat({}, {})));
+    }
     Generate(client, request);
 
     auto expected = before;
@@ -634,7 +643,7 @@ TEST_F(ChatCredential, DroppedDebitReplyConsumesOnlyOneGeneration)
 
   const auto first = client.Question("debit-reply-lost");
   const auto reply = Generate(client, first);
-  EXPECT_EQ(Control("debit_applied_before_disconnect"), true);
+  EXPECT_EQ(Control("forwarded_before_disconnect"), true);
   EXPECT_EQ(Control("debit_attempts"), 2);
   EXPECT_EQ(Generate(client, first), reply);
   EXPECT_EQ(Calls("debit-reply-lost"), 1);
@@ -649,9 +658,52 @@ TEST_F(ChatCredential, DroppedDebitReplyConsumesOnlyOneGeneration)
   EXPECT_EQ(Calls("no-generation-left"), 0);
 }
 
+TEST_F(ChatCredential, LostCredentialPrecheckReplyAllowsAnExplicitRetryWithoutDebiting)
+{
+  auto client = Start({{"uses", 1}, {"redis_gate", "drop_after_check"}});
+  SignIn(client);
+  ExpectAuthStatus(Issue(client), 200);
+
+  const auto request = client.Question("credential-check-reply-lost");
+  Reject(client, request, 503, "chat_credential_unavailable");
+  ASSERT_EQ(Control("forwarded_before_disconnect"), true);
+  EXPECT_EQ(Control("check_attempts"), 1);
+  EXPECT_EQ(Control("debit_attempts"), 0);
+  EXPECT_EQ(Calls("credential-check-reply-lost"), 0);
+  ExpectEmptyHistory(client, request);
+
+  Generate(client, request);
+  EXPECT_EQ(Control("check_attempts"), 2);
+  EXPECT_EQ(Control("debit_attempts"), 1);
+  EXPECT_EQ(Calls("credential-check-reply-lost"), 1);
+  Reject(client, client.Question("credential-check-no-generation-left"));
+}
+
+TEST_F(ChatCredential, RecoversTheSameRequestAfterBothDebitRepliesAreLost)
+{
+  auto client = Start({{"uses", 1}, {"redis_gate", "drop_after_both_debits"}});
+  SignIn(client);
+  ExpectAuthStatus(Issue(client), 200);
+
+  const auto request = client.Question("both-debit-replies-lost");
+  Reject(client, request, 503, "chat_credential_unavailable");
+  EXPECT_EQ(Control("debit_attempts"), 2);
+  EXPECT_EQ(Control("forwarded_before_disconnect"), true);
+  EXPECT_EQ(Calls("both-debit-replies-lost"), 0);
+  ExpectEmptyHistory(client, request);
+
+  Generate(client, request);
+  EXPECT_EQ(Control("debit_attempts"), 3);
+  EXPECT_EQ(Calls("both-debit-replies-lost"), 1);
+  const auto other = client.Question("both-debit-replies-no-generation-left");
+  Reject(client, other);
+  EXPECT_EQ(Calls("both-debit-replies-no-generation-left"), 0);
+}
+
 TEST_F(ChatCredential, SiteQuotaMayReleaseAQueuedContinuationForRetry)
 {
-  auto client = Start({{"uses", 1}, {"server", {{"worker_threads", 1}, {"site_token_quota", 36}}}});
+  auto client = Start({{"uses", 1}, {"redis_gate", "observe"},
+                       {"server", {{"worker_threads", 1}, {"site_token_quota", 36}}}});
   SignIn(client);
   ExpectAuthStatus(Issue(client), 200);
   const auto original = client.Question("capped");
@@ -688,6 +740,16 @@ TEST_F(ChatCredential, SiteQuotaMayReleaseAQueuedContinuationForRetry)
   changed["request_id"] = continuation.at("request_id");
   Reject(client, changed, 409, "conflict");
   continuation["stream"] = false;
+  const auto checks_before = Control("check_attempts").get<int>();
+  const auto debits_before = Control("debit_attempts").get<int>();
+  Control("drop_second_check");
+  Reject(client, continuation, 503, "chat_credential_unavailable");
+  EXPECT_EQ(Control("check_attempts"), checks_before + 2);
+  EXPECT_EQ(Control("debit_attempts"), debits_before);
+  EXPECT_EQ(Control("forwarded_before_disconnect"), true);
+  EXPECT_EQ(ReadHistory(client, original), before);
+  EXPECT_EQ(Calls("continued-capped"), 0);
+
   const auto continued = Generate(client, continuation);
   EXPECT_EQ(continued.at("assistant_message_id"), reply.at("assistant_message_id"));
   EXPECT_EQ(continued.at("reply"), "answeranswer");

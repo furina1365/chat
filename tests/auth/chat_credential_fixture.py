@@ -31,14 +31,18 @@ class RedisAdmissionGate(StreamRequestHandler):
                         wire.extend((size, argument))
                     admission = arguments[0] == b"EVAL" and len(arguments) > 7 and b":chat-admission:" in arguments[5]
                     held = False
+                    drop_reply = False
                     if admission:
                         with self.server.lock:
                             if arguments[-2] == b"1":
                                 self.server.debit_attempts += 1
+                                drop_reply = self.server.debit_attempts <= self.server.drop_debit_replies
+                            else:
+                                self.server.check_attempts += 1
+                                drop_reply = self.server.check_attempts == self.server.drop_on_check
                             held = arguments[-2] == self.server.gated_flag and not self.server.blocked.is_set()
                             if held:
                                 self.server.blocked.set()
-                    drop_reply = held and self.server.drop_debit_reply
                     if held and not drop_reply:
                         self.server.release.wait(5)
                         if self.server.gated_flag == b"1":
@@ -48,7 +52,7 @@ class RedisAdmissionGate(StreamRequestHandler):
                     reply = read_redis_reply_wire(replies)
                     if drop_reply:
                         with self.server.lock:
-                            self.server.debit_applied_before_disconnect = reply == b":1\r\n"
+                            self.server.forwarded_before_disconnect = reply == b":1\r\n"
                         return
                     if not reply:
                         return
@@ -81,10 +85,12 @@ class Fixture:
             self.redis.redis_port = self.databases.redis_port
             self.redis.blocked = threading.Event()
             self.redis.release = threading.Event()
-            self.redis.gated_flag = b"0" if gate == "check" else b"1"
-            self.redis.drop_debit_reply = gate == "drop_after_debit"
+            self.redis.gated_flag = {"check": b"0", True: b"1"}.get(gate)
+            self.redis.drop_debit_replies = {"drop_after_debit": 1, "drop_after_both_debits": 2}.get(gate, 0)
+            self.redis.drop_on_check = 1 if gate == "drop_after_check" else None
+            self.redis.check_attempts = 0
             self.redis.debit_attempts = 0
-            self.redis.debit_applied_before_disconnect = False
+            self.redis.forwarded_before_disconnect = False
             self.redis.lock = threading.Lock()
             self.stack.callback(self.redis.release.set)
         config = credential.configuration(
@@ -164,9 +170,16 @@ class Fixture:
         if action == "debit_attempts":
             with self.redis.lock:
                 return self.redis.debit_attempts
-        if action == "debit_applied_before_disconnect":
+        if action == "check_attempts":
             with self.redis.lock:
-                return self.redis.debit_applied_before_disconnect
+                return self.redis.check_attempts
+        if action == "drop_second_check":
+            with self.redis.lock:
+                self.redis.drop_on_check = self.redis.check_attempts + 2
+            return {}
+        if action == "forwarded_before_disconnect":
+            with self.redis.lock:
+                return self.redis.forwarded_before_disconnect
         if action == "redacted_log":
             self.log.seek(0)
             return registration.SECRET not in self.log.read()
@@ -195,6 +208,8 @@ CASES = {
     "fixed_expiry": "RenewalDoesNotExtendFixedExpiryOrInterruptAdmittedStream",
     "simultaneous_admissions": "SimultaneousAdmissionsConsumeTheGrantExactlyOnce",
     "debit_retry": "DroppedDebitReplyConsumesOnlyOneGeneration",
+    "precheck_retry": "LostCredentialPrecheckReplyAllowsAnExplicitRetryWithoutDebiting",
+    "debit_recovery": "RecoversTheSameRequestAfterBothDebitRepliesAreLost",
     "queue_and_history": "FullWorkerQueueLeavesCreditsAndHistoryUnchanged",
     "quota_retry": "SiteQuotaMayReleaseAQueuedContinuationForRetry",
     "disconnected_before_debit": "DisconnectBeforeDebitLeavesTheGrantAndTheConversationAvailable",
@@ -209,6 +224,10 @@ def main():
     parser.add_argument("tests", type=Path)
     parser.add_argument("--case", action="append", choices=CASES)
     args = parser.parse_args()
+    actual = gtest.list_tests([args.tests.resolve(), "--gtest_filter=ChatCredential.*"], env=os.environ)
+    registered = {f"ChatCredential.{name}" for name in CASES.values()}
+    if actual != registered:
+        raise RuntimeError(f"Credential fixture registration mismatch: {', '.join(sorted(actual ^ registered))}")
     cases = tuple(dict.fromkeys(args.case)) if args.case else tuple(CASES)
     with ExitStack() as stack:
         databases = start_databases(stack)
@@ -227,7 +246,7 @@ def main():
                        "CHAT_TEST_USER_PASSWORD": registration.PASSWORD, "CHAT_TEST_ADMIN_PASSWORD": admin.PASSWORD,
                        "CHAT_TEST_SITE_KEY": registration.SITE_KEY}
                 native_config = None
-                if case == "stop_before_debit":
+                if case in {"stop_before_debit", "public_config"}:
                     native_config = Path(trial.enter_context(tempfile.TemporaryDirectory())) / "config.json"
                     env["CHAT_TEST_CREDENTIAL_CONFIG"] = str(native_config)
                 fixture = Fixture(trial, args.server.resolve(), databases, model, siteverify, native_config)

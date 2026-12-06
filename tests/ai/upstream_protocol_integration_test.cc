@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <future>
 #include <optional>
 #include <sstream>
 
@@ -562,6 +563,27 @@ TEST(UpstreamProtocolTest, EnforcesTransportLimitsAndHandlesConsumerStop)
     LoopbackHttp upstream({R"({"choices":[]})"});
     ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
     ExpectError(client.Stream(Prompt(), accept, nullptr), ErrorCode::InvalidResponse);
+  }
+}
+
+TEST(UpstreamProtocolTest, ReportsTheTotalDeadlineAfterConnectingToTheUpstream)
+{
+  for (const bool stream : {false, true})
+  {
+    SCOPED_TRACE(stream);
+    std::promise<void> response_allowed;
+    const auto gate = response_allowed.get_future();
+    LoopbackHttp upstream({R"({"choices":[]})"}, [&] { gate.wait_for(4s); });
+    auto config = Config(upstream, Api::OpenAICompletions);
+    config.connect_timeout = 250ms;
+    config.timeout = 1000ms;
+    const ChatCompletionsClient client(config, "test-key");
+    const auto result = stream
+        ? client.Stream(Prompt(), [](const std::string &) { return true; }, nullptr)
+        : client.Generate(Prompt(), nullptr);
+    response_allowed.set_value();
+    ExpectError(result, ErrorCode::Timeout);
+    EXPECT_EQ(upstream.Request().headers.find("POST /v1/chat/completions HTTP/1.1\r\n"), 0u);
   }
 }
 

@@ -4,16 +4,39 @@
 #include "history/History.hpp"
 
 #include <gtest/gtest.h>
+#include <mysql.h>
 
 #include <algorithm>
 #include <cstdlib>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
+#include <thread>
+#include <utility>
 #include <variant>
 
 namespace
 {
 using namespace history;
+using namespace std::chrono_literals;
+thread_local std::chrono::system_clock::time_point replay_lease_deadline;
+}
+
+extern "C" int __real_mysql_real_query(MYSQL *mysql, const char *query, unsigned long length);
+extern "C" int __wrap_mysql_real_query(MYSQL *mysql, const char *query, unsigned long length)
+{
+  if (replay_lease_deadline != std::chrono::system_clock::time_point{} &&
+      std::string_view(query, length).find("SELECT request_hash,user_message_id,assistant_message_id") == 0)
+  {
+    const auto deadline = std::exchange(replay_lease_deadline, {});
+    EXPECT_LT(std::chrono::system_clock::now(), deadline);
+    std::this_thread::sleep_until(deadline + 5ms);
+  }
+  return __real_mysql_real_query(mysql, query, length);
+}
+
+namespace
+{
 
 template <typename T, typename Error>
 T Value(std::variant<T, Error> result)
@@ -175,6 +198,25 @@ TEST_F(HistoryIntegration, ExpiredTaskCannotWriteOrOverwriteContinuationOnTheSam
   Value(history_->Finish(replacement, {2, MessageState::Completed, "prefix new done", "thinking new", "stop", ""}));
   ExpectSnapshot(replacement, 2, MessageState::Completed, "prefix new done", "thinking new");
   EXPECT_EQ(Value(history_->Get(user_, conversation)).active_message_id, std::nullopt);
+}
+
+TEST_F(HistoryIntegration, InterruptsTheOldReplyWhenItsLeaseExpiresDuringRequestLookup)
+{
+  const auto conversation = Value(history_->Create(user_, "Lease expires during request lookup")).id;
+  const auto original = Ref(conversation, Value(history_->BeginTurn(user_, conversation, "original", "Question", model_)));
+  Value(history_->SaveProgress(original, {1, "Old partial answer", "Old thought"}));
+  const auto deadline = std::chrono::system_clock::now() + 1000ms;
+  const auto deadline_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline.time_since_epoch()).count();
+  ASSERT_EQ(Sql("UPDATE conversations SET generation_deadline=? WHERE id=?", {deadline_ms, conversation}).affected_rows, 1u);
+
+  replay_lease_deadline = deadline;
+  const auto replaced = history_->BeginTurn(user_, conversation, "replacement", "Another question", model_);
+  EXPECT_EQ(std::exchange(replay_lease_deadline, {}), std::chrono::system_clock::time_point{});
+  const auto replacement = Ref(conversation, Value(replaced));
+  ExpectSnapshot(original, 1, MessageState::Interrupted, "Old partial answer", "Old thought");
+  ExpectSnapshot(replacement, 0, MessageState::Generating, "", "");
+  EXPECT_EQ(Value(history_->Get(user_, conversation)).active_message_id, replacement.message_id);
+  ExpectError(history_->RenewLease(original), ErrorCode::Conflict);
 }
 
 TEST_F(HistoryIntegration, ConversationsAndMessagesArePaginatedAndOnlyVisibleToTheirOwner)

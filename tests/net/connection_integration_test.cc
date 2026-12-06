@@ -314,6 +314,15 @@ TEST_F(TcpServerIntegration, RunsItsMainLoopAndDispatchesConnectionsOnAWorker)
   EXPECT_EQ(recv(peer.fd(), &byte, 1, 0), 0);
 }
 
+TEST_F(TcpServerIntegration, UsesTheHardwareThreadCountWhenNoWorkerCountIsConfigured)
+{
+  TcpServer server(endpoint, [](EventLoop *loop, int descriptor) {
+    return std::make_unique<EchoConnection>(loop, descriptor);
+  });
+  ASSERT_TRUE(server.Init());
+  EXPECT_EQ(server.ioThreadCount(), std::max(1u, std::thread::hardware_concurrency()));
+}
+
 TEST_F(TcpServerIntegration, MaintainsAnActiveConnectionWhenTheWorkerRejectsAnotherAtCapacity)
 {
   TcpServerBase<EventLoop, TcpConnection, net::detail::ServerAcceptor, 1> server(

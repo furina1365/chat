@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from email import message_from_bytes
 from itertools import takewhile
 from pathlib import Path
+import socket
 import socketserver
 import ssl
 import subprocess
@@ -76,17 +77,22 @@ class SmtpInbox(socketserver.StreamRequestHandler):
             self.wfile.write(b"250 OK\r\n")
 
 
+class Ipv6SmtpServer(socketserver.ThreadingTCPServer):
+    address_family = socket.AF_INET6
+
+
 @contextmanager
-def tls_inbox(root, credentials=None, *, before_delivery=None, starttls=False):
+def tls_inbox(root, credentials=None, *, before_delivery=None, starttls=False, host=HOST):
     certificate = root / "certificate.pem"
     key = root / "key.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-                    "-noenc", "-days", "1", "-subj", f"/CN={HOST}", "-addext", f"subjectAltName=IP:{HOST}",
+                    "-noenc", "-days", "1", "-subj", f"/CN={host}", "-addext", f"subjectAltName=IP:{host}",
                     "-out", certificate, "-keyout", key], check=True, capture_output=True, timeout=15)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(certificate, key)
 
-    with socketserver.ThreadingTCPServer((HOST, 0), SmtpInbox) as server:
+    server_class = Ipv6SmtpServer if host == "::1" else socketserver.ThreadingTCPServer
+    with server_class((host, 0), SmtpInbox) as server:
         if not starttls:
             server.socket = tls.wrap_socket(server.socket, server_side=True)
         server.tls = tls

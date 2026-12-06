@@ -414,6 +414,9 @@ TEST(NotificationServiceTest, GroupsRepeatedAlertsAndRollsSummaryCountersForward
   service.Report(model);
   Event database;
   database.event_code = "redis";
+  const auto observed_at = std::chrono::system_clock::time_point{std::chrono::seconds(1709215810)};
+  database.occurred_at = observed_at;
+  database.location = {"backend/db/src/Redis.cc", 17, nullptr};
   database.http_method = "GET";
   database.http_path = "/api/me?private=fixture";
   service.Report(database);
@@ -421,6 +424,7 @@ TEST(NotificationServiceTest, GroupsRepeatedAlertsAndRollsSummaryCountersForward
   ASSERT_EQ(critical_out->alerts.size(), 2U);
   EXPECT_EQ(critical_out->alerts.back().suppressed, 1U);
   ASSERT_EQ(warning_out->alerts.size(), 1U);
+  EXPECT_EQ(warning_out->alerts.front().event.occurred_at, observed_at);
   ServiceTestPeer::FlushIfDue(service);
   EXPECT_TRUE(summary_out->summaries.empty());
 
@@ -436,6 +440,7 @@ TEST(NotificationServiceTest, GroupsRepeatedAlertsAndRollsSummaryCountersForward
   EXPECT_EQ(window.top_entries[0].count, 3U);
   EXPECT_EQ(window.top_entries[0].extra_key, "provider/model");
   EXPECT_EQ(window.top_entries[1].extra_key, "GET /api/me");
+  EXPECT_TRUE(window.top_entries[1].function.empty());
   ServiceTestPeer::AdvanceSummary(service);
   EXPECT_EQ(summary_out->summaries.size(), 1U);
 }

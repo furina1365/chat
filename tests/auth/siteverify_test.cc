@@ -1,8 +1,10 @@
+#include "auth/Config.hpp"
 #include "auth/src/Siteverify.hpp"
 #include "auth/src/ChatGrant.hpp"
 #include "auth/src/Turnstile.hpp"
 #include "auth/Types.hpp"
 #include "db/Types.hpp"
+#include "support/curl_call_fault.hpp"
 
 #include <gtest/gtest.h>
 
@@ -83,6 +85,30 @@ TEST(Siteverify, DistinguishesAUsedChallengeFromAnUnexpectedRedisReply)
       EXPECT_EQ(error.origin, notify::ErrorOrigin::Redis);
       EXPECT_EQ(error.location.line, 1);
     }
+  }
+}
+
+TEST(Siteverify, ReportsUnavailableIfCurlCannotPrepareTheRequest)
+{
+  using chat::test::CurlCallFault;
+  using chat::test::CurlEasyCall;
+  auth::TurnstileConfig config;
+  config.secret_key = "fixture-secret";
+  for (const auto call : {CurlEasyCall::Create, CurlEasyCall::Escape})
+  {
+    CurlCallFault fault(call);
+    try
+    {
+      auth::detail::Siteverify("http://127.0.0.1:1/siteverify", config, "fixture-token");
+      ADD_FAILURE() << "Siteverify continued after it could not prepare the request";
+    }
+    catch (const auth::Error &error)
+    {
+      EXPECT_EQ(error.code, ErrorCode::TurnstileUnavailable);
+      EXPECT_EQ(error.origin, notify::ErrorOrigin::Turnstile);
+      EXPECT_FALSE(error.location.Empty());
+    }
+    EXPECT_TRUE(fault.Triggered());
   }
 }
 

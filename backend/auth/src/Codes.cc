@@ -4,6 +4,19 @@
 
 namespace auth
 {
+std::string detail::GenerateEmailCode()
+{
+  std::uint32_t random;
+  do
+  {
+    if (RAND_bytes(reinterpret_cast<unsigned char *>(&random), sizeof(random)) != 1)
+      throw std::runtime_error("随机数生成失败");
+  } while (random >= 4294000000U);
+  std::ostringstream code;
+  code << std::setw(6) << std::setfill('0') << random % 1000000;
+  return code.str();
+}
+
 Status Auth::Impl::SendCode(UserId user_id, const std::string &input, EmailPurpose purpose)
 {
   return detail::Guard<std::monostate>([&] {
@@ -11,12 +24,8 @@ Status Auth::Impl::SendCode(UserId user_id, const std::string &input, EmailPurpo
     if (config.smtp.host.empty()) throw Error{ErrorCode::Unavailable, "邮件服务尚未配置。"};
     auto root = config.email_namespace + ":" + std::to_string(user_id);
     auto key = root + (purpose == EmailPurpose::Bind ? ":bind" : ":reset");
-    std::uint32_t random;
-    do { if (RAND_bytes(reinterpret_cast<unsigned char *>(&random), sizeof(random)) != 1) throw std::runtime_error("随机数生成失败"); }
-    while (random >= 4294000000U);
-    std::ostringstream code;
-    code << std::setw(6) << std::setfill('0') << random % 1000000;
-    auto digest = detail::Hash(code.str());
+    const auto code = detail::GenerateEmailCode();
+    auto digest = detail::Hash(code);
     static const std::string script = R"(
       if redis.call('EXISTS',KEYS[2])==1 then return 0 end
       local security_stamp=redis.call('GET',KEYS[3]); if not security_stamp then security_stamp=ARGV[4]; redis.call('SET',KEYS[3],security_stamp) end
@@ -26,7 +35,7 @@ Status Auth::Impl::SendCode(UserId user_id, const std::string &input, EmailPurpo
     auto reply = db::Command(redis, {"EVAL", script, "3", key, key + ":cooldown", root + ":security_stamp",
         email, digest, std::to_string(config.code_timeout.count()), detail::Random(16), std::to_string(config.resend_interval.count())});
     if (reply.integer != 1) throw Error{ErrorCode::RateLimited, "验证码已发送，请稍后再申请。", std::chrono::seconds{60}};
-    auto result = mailer.Send(email, "Verification code", "您的验证码：" + code.str() +
+    auto result = mailer.Send(email, "Verification code", "您的验证码：" + code +
         "\r\n用途：" + (purpose == EmailPurpose::Bind ? std::string("绑定或更换邮箱") : std::string("重置密码")) +
         "\r\n有效期：" + std::to_string(config.code_timeout.count()) + " 秒。请勿转发。");
     if (auto *error = std::get_if<Error>(&result))

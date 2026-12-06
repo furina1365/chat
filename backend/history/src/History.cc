@@ -138,7 +138,9 @@ struct History::Impl
       db::Take(connection.Commit());
       return std::move(*previous);
     }
-    if (row[6] && db::Number(row, 7) > static_cast<std::uint64_t>(db::NowMs()))
+    // 重放查询期间租约也可能到期。替换活动消息前先持久化旧回复的中断状态。
+    Expire(connection, row);
+    if (row[6])
       throw Error{ErrorCode::Conflict, "当前对话正在生成回复，请稍后重试。"};
     const auto previous_current = OptionalId(row, 3);
     Message question;

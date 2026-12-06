@@ -367,7 +367,7 @@ class InfraFixture(NativeFixture):
             return {}
         if action == "redis_permission":
             if self.redis_acl_username is None or command["name"] not in (
-                    "hset", "del", "set", "zrem", "zscan", "zrangebyscore"):
+                    "hset", "del", "set", "exists", "zrem", "zscan", "zrangebyscore"):
                 raise ValueError("invalid Redis fault")
             permission = "+" if command["allowed"] else "-"
             self.databases.redis("ACL", "SETUSER", self.redis_acl_username, permission + command["name"])
@@ -381,11 +381,12 @@ class InfraFixture(NativeFixture):
             if any(value is None for value in times):
                 raise ValueError("fixture session is missing active or expires")
             return [int(value) for value in times]
-        if action == "mail":
+        if action in {"mail", "mail_received"}:
             recipient = command["recipient"]
             if "/" in recipient or "\\" in recipient:
                 raise ValueError("invalid fixture recipient")
-            return (self.smtp.messages / recipient).read_text()
+            path = self.smtp.messages / recipient
+            return path.is_file() if action == "mail_received" else path.read_text()
         if action == "reject_password_notice":
             self.smtp.rejected_subject = "Password changed"
             return {}

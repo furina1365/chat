@@ -154,6 +154,15 @@ TEST(ModelClientTest, ReportsTransportFailureWhenCurlCannotRegisterOrRunTheTrans
   }
 }
 
+TEST(ModelClientTest, ReportsTransportFailureWhenCurlHasNoCompletionMessage)
+{
+  const ChatCompletionsClient client(LocalConfig(Api::OpenAICompletions), "test-key");
+  chat::test::CurlCallFault fault(chat::test::CurlMultiCall::ReadCompletion);
+  const auto result = client.Generate(Prompt(), nullptr);
+  EXPECT_TRUE(fault.Triggered());
+  ASSERT_NO_FATAL_FAILURE(ExpectRejected(result, ErrorCode::Transport));
+}
+
 class FailingRequestClient final : public ModelClient
 {
 public:

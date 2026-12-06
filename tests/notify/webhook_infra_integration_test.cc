@@ -304,6 +304,26 @@ TEST_F(InfraTest, ReportsSmtpFailuresWithoutPayloadsAndIgnoresUnconfiguredSmtp)
   NoAlert();
 }
 
+TEST_F(InfraTest, ACodeStorageFailureDoesNotGenerateAnSmtpDeliveryAlert)
+{
+  auto user = StartService({{"smtp", true}, {"redis_acl_faults", true}});
+  constexpr auto recipient = "code-storage@example.test";
+  const json mailbox{{"action", "mail_received"}, {"recipient", recipient}};
+
+  RedisPermission("exists", false);
+  const auto registration = Register(user, "infra_mail_code_storage", {{"email", recipient}});
+  RedisPermission("exists", true);
+  ASSERT_EQ(registration.status, 201) << registration.body;
+  EXPECT_EQ(registration.Json().at("email_delivery"), "failed");
+  EXPECT_EQ(user.Get("/api/auth/me").status, 200);
+  EXPECT_EQ(Control(mailbox), false);
+  NoAlert();
+
+  ASSERT_EQ(user.Post("/api/auth/password/verify", {{"password", password}}).status, 200);
+  ASSERT_EQ(user.Post("/api/auth/email/code", {{"email", recipient}}).status, 200);
+  EXPECT_EQ(Control(mailbox), true);
+}
+
 TEST_F(InfraTest, PasswordResetStaysCommittedWhenTheConfirmationEmailFails)
 {
   auto user = StartService({{"smtp", true}});

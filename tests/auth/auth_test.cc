@@ -1,9 +1,12 @@
 #include "auth/src/Mailer.hpp"
 #include "auth/src/Support.hpp"
+#include "support/curl_call_fault.hpp"
 
 #include <gtest/gtest.h>
 
+#include <cstring>
 #include <cstdlib>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 
@@ -12,6 +15,30 @@ namespace
 using auth::Error;
 using auth::ErrorCode;
 using namespace auth::detail;
+
+thread_local const std::optional<std::uint32_t> *code_draw = nullptr;
+
+class EmailCodeDraws
+{
+public:
+  explicit EmailCodeDraws(const std::optional<std::uint32_t> *draws) { code_draw = draws; }
+  ~EmailCodeDraws() { code_draw = nullptr; }
+};
+
+TEST(AuthEmailCode, DiscardsBiasedDrawsAndKeepsLeadingZeros)
+{
+  const std::optional<std::uint32_t> draws[]{4294000000U, 42U, std::nullopt};
+  const EmailCodeDraws source(draws);
+  EXPECT_EQ(GenerateEmailCode(), "000042");
+  EXPECT_EQ(code_draw, draws + 2);
+}
+
+TEST(AuthEmailCode, ReportsFailureWhenOpenSslCannotGenerateRandomBytes)
+{
+  const std::optional<std::uint32_t> draws[]{std::nullopt};
+  const EmailCodeDraws source(draws);
+  EXPECT_THROW(GenerateEmailCode(), std::runtime_error);
+}
 
 TEST(AuthInput, TrimsAndCanonicalizesIdentifiers)
 {
@@ -276,4 +303,32 @@ TEST(AuthMailer, RejectsInvalidAddressesAndReportsMissingConfiguration)
   config.host = "127.0.0.1/path";
   EXPECT_THROW(Mailer{config}, std::invalid_argument);
 }
+
+TEST(AuthMailer, ReportsSmtpUnavailableWhenCurlCannotCreateARequest)
+{
+  auth::SmtpConfig config;
+  config.host = "127.0.0.1";
+  config.from_address = "sender@example.test";
+  chat::test::CurlCallFault fault(chat::test::CurlEasyCall::Create);
+  auto result = Mailer(config).Send("to@example.test", "subject", "body");
+  EXPECT_TRUE(fault.Triggered());
+  const auto *error = std::get_if<Error>(&result);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, ErrorCode::Unavailable);
+  EXPECT_EQ(error->origin, notify::ErrorOrigin::Smtp);
+  EXPECT_FALSE(error->location.Empty());
+}
 } // namespace
+
+extern "C" int __real_RAND_bytes(unsigned char *buffer, int length);
+extern "C" int __wrap_RAND_bytes(unsigned char *buffer, int length)
+{
+  if (!code_draw || length != static_cast<int>(sizeof(std::uint32_t)))
+    return __real_RAND_bytes(buffer, length);
+  const auto &draw = *code_draw;
+  if (!draw)
+    return 0;
+  std::memcpy(buffer, &*draw, sizeof(*draw));
+  ++code_draw;
+  return 1;
+}

@@ -59,7 +59,7 @@
 | MAIL-01–02 | 新增 `integration.core.api` 验证会话级重新验证，`integration.auth.email` 验证投递、绑定及邮箱登录 | |
 | MAIL-03–04 | 新增 `integration.core.api` 验证改密后必须再验证，`integration.auth.email` 验证期限与验证码限额 | |
 | MAIL-05–07 | 新增 `integration.auth.email` 覆盖更换、占用冲突、解绑和找回 | |
-| MAIL-08 | `integration.auth.registration`、`integration.notify.infra`、`integration.auth.email_tls` 和 `integration.auth.email_starttls` | |
+| MAIL-08 | `integration.auth.registration`、`integration.notify.infra`、`integration.auth.email_tls`、`integration.auth.email_starttls` 和 `integration.auth.email_ipv6` | |
 | CHAT-01–03 | 新增 `integration.core.api` 验证匿名、模型公开字段、CRUD 和所有权；新增 `integration.history.progress` 验证历史和分页 |  |
 | CHAT-04–05 | `integration.chat.model_restore`、`integration.chat.first_output`、`integration.chat.continue_reply`、新增 `integration.protocol.*` | 各协议真实供应商联调 |
 | CHAT-06–08 | `integration.auth.credential`、`integration.chat.continue_reply`、`integration.net.disconnect`；新增 `integration.history.progress` | `integration.chat.model_restore` 验证跨流式与非流式模式重放及上游调用次数 |
@@ -132,21 +132,21 @@
 
 ## 单测覆盖记录
 
-两套 GCC 15.2 覆盖构建分别串行运行 CTest 的 `unit` 组，各 269 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。Proactor 构建同时启用了 Siteverify 测试端点与 GCC 条件覆盖。
+两套 GCC 15.2 覆盖构建分别串行运行 CTest 的 `unit` 组，各 274 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。Proactor 构建同时启用了 Siteverify 测试端点与 GCC 条件覆盖。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
 | ServerConfig | 274/274 (100.0%) | 530/542 (97.8%) | 274/274 (100.0%) | 530/542 (97.8%) |
-| ai | 763/900 (84.8%) | 1384/1688 (82.0%) | 763/900 (84.8%) | 1384/1688 (82.0%) |
-| auth | 234/809 (28.9%) | 447/1843 (24.3%) | 234/817 (28.6%) | 447/1858 (24.1%) |
-| common | 59/60 (98.3%) | 54/61 (88.5%) | 59/60 (98.3%) | 54/64 (84.4%) |
-| core | 858/1490 (57.6%) | 1139/3098 (36.8%) | 858/1490 (57.6%) | 1139/3098 (36.8%) |
+| ai | 767/900 (85.2%) | 1387/1688 (82.2%) | 767/900 (85.2%) | 1387/1688 (82.2%) |
+| auth | 255/814 (31.3%) | 472/1843 (25.6%) | 255/822 (31.0%) | 472/1858 (25.4%) |
+| common | 59/60 (98.3%) | 54/61 (88.5%) | 59/60 (98.3%) | 54/61 (88.5%) |
+| core | 858/1490 (57.6%) | 1139/3098 (36.8%) | 858/1490 (57.6%) | 1138/3098 (36.7%) |
 | db | 190/393 (48.3%) | 229/477 (48.0%) | 190/393 (48.3%) | 229/477 (48.0%) |
-| history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/498 (21.3%) | 237/1121 (21.1%) |
+| history | 106/497 (21.3%) | 237/1116 (21.2%) | 106/497 (21.3%) | 237/1116 (21.2%) |
 | http | 244/415 (58.8%) | 213/444 (48.0%) | 244/415 (58.8%) | 213/444 (48.0%) |
-| net | 491/857 (57.3%) | 321/584 (55.0%) | 491/826 (59.4%) | 321/650 (49.4%) |
-| notify | 458/519 (88.2%) | 583/720 (81.0%) | 458/519 (88.2%) | 583/720 (81.0%) |
-| quota | 107/112 (95.5%) | 137/158 (86.7%) | 107/112 (95.5%) | 136/158 (86.1%) |
+| net | 491/857 (57.3%) | 321/584 (55.0%) | 491/825 (59.5%) | 321/636 (50.5%) |
+| notify | 458/519 (88.2%) | 585/720 (81.2%) | 458/519 (88.2%) | 585/720 (81.2%) |
+| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 136/158 (86.1%) |
 
 [集成用例覆盖归属命令](testing.md#集成用例覆盖归属)逐项运行 Proactor 集成入口，为单测未命中的源码行列出命中的集成用例，并汇总两类测试均未命中的行。
 
@@ -162,17 +162,27 @@
 | SSE 收到显式错误或没有正文的失败事件 | `MessagesProtocol.RejectsMalformedToolAndPrematureTerminalEvents` 与 `ResponsesProtocol.MapsExplicitErrorEventsToAnUpstreamFailure` 验证错误分类，前者同时核对用量。 |
 | 选择 500 条消息的回复链，或者在同一链尾多一轮时重新选择 | `integration.history.progress` 的 `HistoryIntegration.SelectingAReplyRejectsAnOverlongBranchWithoutChangingTheCurrentTip` 验证 500 条可读取，过长时当前回复保持不变。 |
 | 对未知邮箱提交密码重置，或对管理账户操作传入格式错误的会话标识 | `integration.auth.email` 返回无效验证码，`integration.auth.admin_accounts` 拒绝管理操作。 |
+| Redis 丢失凭证预检、已扣次续写的授权回包，或首次扣次及唯一一次内部重试的回包 | `integration.auth.credential` 验证返回 503，保留正确的扣次与历史状态。已扣次请求可以重试，模型只调用一次。 |
+| 连接成功后上游一直未应答 | `UpstreamProtocolTest.ReportsTheTotalDeadlineAfterConnectingToTheUpstream` 核对流式和非流式调用都报告总时限。 |
+| 默认 I/O 线程数 | `TcpServerIntegration.UsesTheHardwareThreadCountWhenNoWorkerCountIsConfigured` 在两个后端初始化实际线程并验证数量。 |
+| SMTP 和 Siteverify 的 libcurl 请求准备失败，验证码随机源失败或返回拒绝区间内的值 | `AuthMailer.ReportsSmtpUnavailableWhenCurlCannotCreateARequest`、`Siteverify.ReportsUnavailableIfCurlCannotPrepareTheRequest` 和 `AuthEmailCode` 分别核对错误分类、重新抽取以及前导零。 |
+| IPv6 SMTP 主机 | `integration.auth.email_ipv6` 在 `::1` 上建立 TLS 连接并检查身份认证与邮件投递。 |
+| Redis 保存验证码失败且 SMTP 正常 | `integration.notify.infra` 核对账号注册与登录会话有效，邮件标记为发送失败，既没有邮件也没有 SMTP 告警。恢复 Redis 命令权限后，正常发送验证码。 |
+| 历史查询请求标识时旧生成租约到期 | `integration.history.progress` 保留旧回复的正文和思考内容，将旧回复标记为中断，只让新回复保有活动状态。旧任务无法续租。 |
 
 ### 剩余核对
 
 - `FrontendTest.ServesOnlyRecognizedAssetsAndNumericConversationPaths` 逐项验证静态资源表中的 URL、响应类型和内容。GCC 将部分静态初始化的计数归到构造表达式，表内多行仍显示未命中。
 - `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
 - `ModelManager::Positive` 和 `Sampling` 接收配置文件经过 JSON 解析后的值。非负整数字面量解码为无符号值，数值溢出在解析阶段报错。范围、负数和非法类型由 `ModelManagerTest.RequiresPositiveBoundedIntegerLimits` 及 `ModelManagerTest.AppliesSamplingLimitsForEachProtocol` 验证。
+- `ModelClient::Perform` 在新建的 libcurl multi 对象内注册一个请求，完成时只读取一次消息。当前 libcurl 的完成消息类型为 `CURLMSG_DONE`。`ModelClientTest.ReportsTransportFailureWhenCurlCannotRegisterOrRunTheTransfer` 验证注册、推进和等待失败，`ModelClientTest.ReportsTransportFailureWhenCurlHasNoCompletionMessage` 验证没有收到完成消息时返回传输错误。[libcurl 消息说明](https://curl.se/libcurl/c/curl_multi_info_read.html)
 - 服务入口 `RunChatServer` 创建通知服务后将其地址传给鉴权和聊天路由。关闭告警通道由通知服务配置控制，空指针防护属于独立调用方可选择的配置。禁用通道的行为由 `NotificationServiceTest.RunsWithoutAWorkerWhenAllChannelsAreDisabled` 验证。
+- `CheckQuota` 的全站额度拒绝使用 `QuotaRejection` 默认的请求方法和路径，Redis 不可用时向 `MakeQuotaUnavailable` 传入相同的固定路由。Redis 驱动在构造错误时附上源位置。配额告警和脱敏由 `integration.notify.infra` 及 `ChatQuota` 单测验证。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
 - `HttpParser.RejectsARequestWhenTheBodyParserReturnsAnUnexpectedError` 验证解析库在正文阶段报告错误时返回 HTTP 400，重置后仍可正常解析后续请求。
 - HTTP 解析器只接受固定长度正文。llhttp 在标记头完成或消息完成的回调中收到 `HPE_PAUSED`，分别对应 `headers_done_` 和 `complete_` 已设置。遇到 EOF 时，未完成的固定长度正文不能靠 EOF 补齐，`HttpParser.DistinguishesAnIncompleteHeaderFromAnIncompleteBodyOnEof` 分别验证两种截断。
 - `HttpConnection::Drain` 在写入前把本次字节数限制为发送缓冲剩余空间，`Buffer::append` 使用同一容量条件判断是否拒绝写入。`HttpKeepAlive.ResumesThePipelineWhenOneResponseExactlyFillsTheSendBuffer` 执行满缓冲暂停分支，并验证发送缓冲降至低水位后继续应答。
+- 生产路由在开始流式输出后才发送可触发队列限额的事件帧。普通 HTTP 响应作为单个最终帧提交。`HttpResponse.PreservesFinalOutputAfterAFullQueue` 检查流已满时仍保留最终帧，`HttpKeepAlive.SseClosesAReusedConnectionAfterTheFinalEvent` 检查流完成后关闭复用连接。
 - `integration.http.response_cancel` 使用真实套接字和事件循环验证 SSE 唤醒被退出中的循环拒绝时，响应立即取消并只通知业务一次；关闭连接后，已经排队的唤醒会被跳过，后续任务仍正常执行。
 - 两个网络后端关闭连接时同步调用 `HttpConnection::OnClose`，取消该连接的心跳。`TimerQueue.CancelsCallbacksAlreadyDueAndDefersNewCallbacksToTheNextRun` 验证同一轮中已经到期的回调仍然可以取消。已关闭连接的心跳回调仍包含在 GCC 的原始分支统计中。
 - 心跳触发后，两个后端的 `ContinueHandling` 都会处理当前响应。仍在发送的 SSE 由 `Drain` 预约下一次心跳，已完成或已关闭的响应退出心跳循环。`SseIdle.DownstreamHeartbeatKeepsSilentStreamOpen` 验证这条循环。
@@ -210,5 +220,6 @@
 - `HistoryIntegration` 验证沿父消息回溯时拒绝环，并验证已扣次的续写再次回滚后仍保留扣次记录。`ChatHttp.RecordsInterruptionWhenTheClientCancelsAtEitherQuotaCheck` 验证准入前取消，以及模型工作线程读额度遇到 Redis 错误时客户端同时断开，两者均保存中断状态。
 - `integration.core.api` 验证账户密码哈希发生变化时旧验证证明失效。`integration.auth.admin_accounts` 验证移除管理密码后已有管理会话无法调用管理操作。`integration.auth.email` 验证已绑定邮箱收到密码修改通知，旧会话失效。`Siteverify.DistinguishesAUsedChallengeFromAnUnexpectedRedisReply` 验证 Redis 核销的成功、已使用和无效回复。
 - `SendStartupFailure` 和 `MakeChannel` 对同一份只读配置使用相同的 `Enabled()` 条件。配置启用后，`MakeChannel` 返回一个通道或抛异常，空通道返回只在未启用配置时发生。
+- `Service::ProcessEvent` 检查冷却表达到上限后才选择最早记录，此时表至少有一项，`std::min_element` 返回表内位置。回收已到期以及冷却表满时淘汰记录由 `NotificationServiceTest.ReclaimsExpiredAndFullCooldownTables` 验证。
 - Redis 会话续期、列表读取和设备撤销的命令错误已有 `integration.notify.infra`。其余运行时失败和可独立测试业务分支仍需逐项核对。
 - #101 的逐行和可达业务分支验收尚未完成。

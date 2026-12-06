@@ -14,8 +14,10 @@ chat_test_executable(chat_unit_tests ${CHAT_UNIT_SOURCES} support/curl_call_faul
 target_link_options(chat_unit_tests PRIVATE
   "LINKER:--wrap=curl_global_init" "LINKER:--wrap=curl_url" "LINKER:--wrap=curl_url_get"
   "LINKER:--wrap=curl_url_set"
+  "LINKER:--wrap=curl_easy_init" "LINKER:--wrap=curl_easy_escape" "LINKER:--wrap=RAND_bytes"
   "LINKER:--wrap=curl_multi_add_handle" "LINKER:--wrap=curl_multi_perform"
-  "LINKER:--wrap=curl_multi_poll" "LINKER:--wrap=EVP_EncodeBlock" "LINKER:--wrap=connect"
+  "LINKER:--wrap=curl_multi_poll" "LINKER:--wrap=curl_multi_info_read"
+  "LINKER:--wrap=EVP_EncodeBlock" "LINKER:--wrap=connect"
   "LINKER:--wrap=getaddrinfo" "LINKER:--wrap=freeaddrinfo" "LINKER:--wrap=llhttp_execute"
   "LINKER:--wrap=mysql_server_init")
 gtest_discover_tests(chat_unit_tests
@@ -101,7 +103,7 @@ chat_test_executable(chat_history_tests
   quota/ledger_integration_test.cc
   support/allocation_fault.cc
 )
-target_link_options(chat_history_tests PRIVATE "LINKER:--wrap=mysql_thread_init")
+target_link_options(chat_history_tests PRIVATE "LINKER:--wrap=mysql_thread_init" "LINKER:--wrap=mysql_real_query")
 chat_python_test(integration.history.progress "integration;history;db" 150 tests.support.run_with_server
   --database-only "$<TARGET_FILE:chat_history_tests>" --gtest_filter=HistoryIntegration.*:StorageIntegration.*)
 chat_test_executable(chat_mysql_idle_tests database/mysql_idle_integration_test.cc)
@@ -230,4 +232,7 @@ chat_python_test(integration.auth.email_tls "integration;auth" 60 tests.support.
   --gtest_filter=EmailTlsHttp.*)
 chat_python_test(integration.auth.email_starttls "integration;auth" 60 tests.support.run_with_server
   --smtp starttls --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_email_tests>"
+  --gtest_filter=EmailHttp.UsesSmtpAuthenticationAndEncodesTheSenderDisplayName)
+chat_python_test(integration.auth.email_ipv6 "integration;auth" 60 tests.support.run_with_server
+  --smtp ipv6 --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_email_tests>"
   --gtest_filter=EmailHttp.UsesSmtpAuthenticationAndEncodesTheSenderDisplayName)

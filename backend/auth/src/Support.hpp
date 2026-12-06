@@ -56,6 +56,7 @@ namespace auth::detail
     if (code.size() != 6 || code.find_first_not_of("0123456789") != code.npos)
       throw Error{ErrorCode::InvalidCode, "验证码无效或已过期，请重新申请。"};
   }
+  std::string GenerateEmailCode();
 
   template <class T, class F>
   Result<T> Guard(F action)
