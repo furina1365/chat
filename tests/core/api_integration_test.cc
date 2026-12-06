@@ -16,10 +16,12 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace
 {
@@ -97,6 +99,65 @@ TEST(ApiHttp, RejectsAnUnavailableWorkerAndReportsTheRouteWithoutItsQuery)
   EXPECT_EQ(event.http_method, "GET");
   EXPECT_EQ(event.http_path, "/api/models");
   EXPECT_EQ(event.http_status, 503);
+}
+
+TEST(ApiHttp, SkipsTheAuthenticatedHandlerIfTheClientDisconnectsWhileQueued)
+{
+  const auto config = FixtureConfig();
+  db::MySql mysql(config.mysql);
+  db::Redis redis(config.redis);
+  auth::Auth auth(mysql, redis, config.auth);
+  const chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins,
+                                 config.auth.session_idle_timeout};
+  std::function<void()> queued;
+  unsigned handled = 0;
+  const auto route = chat::ApiHandler(auth, [&](auto task) {
+    queued = std::move(task);
+    return true;
+  }, http, chat::Access::Authenticated, [&](const auto &context, const auto &, const auto &response) {
+    EXPECT_NE(context.user_id, 0u);
+    ++handled;
+    response->Reply("200 OK", "authenticated");
+  });
+  Session user;
+  const auto registered = Register(user, "disconnect_while_queued");
+  ASSERT_EQ(registered.status, 201) << registered.body;
+  const auto cookie = registered.Header("Set-Cookie");
+  const HttpRequest request{"GET", "/api/auth/me", {}, {{"cookie", cookie.substr(0, cookie.find(';'))}}};
+
+  for (bool disconnect : {false, true})
+  {
+    SCOPED_TRACE(disconnect);
+    const auto response = std::make_shared<HttpResponse>();
+    HttpResponseTestPeer::SetWake(*response);
+    route(request, response);
+    ASSERT_TRUE(queued);
+    if (disconnect)
+      HttpResponseTestPeer::Cancel(*response);
+    const auto task = std::exchange(queued, {});
+    task();
+
+    const auto wire = HttpResponseTestPeer::Output(*response);
+    if (disconnect)
+      EXPECT_TRUE(wire.empty());
+    else
+      EXPECT_EQ(wire.rfind("HTTP/1.1 200 OK\r\n", 0), 0u);
+    EXPECT_EQ(handled, 1u);
+  }
+}
+
+TEST(ApiHttp, AcceptsPasswordRecoveryAtTheEmailLengthLimit)
+{
+  Session anonymous;
+  const auto prefix = std::string(64, 'a') + "@" + std::string(63, 'b') + "." + std::string(63, 'c') + ".";
+  const auto at_limit = prefix + std::string(56, 'd') + ".test";
+  const auto over_limit = prefix + std::string(57, 'd') + ".test";
+  ASSERT_EQ(at_limit.size(), 254u);
+  ASSERT_EQ(over_limit.size(), 255u);
+
+  const auto accepted = anonymous.Post("/api/auth/password/forgot", {{"email", at_limit}});
+  ASSERT_EQ(accepted.status, 202) << accepted.body;
+  ExpectError(anonymous.Post("/api/auth/password/forgot", {{"email", over_limit}}), 400, "invalid_request");
 }
 
 TEST(ChatHttp, RecordsFailedGenerationAndReportsAnUnexpectedResponseWakeError)

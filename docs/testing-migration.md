@@ -167,6 +167,7 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `AuthSession.SendsHashedReplacementKeysAndExplicitRecoveryFlag` 校验 `Session.cc` 中 Redis 参数的 TTL 和恢复标志。`AuthResults.PreservesApplicationErrorsAndTranslatesDependencyOutcomes` 与 `HistoryResults.PreservesDependencyMetadataUnlessTheFailureIsAConflict` 断言两类错误包装的消息与元数据，覆盖报告把部分聚合初始化行留作未命中。
 - `QuotaLedger.UsesBothScopeKeysAndSerializesChecksReadsAndSettlements` 逐项验证 `Ledger::Arguments` 返回的命令、两级键和额度。`ApiOutput.UsesStringIdentifiersAndPreservesOnlyPublicMetadata` 验证消息的 `error`、`interrupted` 和 `truncated` 字段。两组代码的跨行初始化在 GCC 报告中仍有逐行计数缺口。
 - `integration.core.api` 的 `AccountHttp.RevokesOnlyTheRequestedAccountAndDevices` 验证设备列表中的创建、最近活动和到期时间顺序。`FeishuPayload` 单测验证告警版本字段及汇总窗口的 UTC 起止时间。GCC 报告中对应的跨行构造和流写入仍有计数缺口。
+- `ApiHttp.SkipsTheAuthenticatedHandlerIfTheClientDisconnectsWhileQueued` 用有效会话验证请求排队时客户端断开会跳过业务处理；同一会话保持连接时能够正常应答。`ApiHttp.AcceptsPasswordRecoveryAtTheEmailLengthLimit` 验证密码找回受理 254 字节的邮箱地址，拒绝 255 字节的地址。
 - `ChatHttp.RejectsChatActionAndFieldBoundariesBeforeGeneration` 逐项验证续写拒绝覆盖供应商、模型和思考强度，停止接口区分非法请求标识与合法但不存在的任务。两种模型协议的用量单测验证无效的缓存或思考计数、缺少消息对象及只提供一小时缓存计数时保留已确认用量。
 - `integration.history.progress` 的 `HistoryIntegration.ExpiredTaskCannotWriteOrOverwriteContinuationOnTheSameReply` 通过真实 MySQL 验证续租和更新当前回复的结果，对应 `History.cc` 中两个跨行 SQL 参数表达式。
 - `integration.notify.chat` 的 `ChatNotification.QueuedLeaseLostBeforeFirstProgress` 在请求排队期间使租约过期，确认首次保存进度失败时客户端收到 SSE 错误、收到租约丢失告警、过期请求没有调用模型，其他排队请求正常完成。
