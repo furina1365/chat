@@ -109,31 +109,31 @@ namespace auth::detail
       catch (...) { return 0; }
       return size * count;
     }
+  }
 
-    std::string Siteverify(const std::string &url, const TurnstileConfig &config, const std::string &token)
-    {
-      transport::InitCurl();
-      std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
-      if (!curl) throw Unavailable(CHAT_NOTIFY_LOC);
-      const auto form = "secret=" + Escape(curl.get(), config.secret_key) + "&response=" + Escape(curl.get(), token);
-      std::string body;
-      const long timeout = config.timeout.count();
-      curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
-      curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
-      curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, timeout);
-      curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT_MS, timeout);
-      curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, form.c_str());
-      curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, ReadResponse);
-      curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &body);
+  std::string Siteverify(const std::string &url, const TurnstileConfig &config, const std::string &token)
+  {
+    transport::InitCurl();
+    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
+    if (!curl) throw Unavailable(CHAT_NOTIFY_LOC);
+    const auto form = "secret=" + Escape(curl.get(), config.secret_key) + "&response=" + Escape(curl.get(), token);
+    std::string body;
+    const long timeout = config.timeout.count();
+    curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, timeout);
+    curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT_MS, timeout);
+    curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, form.c_str());
+    curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, ReadResponse);
+    curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &body);
 #ifdef CHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT
-      curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "127.0.0.1");
+    curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "127.0.0.1");
 #endif
-      if (curl_easy_perform(curl.get()) != CURLE_OK) throw Unavailable(CHAT_NOTIFY_LOC);
-      long status = 0;
-      curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
-      if (status < 200 || status >= 300) throw Unavailable(CHAT_NOTIFY_LOC);
-      return body;
-    }
+    if (curl_easy_perform(curl.get()) != CURLE_OK) throw Unavailable(CHAT_NOTIFY_LOC);
+    long status = 0;
+    curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
+    if (status < 200 || status >= 300) throw Unavailable(CHAT_NOTIFY_LOC);
+    return body;
   }
 
   Turnstile::Turnstile(db::Redis &redis, const Config &config)

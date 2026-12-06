@@ -24,7 +24,64 @@
 #include <string_view>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <utility>
 #include <vector>
+
+namespace
+{
+thread_local bool connect_synchronously = false;
+thread_local bool insert_unusable_addresses = false;
+thread_local addrinfo unsupported_address, oversized_address;
+struct OversizedSocketAddress
+{
+  sockaddr_storage address{};
+  unsigned char extra_byte = 0;
+};
+thread_local OversizedSocketAddress oversized_storage;
+}
+
+extern "C" int __real_connect(int fd, const sockaddr *address, socklen_t length);
+extern "C" int __real_getaddrinfo(const char *host, const char *port, const addrinfo *hints, addrinfo **result);
+extern "C" void __real_freeaddrinfo(addrinfo *result);
+
+extern "C" int __wrap_getaddrinfo(const char *host, const char *port, const addrinfo *hints, addrinfo **result)
+{
+  const bool add_entries = std::exchange(insert_unusable_addresses, false);
+  const int status = __real_getaddrinfo(host, port, hints, result);
+  if (status != 0 || !add_entries || !*result)
+    return status;
+
+  unsupported_address = {};
+  unsupported_address.ai_family = AF_UNIX;
+  unsupported_address.ai_next = &oversized_address;
+  oversized_address = **result;
+  oversized_address.ai_addr = reinterpret_cast<sockaddr *>(&oversized_storage.address);
+  oversized_address.ai_addrlen = sizeof(sockaddr_storage) + 1;
+  oversized_address.ai_next = *result;
+  *result = &unsupported_address;
+  return status;
+}
+
+extern "C" void __wrap_freeaddrinfo(addrinfo *result)
+{
+  __real_freeaddrinfo(result == &unsupported_address ? oversized_address.ai_next : result);
+}
+
+extern "C" int __wrap_connect(int fd, const sockaddr *address, socklen_t length)
+{
+  if (!std::exchange(connect_synchronously, false))
+    return __real_connect(fd, address, length);
+
+  const int flags = fcntl(fd, F_GETFL);
+  if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0)
+    return -1;
+  const int result = __real_connect(fd, address, length);
+  const int error = errno;
+  if (fcntl(fd, F_SETFL, flags) < 0)
+    return -1;
+  errno = error;
+  return result;
+}
 
 namespace
 {
@@ -172,6 +229,35 @@ TEST(SocketTest, EstablishesBlockingAndNonblockingLoopbackConnections)
   InetAddress second_peer;
   const auto second = listener.Accept(second_peer);
   ASSERT_GE(second.fd(), 0);
+}
+
+TEST(SocketTest, KeepsTheSocketNonblockingWhenTheConnectionCompletesImmediately)
+{
+  auto listener = Socket::CreateListen(InetAddress(0, "127.0.0.1"));
+  ASSERT_GE(listener.fd(), 0);
+  sockaddr_in address{};
+  socklen_t length = sizeof(address);
+  ASSERT_EQ(getsockname(listener.fd(), reinterpret_cast<sockaddr *>(&address), &length), 0);
+  bool connected = false;
+  connect_synchronously = true;
+  const auto client = Socket::CreateNonBlockingConnect(InetAddress(address), connected);
+  const bool connect_was_called = !std::exchange(connect_synchronously, false);
+  ASSERT_TRUE(connect_was_called);
+  ASSERT_TRUE(connected);
+  ASSERT_GE(client.fd(), 0);
+  const int flags = fcntl(client.fd(), F_GETFL);
+  ASSERT_GE(flags, 0);
+  EXPECT_NE(flags & O_NONBLOCK, 0);
+
+  InetAddress peer;
+  const auto accepted = listener.Accept(peer);
+  ASSERT_GE(accepted.fd(), 0);
+  ASSERT_EQ(send(client.fd(), "x", 1, MSG_NOSIGNAL), 1);
+  pollfd ready{accepted.fd(), POLLIN, 0};
+  ASSERT_EQ(poll(&ready, 1, 1000), 1);
+  char byte = '\0';
+  EXPECT_EQ(recv(accepted.fd(), &byte, 1, 0), 1);
+  EXPECT_EQ(byte, 'x');
 }
 
 TEST(SocketTest, ReportsInvalidAddressesAndRefusedConnections)
@@ -344,6 +430,17 @@ TEST(InetAddress, AcceptsNativeSocketAddressesAndASeparateEphemeralPort)
   EXPECT_TRUE(ephemeral.IsValid());
   EXPECT_EQ(ephemeral.GetPort(), 0);
   EXPECT_EQ(*ephemeral.GetSockLenPtr(), sizeof(sockaddr_storage));
+}
+
+TEST(InetAddress, SkipsUnsupportedAndOversizedEntriesFromTheResolver)
+{
+  insert_unusable_addresses = true;
+  const InetAddress address(43123, "127.0.0.1");
+  const bool resolver_was_called = !std::exchange(insert_unusable_addresses, false);
+  EXPECT_TRUE(resolver_was_called);
+  ASSERT_TRUE(address.IsValid());
+  EXPECT_EQ(address.GetSockLen(), sizeof(sockaddr_in));
+  EXPECT_EQ(address.GetIpAndPort(), "127.0.0.1:43123");
 }
 
 TEST(InetAddress, RejectsMalformedEndpointsAndReportsAnUnresolvableAddress)

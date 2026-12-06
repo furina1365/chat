@@ -14,7 +14,8 @@ chat_test_executable(chat_unit_tests ${CHAT_UNIT_SOURCES} support/curl_call_faul
 target_link_options(chat_unit_tests PRIVATE
   "LINKER:--wrap=curl_global_init" "LINKER:--wrap=curl_url_get"
   "LINKER:--wrap=curl_multi_add_handle" "LINKER:--wrap=curl_multi_perform"
-  "LINKER:--wrap=curl_multi_poll" "LINKER:--wrap=EVP_EncodeBlock")
+  "LINKER:--wrap=curl_multi_poll" "LINKER:--wrap=EVP_EncodeBlock" "LINKER:--wrap=connect"
+  "LINKER:--wrap=getaddrinfo" "LINKER:--wrap=freeaddrinfo")
 gtest_discover_tests(chat_unit_tests
   DISCOVERY_MODE POST_BUILD
   TEST_PREFIX unit.
@@ -123,6 +124,12 @@ chat_test_executable(chat_protocol_tests ai/upstream_protocol_integration_test.c
 gtest_discover_tests(chat_protocol_tests
   TEST_PREFIX integration.protocol.
   PROPERTIES LABELS "integration\;ai" TIMEOUT 30
+    ENVIRONMENT "no_proxy=127.0.0.1\;NO_PROXY=127.0.0.1"
+)
+chat_test_executable(chat_siteverify_transport_tests auth/siteverify_transport_integration_test.cc support/allocation_fault.cc)
+gtest_discover_tests(chat_siteverify_transport_tests
+  TEST_PREFIX integration.auth.
+  PROPERTIES LABELS "integration\;auth" TIMEOUT 15
     ENVIRONMENT "no_proxy=127.0.0.1\;NO_PROXY=127.0.0.1"
 )
 chat_test_executable(chat_notification_tests notify/notify_delivery_integration_test.cc)

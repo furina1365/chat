@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <sstream>
 
 namespace
@@ -595,6 +596,36 @@ TEST(UpstreamProtocolTest, AbortsSafelyWhenAnUpstreamBodyCannotBeStored)
   ExpectError(result, ErrorCode::Internal);
   ASSERT_NE(std::get_if<Error>(&result), nullptr);
   EXPECT_EQ(std::get<Error>(result).message, "接收模型响应失败。");
+}
+
+class FailingEventClient final : public ModelClient
+{
+public:
+  explicit FailingEventClient(ModelConfig config) : ModelClient(std::move(config), "test-key") {}
+  bool FaultTriggered() const { return fault_ && fault_->Triggered(); }
+
+private:
+  const char *Endpoint() const override { return "/chat/completions"; }
+  Json RequestBody(const ChatRequest &, bool) const override { return {{"stream", true}}; }
+  void ParseBody(const Json &, ModelResponseState &) const override {}
+  bool ParseEvent(const SseEvent &, ModelResponseState &) const override
+  {
+    fault_.emplace(std::string_view("流式回调执行失败。").size() + 1);
+    throw std::exception();
+  }
+
+  mutable std::optional<chat::test::AllocationFault> fault_;
+};
+
+TEST(UpstreamProtocolTest, ReportsAStreamErrorWhenTheEventErrorCannotBeAllocated)
+{
+  LoopbackHttp upstream({Sse({"{}"}), 200, "text/event-stream"});
+  const FailingEventClient client(Config(upstream, Api::OpenAICompletions));
+  const auto result = client.Stream(Prompt(), [](const std::string &) { return true; }, nullptr);
+  ASSERT_TRUE(client.FaultTriggered());
+  ExpectError(result, ErrorCode::Internal);
+  ASSERT_NE(std::get_if<Error>(&result), nullptr);
+  EXPECT_EQ(std::get<Error>(result).message, "处理模型事件失败。");
 }
 
 TEST(UpstreamProtocolTest, StopsAfterAConsumerThrowsAndPreservesReportedUsage)
