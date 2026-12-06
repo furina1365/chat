@@ -132,20 +132,19 @@
 
 ## 单测覆盖记录
 
-在 `2aef0da`，GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 265 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+两套 GCC 15.2 覆盖构建分别串行运行 CTest 的 `unit` 组，各 269 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。Proactor 构建同时启用了 Siteverify 测试端点与 GCC 条件覆盖。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
 | ServerConfig | 274/274 (100.0%) | 530/542 (97.8%) | 274/274 (100.0%) | 530/542 (97.8%) |
-| ai | 763/900 (84.8%) | 1374/1688 (81.4%) | 763/900 (84.8%) | 1374/1688 (81.4%) |
-| auth | 230/806 (28.5%) | 437/1843 (23.7%) | 230/814 (28.3%) | 437/1858 (23.5%) |
-| common | 59/60 (98.3%) | 54/61 (88.5%) | 59/60 (98.3%) | 54/61 (88.5%) |
-| core | 858/1490 (57.6%) | 1138/3098 (36.7%) | 858/1490 (57.6%) | 1138/3098 (36.7%) |
+| ai | 763/900 (84.8%) | 1384/1688 (82.0%) | 763/900 (84.8%) | 1384/1688 (82.0%) |
+| auth | 234/809 (28.9%) | 447/1843 (24.3%) | 234/817 (28.6%) | 447/1858 (24.1%) |
+| common | 59/60 (98.3%) | 54/61 (88.5%) | 59/60 (98.3%) | 54/64 (84.4%) |
+| core | 858/1490 (57.6%) | 1139/3098 (36.8%) | 858/1490 (57.6%) | 1139/3098 (36.8%) |
 | db | 190/393 (48.3%) | 229/477 (48.0%) | 190/393 (48.3%) | 229/477 (48.0%) |
-| history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/496 (21.4%) | 237/1121 (21.1%) |
+| history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/498 (21.3%) | 237/1121 (21.1%) |
 | http | 244/415 (58.8%) | 213/444 (48.0%) | 244/415 (58.8%) | 213/444 (48.0%) |
-| main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
-| net | 491/857 (57.3%) | 321/584 (55.0%) | 491/825 (59.5%) | 321/636 (50.5%) |
+| net | 491/857 (57.3%) | 321/584 (55.0%) | 491/826 (59.4%) | 321/650 (49.4%) |
 | notify | 458/519 (88.2%) | 583/720 (81.0%) | 458/519 (88.2%) | 583/720 (81.0%) |
 | quota | 107/112 (95.5%) | 137/158 (86.7%) | 107/112 (95.5%) | 136/158 (86.1%) |
 
@@ -153,10 +152,23 @@
 
 在 `d2e5051` 逐例运行 88 个 Proactor 集成入口。在后续单测加入基类的默认用量行为验证后，2506 条单测未命中行仍关联到集成入口。余下 44 条源码行记录中，28 条有行为断言，15 条有源码前置约束，1 条在替代编译配置单独验证。分支报告仍需对照源码和断言逐项核对。
 
+在 `58aa389` 上用 GCC 15.2 的条件覆盖记录 Proactor 每个集成入口的源码条件。90 个入口均通过，其中命中 2001 个单测未记录的条件结果。该报告记录逻辑表达式各子条件的独立结果，也计入异常处理和不同模板实例。业务分支验收仍按可观察行为及对应的测试断言核对。
+
+| 对应条件 | 回归证据 |
+| --- | --- |
+| 账户密码哈希变更后再次使用旧验证状态 | `integration.core.api` 验证旧状态返回 403。同一账号用新密码验证后允许继续操作。 |
+| 准入前取消，和模型工作线程读额度时断开 | `integration.core.api` 的 `ChatHttp.RecordsInterruptionWhenTheClientCancelsAtEitherQuotaCheck` 检查历史中断及活动状态清理。 |
+| Chat Completions 只提供缓存命中或未命中计数。Responses 只提供一种输出明细 | `ChatCompletionsProtocol.UsesEitherStandaloneCacheCounter` 和 `ResponsesProtocol.UsesRecognizedOutputDetailsWithoutAParentCount` 验证各自的用量下限。 |
+| SSE 收到显式错误或没有正文的失败事件 | `MessagesProtocol.RejectsMalformedToolAndPrematureTerminalEvents` 与 `ResponsesProtocol.MapsExplicitErrorEventsToAnUpstreamFailure` 验证错误分类，前者同时核对用量。 |
+| 选择 500 条消息的回复链，或者在同一链尾多一轮时重新选择 | `integration.history.progress` 的 `HistoryIntegration.SelectingAReplyRejectsAnOverlongBranchWithoutChangingTheCurrentTip` 验证 500 条可读取，过长时当前回复保持不变。 |
+| 对未知邮箱提交密码重置，或对管理账户操作传入格式错误的会话标识 | `integration.auth.email` 返回无效验证码，`integration.auth.admin_accounts` 拒绝管理操作。 |
+
 ### 剩余核对
 
 - `FrontendTest.ServesOnlyRecognizedAssetsAndNumericConversationPaths` 逐项验证静态资源表中的 URL、响应类型和内容。GCC 将部分静态初始化的计数归到构造表达式，表内多行仍显示未命中。
 - `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
+- `ModelManager::Positive` 和 `Sampling` 接收配置文件经过 JSON 解析后的值。非负整数字面量解码为无符号值，数值溢出在解析阶段报错。范围、负数和非法类型由 `ModelManagerTest.RequiresPositiveBoundedIntegerLimits` 及 `ModelManagerTest.AppliesSamplingLimitsForEachProtocol` 验证。
+- 服务入口 `RunChatServer` 创建通知服务后将其地址传给鉴权和聊天路由。关闭告警通道由通知服务配置控制，空指针防护属于独立调用方可选择的配置。禁用通道的行为由 `NotificationServiceTest.RunsWithoutAWorkerWhenAllChannelsAreDisabled` 验证。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
 - `HttpParser.RejectsARequestWhenTheBodyParserReturnsAnUnexpectedError` 验证解析库在正文阶段报告错误时返回 HTTP 400，重置后仍可正常解析后续请求。
 - HTTP 解析器只接受固定长度正文。llhttp 在标记头完成或消息完成的回调中收到 `HPE_PAUSED`，分别对应 `headers_done_` 和 `complete_` 已设置。遇到 EOF 时，未完成的固定长度正文不能靠 EOF 补齐，`HttpParser.DistinguishesAnIncompleteHeaderFromAnIncompleteBodyOnEof` 分别验证两种截断。

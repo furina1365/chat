@@ -203,6 +203,10 @@ TEST(ApiInput, ParsesOnlyDeclaredJsonAndQueryFields)
 
   request.path = "/path";
   EXPECT_EQ(Query(request, {"limit"}), Json::object());
+  request.path = "/path?";
+  EXPECT_EQ(Query(request, {"limit"}), Json::object());
+  request.path = "/path?limit=2&";
+  EXPECT_EQ(Query(request, {"limit"}), Json({{"limit", "2"}}));
   request.path = "/path?limit=2&cursor=0";
   EXPECT_EQ(Query(request, {"limit", "cursor"}), Json({{"limit", "2"}, {"cursor", "0"}}));
   for (const auto &path : {"/path?limit", "/path?limit=1&limit=2", "/path?extra=2"})

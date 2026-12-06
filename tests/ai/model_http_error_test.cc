@@ -52,6 +52,7 @@ TEST(ModelHttpError, RequiresACompletedReasoningPrefixRequestForPrefixRejections
               ErrorCode::UnsupportedReasoningPrefix, true);
   ExpectError(422, {{"error", {{"message", "reasoning prefix is required"}}}}, ErrorCode::Upstream, true);
   ExpectError(422, {{"error", {{"message", "unsupported format"}}}}, ErrorCode::Upstream, true);
+  ExpectError(422, {{"error", {{"code", "unknown_prefix"}}}}, ErrorCode::Upstream, true);
   ExpectError(401, prefix_error, ErrorCode::Authentication, true);
   ExpectError(400, prefix_error, ErrorCode::Upstream);
   ExpectError(400, prefix_error, ErrorCode::Upstream, true, false);

@@ -378,16 +378,17 @@ TEST_F(AdminHttp, AdminOperationsRecheckTheCurrentGrantAndTheAccountType)
   EXPECT_EQ(std::get<auth::Error>(disabled_grant).code, auth::ErrorCode::Unauthenticated);
   EXPECT_TRUE(std::holds_alternative<auth::UserPage>(service.ListUsers(*context)));
 
-  auto ordinary = *context;
-  ordinary.user_id = 1;
-  const auto rejected = service.ListUsers(ordinary);
-  const auto *error = std::get_if<auth::Error>(&rejected);
-  ASSERT_NE(error, nullptr);
-  EXPECT_EQ(error->code, auth::ErrorCode::Unauthenticated);
+  for (const auto &invalid : {auth::AuthContext{1, context->session_id}, auth::AuthContext{0, "malformed"}})
+  {
+    const auto rejected = service.ListUsers(invalid);
+    const auto *error = std::get_if<auth::Error>(&rejected);
+    ASSERT_NE(error, nullptr);
+    EXPECT_EQ(error->code, auth::ErrorCode::Unauthenticated);
+  }
 
   ASSERT_TRUE(std::holds_alternative<std::monostate>(service.LogoutAdmin(*context)));
   const auto revoked = service.ListUsers(*context);
-  error = std::get_if<auth::Error>(&revoked);
+  const auto *error = std::get_if<auth::Error>(&revoked);
   ASSERT_NE(error, nullptr);
   EXPECT_EQ(error->code, auth::ErrorCode::Unauthenticated);
 }

@@ -172,6 +172,10 @@ TEST(EmailHttp, PasswordResetAcknowledgesUnknownAddressesAndInvalidatesOldSessio
   ASSERT_EQ(unknown.status, 202) << unknown.body;
   EXPECT_EQ(known.Json(), unknown.Json());
 
+  Error(anonymous.Post("/api/auth/password/reset",
+      {{"email", "unknown@example.test"}, {"code", "123456"}, {"new_password", "updated email password"}}),
+      400, "invalid_code");
+
   const auto reset = anonymous.Post("/api/auth/password/reset",
       {{"email", email}, {"code", Code(email, "重置密码")}, {"new_password", "updated email password"}});
   ASSERT_EQ(reset.status, 200) << reset.body;

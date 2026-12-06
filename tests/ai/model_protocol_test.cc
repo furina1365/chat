@@ -128,6 +128,22 @@ TEST(ChatCompletionsProtocol, PreservesRefusalAndRequiresTheFinishReasonBeforeDo
   EXPECT_THROW(Protocol::Body(client, R"({"choices":[{"finish_reason":"function_call"}]})", early), std::domain_error);
 }
 
+TEST(ChatCompletionsProtocol, UsesEitherStandaloneCacheCounter)
+{
+  const ChatCompletionsClient client(Config(Api::OpenAICompletions), "");
+  for (const auto *usage : {
+      R"({"usage":{"prompt_cache_hit_tokens":5}})",
+      R"({"usage":{"prompt_cache_miss_tokens":5}})"})
+  {
+    SCOPED_TRACE(usage);
+    ModelResponseState state(1024, nullptr, nullptr);
+    EXPECT_TRUE(Protocol::Event(client, usage, state));
+    EXPECT_EQ(state.response.usage.input_tokens, 5U);
+    EXPECT_FALSE(state.response.usage.input_complete);
+    EXPECT_EQ(state.response.usage.ConfirmedTokens(), 5U);
+  }
+}
+
 TEST(ChatCompletionsProtocol, FailsUpstreamErrorsAndForwardsCancellationFromEitherSink)
 {
   const ChatCompletionsClient client(Config(Api::OpenAICompletions), "");
@@ -231,6 +247,8 @@ TEST(MessagesProtocol, TracksPartialCacheUsageAndAppliesTheFinalStreamSnapshot)
   EXPECT_TRUE(state.response.usage.Missing());
   EXPECT_TRUE(Protocol::Event(client, R"({"delta":{},"usage":[]})", state, "message_delta"));
   EXPECT_EQ(state.response.usage.ConfirmedTokens(), 15U);
+  EXPECT_TRUE(Protocol::Event(client, R"({"content_block":{"type":"redacted_thinking","data":"opaque"}})",
+                             state, "content_block_start"));
   EXPECT_TRUE(Protocol::Event(client, R"({"type":"content_block_start","content_block":{"type":"thinking","thinking":"why"}})", state));
   EXPECT_TRUE(Protocol::Event(client, R"({"type":"content_block_start","content_block":{"type":"text","text":"a"}})", state));
   EXPECT_TRUE(Protocol::Event(client, R"({"type":"content_block_delta","delta":{"type":"text_delta","text":"b"}})", state));
@@ -270,11 +288,15 @@ TEST(MessagesProtocol, RejectsMalformedToolAndPrematureTerminalEvents)
   ASSERT_TRUE(failed.failure);
   EXPECT_EQ(failed.failure->code, ErrorCode::Upstream);
   EXPECT_EQ(failed.response.usage.ConfirmedTokens(), 15U);
-  ModelResponseState failed_stream(1024, nullptr, nullptr);
-  EXPECT_FALSE(Protocol::Event(client, R"({"usage":{"output_tokens":2}})", failed_stream, "error"));
-  ASSERT_TRUE(failed_stream.failure);
-  EXPECT_EQ(failed_stream.failure->code, ErrorCode::Upstream);
-  EXPECT_EQ(failed_stream.response.usage.output_tokens, 2U);
+  for (const char *kind : {"error", "response.failed"})
+  {
+    SCOPED_TRACE(kind);
+    ModelResponseState failed_stream(1024, nullptr, nullptr);
+    EXPECT_FALSE(Protocol::Event(client, R"({"usage":{"output_tokens":2}})", failed_stream, kind));
+    ASSERT_TRUE(failed_stream.failure);
+    EXPECT_EQ(failed_stream.failure->code, ErrorCode::Upstream);
+    EXPECT_EQ(failed_stream.response.usage.output_tokens, 2U);
+  }
 }
 
 TEST(MessagesProtocol, ParsesBodyPartsAndRejectsAToolStopReason)
@@ -355,6 +377,43 @@ TEST(ResponsesProtocol, PreservesStreamRefusalAndReadsUsageBeforeTerminalErrors)
     EXPECT_EQ(incomplete.failure->code, ErrorCode::Upstream);
     EXPECT_TRUE(incomplete.response.usage.Missing());
     EXPECT_EQ(incomplete.response.usage.ConfirmedTokens(), 0u);
+  }
+}
+
+TEST(ResponsesProtocol, UsesRecognizedOutputDetailsWithoutAParentCount)
+{
+  const ResponsesClient client(Config(Api::OpenAIResponses), "");
+  const auto body = [](const Json &details) {
+    return Json{
+        {"status", "completed"}, {"output", Json::array()},
+        {"usage", {{"output_tokens_details", details}}}}.dump();
+  };
+  for (const char *field : {"reasoning_tokens", "safety_tokens"})
+  {
+    SCOPED_TRACE(field);
+    ModelResponseState state(1024, nullptr, nullptr);
+    Protocol::Body(client, body(Json{{field, 3}}).c_str(), state);
+    EXPECT_FALSE(state.failure);
+    EXPECT_EQ(state.response.usage.output_tokens, 3U);
+    EXPECT_FALSE(state.response.usage.output_complete);
+  }
+  ModelResponseState unknown(1024, nullptr, nullptr);
+  Protocol::Body(client, body(Json{{"unrecognized_tokens", 20}}).c_str(), unknown);
+  EXPECT_FALSE(unknown.failure);
+  EXPECT_FALSE(unknown.response.usage.output_tokens.has_value());
+}
+
+TEST(ResponsesProtocol, MapsExplicitErrorEventsToAnUpstreamFailure)
+{
+  const ResponsesClient client(Config(Api::OpenAIResponses), "");
+  for (const auto &[data, kind] : {std::pair{R"({"error":{}})", "message"}, std::pair{"{}", "error"}})
+  {
+    SCOPED_TRACE(kind);
+    ModelResponseState state(1024, nullptr, nullptr);
+    EXPECT_FALSE(Protocol::Event(client, data, state, kind));
+    ASSERT_TRUE(state.failure);
+    EXPECT_EQ(state.failure->code, ErrorCode::Upstream);
+    EXPECT_FALSE(state.terminal);
   }
 }
 

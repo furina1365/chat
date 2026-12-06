@@ -347,6 +347,35 @@ TEST_F(HistoryIntegration, AConversationEndingInAQuestionMustRetryThatQuestion)
   EXPECT_EQ(Value(history_->Get(user_, conversation)).current_message_id, retry.assistant_message.id);
 }
 
+TEST_F(HistoryIntegration, SelectingAReplyRejectsAnOverlongBranchWithoutChangingTheCurrentTip)
+{
+  const auto conversation = Value(history_->Create(user_, "Long branch")).id;
+  const auto first = Value(history_->BeginTurn(user_, conversation, "first", "Question", model_));
+  Value(history_->Finish(Ref(conversation, first), {1, MessageState::Completed, "First answer", "", "stop", ""}));
+
+  auto writer = Value(mysql_->Acquire());
+  auto append = [&](MessageId parent, std::string_view role) {
+    return Value(writer.Execute(
+        "INSERT INTO messages(conversation_id,parent_id,role,state,content,reasoning,created_at,updated_at) "
+        "VALUES(?,?,?,'completed','long branch','',0,0)",
+        {conversation, parent, std::string(role)})).insert_id;
+  };
+  auto tip = first.assistant_message.id;
+  Value(writer.Begin());
+  for (int turn = 0; turn < 249; ++turn)
+    tip = append(append(tip, "user"), "assistant");
+  Value(writer.Commit());
+  const auto selected = Value(history_->SelectReply(user_, conversation, first.assistant_message.id));
+  ASSERT_EQ(selected.messages.size(), 500u);
+  EXPECT_EQ(selected.conversation.current_message_id, tip);
+
+  Value(writer.Begin());
+  append(append(tip, "user"), "assistant");
+  Value(writer.Commit());
+  ExpectError(history_->SelectReply(user_, conversation, first.assistant_message.id), ErrorCode::InvalidRequest);
+  EXPECT_EQ(Value(history_->Get(user_, conversation)).current_message_id, tip);
+}
+
 TEST_F(HistoryIntegration, ContinuationRequiresItsParentToBeAUserQuestion)
 {
   const auto conversation = Value(history_->Create(user_, "Invalid continuation parent")).id;
