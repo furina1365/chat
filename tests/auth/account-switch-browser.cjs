@@ -10,11 +10,15 @@ function account(page, username) {
   return page.locator('#account-name').getByText(username, { exact: true }).waitFor();
 }
 
+async function openLogin(page) {
+  await page.locator('#landing-login').click();
+  await page.locator('#auth-identifier:visible').waitFor();
+}
+
 async function loginForm(context) {
   const page = await context.newPage();
   await page.goto(url);
-  await page.locator('#landing-login').click();
-  await page.locator('#auth-identifier:visible').waitFor();
+  await openLogin(page);
   await page.waitForLoadState('networkidle');
   return page;
 }
@@ -375,7 +379,7 @@ async function accountSettings(browser) {
     assert.equal(await currentAccount(current), first);
 
     await device.reload();
-    await device.locator('#auth-identifier:visible').waitFor();
+    await openLogin(device);
     await login(device, first);
     await page.locator('#devices-logout-all').click();
     await page.locator('#cancel-logout-all').click();
@@ -384,7 +388,7 @@ async function accountSettings(browser) {
     await page.locator('#logout-all').click();
     await page.locator('#auth-identifier:visible').waitFor();
     await tab.reload();
-    await tab.locator('#auth-identifier:visible').waitFor();
+    await openLogin(tab);
     assert.equal((await other.request.get(url + 'api/auth/me')).status(), 401);
   } finally {
     await other.close();
