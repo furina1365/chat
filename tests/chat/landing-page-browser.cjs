@@ -4,6 +4,7 @@ const { chromium } = require('playwright-core');
 const [url, executablePath] = process.argv.slice(2);
 const username = process.env.CHAT_LANDING_USER;
 const password = process.env.CHAT_LANDING_PASSWORD;
+const tag = process.env.CHAT_LANDING_TAG;
 
 async function main() {
   const browser = await chromium.launch({ executablePath });
@@ -20,7 +21,7 @@ async function main() {
     const githubHref = await page.locator('#landing-github').getAttribute('href');
     assert.equal(githubHref, 'https://github.com/furina1365/chat');
     assert.equal(await page.locator('#landing-cta').textContent(), '创建账号');
-    assert.equal(await page.locator('.landing-version').count(), 0, 'did not expect version badge');
+    assert.equal(await page.locator('.landing-topbar .brand-version:visible').textContent(), tag);
     assert.equal(await page.locator('.landing-nav a[href*="LICENSE"]').count(), 1, 'expected MIT License link');
     assert.equal(await page.locator('.landing-nav a[href*="releases"]').count(), 1, 'expected Releases link');
 
@@ -82,12 +83,13 @@ async function main() {
     assert.equal(await closedPage.evaluate(() => document.activeElement?.id), 'auth-identifier');
     await closedPage.close();
 
-    // 5. Mobile viewports (390x844 and 360x740) render without horizontal overflow and keep login reachable
-    for (const width of [390, 360]) {
+    // 5. Mobile viewports keep the tag and login visible without horizontal overflow.
+    for (const width of [390, 360, 320]) {
       const mobilePage = await browser.newPage({ viewport: { width, height: 844 } });
       await mobilePage.goto(url);
       await mobilePage.locator('#landing-title:visible').waitFor();
       await mobilePage.locator('#landing-login:visible').waitFor();
+      assert.equal(await mobilePage.locator('.landing-topbar .brand-version:visible').textContent(), tag);
       const mobileOverflow = await mobilePage.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
         innerWidth: window.innerWidth,
@@ -107,6 +109,7 @@ async function main() {
     await page.locator('#auth-submit').click();
     await page.locator('#prompt:enabled').waitFor();
     assert.equal(await page.locator('#auth-screen').isVisible(), false);
+    assert.equal(await page.locator('.sidebar-header .brand-version:visible').textContent(), tag);
   } finally {
     await browser.close();
   }
