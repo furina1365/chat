@@ -213,7 +213,7 @@ if(CHAT_TEST_CHROMIUM)
     --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}")
   chat_python_test(browser.chat_rendering "browser;chat" 120 tests.chat.browser_rendering
     --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}")
-  foreach(browser_case landing-page conversation-rename scroll-top-anchor thinking-toggle)
+  foreach(browser_case landing-page conversation-rename scroll-top-anchor thinking-toggle composer-and-sidebar)
     string(REPLACE "-" "_" test_name "${browser_case}")
     chat_python_test("browser.${test_name}" "browser;chat" 120 tests.chat.browser_ux
       --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}" "${browser_case}")

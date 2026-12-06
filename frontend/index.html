@@ -353,7 +353,7 @@
           <label class="sr-only" for="prompt">发送给 AI 的消息</label>
           <div class="composer-box">
             <div class="composer-input">
-              <textarea id="prompt" rows="1" placeholder="有什么我可以帮你？" maxlength="20000" autocomplete="off"></textarea>
+              <textarea id="prompt" rows="1" placeholder="有什么我可以帮你？" autocomplete="off" enterkeyhint="enter" aria-describedby="status"></textarea>
             </div>
             <div class="composer-bar">
               <div class="model-picker">
@@ -504,6 +504,16 @@
       </div>
     </main>
   </div>
+  <dialog class="auth-dialog" id="delete-conversation-dialog" aria-labelledby="delete-conversation-title" aria-describedby="delete-conversation-name">
+    <form class="auth-card" method="dialog">
+      <h2 id="delete-conversation-title">删除对话</h2>
+      <p id="delete-conversation-name"></p>
+      <div class="confirmation-actions">
+        <button class="secondary-button" value="cancel" autofocus>取消</button>
+        <button class="primary-button danger-button" value="delete">删除</button>
+      </div>
+    </form>
+  </dialog>
   <script src="/vendor/markdown.js"></script>
   <script src="/src/app.js"></script>
 </body>

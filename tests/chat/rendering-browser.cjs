@@ -17,7 +17,7 @@ async function checkRendering(page) {
   await reply.locator('code').getByText('inline $math$ stays literal').waitFor();
   assert.ok(await reply.locator('.katex').count() >= 2, 'both math expressions should render');
   assert.equal(await reply.locator('script, img[onerror], a[href^="javascript:"]').count(), 0);
-  assert.equal(await reply.locator('img[src^="file:"], img[src^="data:"]').count(), 0);
+  assert.equal(await reply.locator('img[src^="file:"], img[src^="data:"]:not(.svg-preview)').count(), 0);
   assert.match(await reply.innerText(), /!\[Inline PNG fixture\]/);
   assert.match(await reply.innerText(), /!\[File fixture\]/);
   const webImage = reply.locator('img[alt="HTTPS image fixture"]');
@@ -34,6 +34,7 @@ async function main() {
   const browser = await chromium.launch({ executablePath, headless: true });
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url });
     await context.addCookies([{ name, value, url }]);
     await context.route('**/*', (route) => {
       return route.request().url().startsWith(url) ? route.continue() : route.abort();
@@ -78,6 +79,19 @@ async function main() {
       assert.ok(await message.locator(selector).last().evaluate((element) =>
         element.scrollWidth > element.clientWidth), selector + ' should scroll within the message');
     }
+
+    const html = message.locator('.html-artifact');
+    await html.getByRole('button', { name: '预览', exact: true }).click();
+    await html.getByRole('button', { name: '查看源码', exact: true }).click();
+    await html.getByRole('button', { name: '复制 HTML 源码' }).click({ timeout: 3000 });
+    await html.getByText('已复制', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '<p>These are HTML bytes.</p>\n');
+    const svg = message.locator('.svg-artifact');
+    await svg.getByText('查看 SVG 源码').click();
+    await svg.getByRole('button', { name: '复制 SVG 源码' }).click();
+    await svg.getByText('已复制', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>\n');
 
     function nextChatRequest() {
       return page.waitForRequest((request) => request.method() === 'POST' && request.url() === url + 'api/chat');

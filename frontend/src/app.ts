@@ -17,6 +17,9 @@ const workspace = $('#workspace');
 const list = $('#conversation-list');
 const messagesElement = $('#messages');
 const prompt = $('#prompt');
+const maxPromptLength = 20_000;
+const touchInput = window.matchMedia('(pointer: coarse)');
+const deleteDialog = $<HTMLDialogElement>('#delete-conversation-dialog');
 const sendButton = $('#send');
 const status = $('#status');
 const retryButton = $('#retry');
@@ -167,9 +170,9 @@ function draftSessionPrefix(sessionId: string) {
 
 function readDraft(id: string | null) {
   const cached = drafts.get(id);
-  if (cached !== undefined || !id || !currentSessionId) return cached ?? '';
+  if (cached !== undefined || !currentSessionId) return cached ?? '';
   try {
-    return sessionStorage.getItem(draftSessionPrefix(currentSessionId) + id) ?? '';
+    return sessionStorage.getItem(draftSessionPrefix(currentSessionId) + (id ?? 'new')) ?? '';
   } catch {
     return '';
   }
@@ -179,8 +182,8 @@ function writeDraft(id: string | null, text: string) {
   if (text && drafts.get(id) === text) return;
   drafts.set(id, text);
   try {
-    if (id && currentSessionId) {
-      const key = draftSessionPrefix(currentSessionId) + id;
+    if (currentSessionId) {
+      const key = draftSessionPrefix(currentSessionId) + (id ?? 'new');
       // 存储空间不足时保留内存中的编辑，并避免刷新恢复旧文本。
       sessionStorage.removeItem(key);
       if (text) sessionStorage.setItem(key, text);
@@ -571,6 +574,7 @@ function setAuthMode(mode: AuthMode, message = '') {
   else updateAuthSubmit();
 }
 function signedOut(message = '') {
+  if (deleteDialog.open) deleteDialog.close();
   clearStoredDrafts();
   currentUser = null;
   currentSessionId = undefined;
@@ -619,9 +623,9 @@ async function enterChat(epoch: number) {
   $('#chat-verification-inline').append(chatTurnstile);
   shell.hidden = false;
   const initialId = conversationIdFromUrl();
-  if (activeId !== initialId) {
+  if (activeId !== initialId || initialId === null) {
     activeId = initialId;
-    prompt.value = drafts.get(initialId) ?? '';
+    prompt.value = initialId === null ? readDraft(null) : drafts.get(initialId) ?? '';
   }
   render();
   resizePrompt();
@@ -646,6 +650,22 @@ async function loadHistory(more = false) {
     render();
   } catch (error) { if (currentUser && errorCode(error) !== 'session_changed') { historyError = error instanceof TypeError ? '无法连接服务，请稍后重试。' : errorMessage(error); render(); } }
 }
+async function refreshRecentOrder() {
+  try {
+    const { items } = await api('/api/conversations?limit=100');
+    const updatedTimes = new Map(items.map((item) => [item.id, item.updated_at]));
+    let changed = false;
+    for (const conversation of conversations) {
+      const updated = updatedTimes.get(conversation.id);
+      if (updated !== undefined && updated > conversation.updated_at) {
+        conversation.updated_at = updated;
+        changed = true;
+      }
+    }
+    if (changed) renderList();
+  } catch { /* The next history read can restore the order. */ }
+}
+
 async function refreshConversation(conversation: Conversation) {
   const refresh = {};
   latestRefresh.set(conversation, refresh);
@@ -704,7 +724,9 @@ function applyConversation(conversation: Conversation, data: GetResponses[`/api/
       }
     }
   }
+  const updated = conversation.updated_at !== data.conversation.updated_at;
   Object.assign(conversation, data.conversation, { loaded: true });
+  if (updated) renderList();
   updateConversationMessages(conversation, data.messages);
   if (forceModel || !conversation.modelManual) {
     conversation.modelManual = false;
@@ -1324,6 +1346,7 @@ async function submitRename(source: RenameSource, trigger: 'submit' | 'blur' = '
       renamingTarget = null;
     }
     render();
+    void refreshRecentOrder();
     if (trigger === 'submit' && source === 'sidebar') {
       sidebarRowViews.get(target)?.renameButton.focus({ preventScroll: true });
     }
@@ -1416,7 +1439,7 @@ async function switchConversation(id: string | null, replace = false) {
   const load = id && !pending.has(id) ? { id } : null;
   conversationLoad = load;
   formError = '';
-  prompt.value = drafts.get(id) ?? '';
+  prompt.value = id === null ? readDraft(null) : drafts.get(id) ?? '';
   updateConversationUrl(id, replace);
   closeSidebar();
   const hadLoadedMessages = Boolean(currentConversation()?.messages.length);
@@ -1467,7 +1490,19 @@ function newConversation() {
   switchConversation(null);
 }
 
+function confirmTouchDeletion(title: string): Promise<boolean> {
+  if (deleteDialog.open) return Promise.resolve(false);
+  $('#delete-conversation-name').textContent = `「${title}」将被删除。`;
+  deleteDialog.returnValue = '';
+  deleteDialog.showModal();
+  return new Promise((resolve) => {
+    deleteDialog.addEventListener('close', () => resolve(deleteDialog.returnValue === 'delete'), { once: true });
+  });
+}
+
 function renderList() {
+  conversations.sort((left, right) =>
+    right.updated_at - left.updated_at || right.id.length - left.id.length || right.id.localeCompare(left.id));
   const rows: HTMLElement[] = [];
   for (const conversation of conversations) {
     let view = sidebarRowViews.get(conversation);
@@ -1489,10 +1524,23 @@ function renderList() {
       removeButton.className = 'icon-button delete-conversation';
       removeButton.title = '删除对话';
       removeButton.append(icon('trash'));
-      removeButton.addEventListener('click', async () => {
-        try { await api('/api/conversation/delete', { conversation_id: conversation.id }); }
-        catch (error) { formError = errorMessage(error); updateComposer(); return; }
-        forgetConversation(conversation.id);
+      removeButton.addEventListener('click', async (event) => {
+        const epoch = authEpoch;
+        const touchClick = event instanceof PointerEvent && event.pointerType === 'touch';
+        if ((touchClick || touchInput.matches) && !(await confirmTouchDeletion(conversation.title))) return;
+        if (epoch !== authEpoch || !conversations.includes(conversation)) return;
+        removeButton.disabled = true;
+        try {
+          await api('/api/conversation/delete', { conversation_id: conversation.id });
+          forgetConversation(conversation.id);
+        } catch (error) {
+          if (epoch === authEpoch) {
+            formError = errorMessage(error);
+            updateComposer();
+          }
+        } finally {
+          removeButton.disabled = false;
+        }
       });
       actions.append(renameButton, removeButton);
       view = { row, link, actions, renameButton, removeButton };
@@ -1976,6 +2024,8 @@ function updateComposer() {
   const uncertainSend = activeUnsent?.rejected ? undefined : activeUnsent;
   const activeReplyAction = !activeUnsent && conversation ? matchingPendingReplyAction(conversation) : undefined;
   const verifying = Boolean(flight?.verifying);
+  const promptTooLong = prompt.value.length > maxPromptLength;
+  prompt.setAttribute('aria-invalid', String(promptTooLong));
   prompt.disabled = !currentUser || loading || unloaded || creating || (waiting && !verifying) || remote || selecting || Boolean(unanswered);
   prompt.placeholder = loading || unloaded ? '等待对话加载' : thinking ? '正在思考…' : creating ? '正在创建对话…' : saving ? '正在发送…' : waiting ? '正在等待回复…' : unanswered ? '重试上一条消息，或新建对话' : '有什么我可以帮你？';
   const chosen = selectedModel();
@@ -1986,7 +2036,7 @@ function updateComposer() {
   const stopLabel = verifying ? (replyAction ? '取消生成' : '取消发送') : '停止生成';
   stopButton.title = stopLabel;
   stopButton.setAttribute('aria-label', stopLabel);
-  sendButton.disabled = waiting || prompt.disabled || !prompt.value.trim() || !chosen || Boolean(uncertainSend);
+  sendButton.disabled = waiting || prompt.disabled || promptTooLong || !prompt.value.trim() || !chosen || Boolean(uncertainSend);
   modelSelect.disabled = loading || unloaded || creating || selecting || !models.length;
   if (modelSelect.disabled) closeModelMenu();
   messagesElement.setAttribute('aria-busy', String(waiting || remote || loading || (unloaded && !detailError)));
@@ -2000,7 +2050,8 @@ function updateComposer() {
   const retryModel = originalRequest && 'model' in originalRequest ? originalRequest.model : undefined;
   retryButton.textContent = originalRequest ? '重试原请求' : canRetryLoad && !canResendDraft ? '刷新对话' : '重试';
   retryButton.title = retryModel ? `使用原请求重试（${retryModel.provider} / ${retryModel.model}）` : '';
-  const error = formError || activeUnsent?.error || activeReplyAction?.error || failures.get(activeId)
+  const lengthError = promptTooLong ? `消息最多可输入 ${maxPromptLength.toLocaleString('en-US')} 个字符，请缩短内容后发送。` : '';
+  const error = lengthError || formError || activeUnsent?.error || activeReplyAction?.error || failures.get(activeId)
     || (activeId === null ? createError : detailError) || modelError || historyError;
   const notice = notices.get(activeId) || '';
   status.classList.toggle('error', Boolean(error));
@@ -2582,8 +2633,10 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
       if (epoch !== authEpoch || !conversations.includes(conversation)) return true;
       if (event === 'meta') {
         if (typeof data.user_message_id !== 'string' || typeof data.assistant_message_id !== 'string') throw new Error('回复消息 ID 异常。');
+        const firstMeta = flight.assistantId === undefined;
         flight.assistantId = data.assistant_message_id;
         if (continuing && flight.assistantId !== request.answerId) throw new Error('回复消息 ID 异常。');
+        if (firstMeta && conversations[0] !== conversation) void refreshRecentOrder();
         if (!continuing && !flight.regenerate && !retry && (conversation.modelManualVersion ?? 0) === manualVersion) {
           conversation.modelManual = false;
         }
@@ -2721,7 +2774,7 @@ $('#chat-form').addEventListener('submit', async (event) => {
   let conversation = currentConversation();
   const existing = matchingPendingSend(conversation?.id ?? null, text);
   const model = selectedModel(conversation);
-  if (!text || prompt.disabled || !model || (existing && !existing.rejected) || (conversation && conversationBusy(conversation))
+  if (!text || raw.length > maxPromptLength || prompt.disabled || !model || (existing && !existing.rejected) || (conversation && conversationBusy(conversation))
     || (!conversation && (activeId !== null || creatingConversation))) return;
   if (!validateChatContext([...(conversation?.messages || []), { role: 'user', content: text }])) return;
   const reasoningEffort = selectedReasoningEffort(model, conversation);
@@ -2778,7 +2831,7 @@ prompt.addEventListener('input', () => {
   updateComposer();
 });
 prompt.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !touchInput.matches) {
     event.preventDefault();
     if (!sendButton.disabled) $('#chat-form').requestSubmit();
   }

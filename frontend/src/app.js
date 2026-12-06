@@ -110,6 +110,9 @@
   var list = $("#conversation-list");
   var messagesElement = $("#messages");
   var prompt = $("#prompt");
+  var maxPromptLength = 2e4;
+  var touchInput = window.matchMedia("(pointer: coarse)");
+  var deleteDialog = $("#delete-conversation-dialog");
   var sendButton = $("#send");
   var status = $("#status");
   var retryButton = $("#retry");
@@ -258,9 +261,9 @@
   }
   function readDraft(id) {
     const cached = drafts.get(id);
-    if (cached !== void 0 || !id || !currentSessionId) return cached ?? "";
+    if (cached !== void 0 || !currentSessionId) return cached ?? "";
     try {
-      return sessionStorage.getItem(draftSessionPrefix(currentSessionId) + id) ?? "";
+      return sessionStorage.getItem(draftSessionPrefix(currentSessionId) + (id ?? "new")) ?? "";
     } catch {
       return "";
     }
@@ -269,8 +272,8 @@
     if (text && drafts.get(id) === text) return;
     drafts.set(id, text);
     try {
-      if (id && currentSessionId) {
-        const key = draftSessionPrefix(currentSessionId) + id;
+      if (currentSessionId) {
+        const key = draftSessionPrefix(currentSessionId) + (id ?? "new");
         sessionStorage.removeItem(key);
         if (text) sessionStorage.setItem(key, text);
       }
@@ -651,6 +654,7 @@
     else updateAuthSubmit();
   }
   function signedOut(message = "") {
+    if (deleteDialog.open) deleteDialog.close();
     clearStoredDrafts();
     currentUser = null;
     currentSessionId = void 0;
@@ -723,9 +727,9 @@
     $("#chat-verification-inline").append(chatTurnstile);
     shell.hidden = false;
     const initialId = conversationIdFromUrl();
-    if (activeId !== initialId) {
+    if (activeId !== initialId || initialId === null) {
       activeId = initialId;
-      prompt.value = drafts.get(initialId) ?? "";
+      prompt.value = initialId === null ? readDraft(null) : drafts.get(initialId) ?? "";
     }
     render();
     resizePrompt();
@@ -752,6 +756,22 @@
         historyError = error instanceof TypeError ? "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002" : errorMessage(error);
         render();
       }
+    }
+  }
+  async function refreshRecentOrder() {
+    try {
+      const { items } = await api("/api/conversations?limit=100");
+      const updatedTimes = new Map(items.map((item) => [item.id, item.updated_at]));
+      let changed = false;
+      for (const conversation of conversations) {
+        const updated = updatedTimes.get(conversation.id);
+        if (updated !== void 0 && updated > conversation.updated_at) {
+          conversation.updated_at = updated;
+          changed = true;
+        }
+      }
+      if (changed) renderList();
+    } catch {
     }
   }
   async function refreshConversation(conversation) {
@@ -805,7 +825,9 @@
         }
       }
     }
+    const updated = conversation.updated_at !== data.conversation.updated_at;
     Object.assign(conversation, data.conversation, { loaded: true });
+    if (updated) renderList();
     updateConversationMessages(conversation, data.messages);
     if (forceModel || !conversation.modelManual) {
       conversation.modelManual = false;
@@ -1457,6 +1479,7 @@
         renamingTarget = null;
       }
       render();
+      void refreshRecentOrder();
       if (trigger === "submit" && source === "sidebar") {
         sidebarRowViews.get(target)?.renameButton.focus({ preventScroll: true });
       }
@@ -1549,7 +1572,7 @@
     const load = id && !pending.has(id) ? { id } : null;
     conversationLoad = load;
     formError = "";
-    prompt.value = drafts.get(id) ?? "";
+    prompt.value = id === null ? readDraft(null) : drafts.get(id) ?? "";
     updateConversationUrl(id, replace);
     closeSidebar();
     const hadLoadedMessages = Boolean(currentConversation()?.messages.length);
@@ -1598,7 +1621,17 @@
     if (activeId === null) prompt.value = "";
     switchConversation(null);
   }
+  function confirmTouchDeletion(title) {
+    if (deleteDialog.open) return Promise.resolve(false);
+    $("#delete-conversation-name").textContent = `\u300C${title}\u300D\u5C06\u88AB\u5220\u9664\u3002`;
+    deleteDialog.returnValue = "";
+    deleteDialog.showModal();
+    return new Promise((resolve) => {
+      deleteDialog.addEventListener("close", () => resolve(deleteDialog.returnValue === "delete"), { once: true });
+    });
+  }
   function renderList() {
+    conversations.sort((left, right) => right.updated_at - left.updated_at || right.id.length - left.id.length || right.id.localeCompare(left.id));
     const rows = [];
     for (const conversation of conversations) {
       let view = sidebarRowViews.get(conversation);
@@ -1620,15 +1653,23 @@
         removeButton.className = "icon-button delete-conversation";
         removeButton.title = "\u5220\u9664\u5BF9\u8BDD";
         removeButton.append(icon("trash"));
-        removeButton.addEventListener("click", async () => {
+        removeButton.addEventListener("click", async (event) => {
+          const epoch = authEpoch;
+          const touchClick = event instanceof PointerEvent && event.pointerType === "touch";
+          if ((touchClick || touchInput.matches) && !await confirmTouchDeletion(conversation.title)) return;
+          if (epoch !== authEpoch || !conversations.includes(conversation)) return;
+          removeButton.disabled = true;
           try {
             await api("/api/conversation/delete", { conversation_id: conversation.id });
+            forgetConversation(conversation.id);
           } catch (error) {
-            formError = errorMessage(error);
-            updateComposer();
-            return;
+            if (epoch === authEpoch) {
+              formError = errorMessage(error);
+              updateComposer();
+            }
+          } finally {
+            removeButton.disabled = false;
           }
-          forgetConversation(conversation.id);
         });
         actions.append(renameButton, removeButton);
         view = { row, link, actions, renameButton, removeButton };
@@ -2091,6 +2132,8 @@
     const uncertainSend = activeUnsent?.rejected ? void 0 : activeUnsent;
     const activeReplyAction = !activeUnsent && conversation ? matchingPendingReplyAction(conversation) : void 0;
     const verifying = Boolean(flight?.verifying);
+    const promptTooLong = prompt.value.length > maxPromptLength;
+    prompt.setAttribute("aria-invalid", String(promptTooLong));
     prompt.disabled = !currentUser || loading2 || unloaded || creating || waiting && !verifying || remote || selecting || Boolean(unanswered);
     prompt.placeholder = loading2 || unloaded ? "\u7B49\u5F85\u5BF9\u8BDD\u52A0\u8F7D" : thinking ? "\u6B63\u5728\u601D\u8003\u2026" : creating ? "\u6B63\u5728\u521B\u5EFA\u5BF9\u8BDD\u2026" : saving ? "\u6B63\u5728\u53D1\u9001\u2026" : waiting ? "\u6B63\u5728\u7B49\u5F85\u56DE\u590D\u2026" : unanswered ? "\u91CD\u8BD5\u4E0A\u4E00\u6761\u6D88\u606F\uFF0C\u6216\u65B0\u5EFA\u5BF9\u8BDD" : "\u6709\u4EC0\u4E48\u6211\u53EF\u4EE5\u5E2E\u4F60\uFF1F";
     const chosen = selectedModel();
@@ -2101,7 +2144,7 @@
     const stopLabel = verifying ? replyAction ? "\u53D6\u6D88\u751F\u6210" : "\u53D6\u6D88\u53D1\u9001" : "\u505C\u6B62\u751F\u6210";
     stopButton.title = stopLabel;
     stopButton.setAttribute("aria-label", stopLabel);
-    sendButton.disabled = waiting || prompt.disabled || !prompt.value.trim() || !chosen || Boolean(uncertainSend);
+    sendButton.disabled = waiting || prompt.disabled || promptTooLong || !prompt.value.trim() || !chosen || Boolean(uncertainSend);
     modelSelect.disabled = loading2 || unloaded || creating || selecting || !models.length;
     if (modelSelect.disabled) closeModelMenu();
     messagesElement.setAttribute("aria-busy", String(waiting || remote || loading2 || unloaded && !detailError));
@@ -2115,7 +2158,8 @@
     const retryModel = originalRequest && "model" in originalRequest ? originalRequest.model : void 0;
     retryButton.textContent = originalRequest ? "\u91CD\u8BD5\u539F\u8BF7\u6C42" : canRetryLoad && !canResendDraft ? "\u5237\u65B0\u5BF9\u8BDD" : "\u91CD\u8BD5";
     retryButton.title = retryModel ? `\u4F7F\u7528\u539F\u8BF7\u6C42\u91CD\u8BD5\uFF08${retryModel.provider} / ${retryModel.model}\uFF09` : "";
-    const error = formError || activeUnsent?.error || activeReplyAction?.error || failures.get(activeId) || (activeId === null ? createError : detailError) || modelError || historyError;
+    const lengthError = promptTooLong ? `\u6D88\u606F\u6700\u591A\u53EF\u8F93\u5165 ${maxPromptLength.toLocaleString("en-US")} \u4E2A\u5B57\u7B26\uFF0C\u8BF7\u7F29\u77ED\u5185\u5BB9\u540E\u53D1\u9001\u3002` : "";
+    const error = lengthError || formError || activeUnsent?.error || activeReplyAction?.error || failures.get(activeId) || (activeId === null ? createError : detailError) || modelError || historyError;
     const notice = notices.get(activeId) || "";
     status.classList.toggle("error", Boolean(error));
     status.textContent = error || notice || (loading2 || unloaded ? "\u6B63\u5728\u52A0\u8F7D\u5BF9\u8BDD\u2026" : "") || (remote && !waiting ? "\u56DE\u590D\u4ECD\u5728\u751F\u6210\uFF0C\u5386\u53F2\u4F1A\u81EA\u52A8\u66F4\u65B0\u3002" : "") || (flight?.stopped || flight?.finished ? "\u6B63\u5728\u66F4\u65B0\u5BF9\u8BDD\u2026" : "") || (verifying ? replyAction ? "\u4EBA\u673A\u9A8C\u8BC1\u901A\u8FC7\u540E\u751F\u6210\u3002" : "\u4EBA\u673A\u9A8C\u8BC1\u901A\u8FC7\u540E\u53D1\u9001\u3002" : "") || (creating ? "\u6B63\u5728\u521B\u5EFA\u5BF9\u8BDD\u2026" : thinking ? "\u6B63\u5728\u601D\u8003\uFF0C\u53EF\u4EE5\u968F\u65F6\u505C\u6B62\u3002" : saving ? "\u6B63\u5728\u53D1\u9001\u6D88\u606F\u2026" : waiting ? "\u6B63\u5728\u751F\u6210\uFF0C\u53EF\u4EE5\u968F\u65F6\u505C\u6B62\u3002" : "") || (unanswered && !waiting ? "\u4E0A\u4E00\u6761\u6D88\u606F\u8FD8\u672A\u6536\u5230\u56DE\u590D\uFF0C\u53EF\u4EE5\u91CD\u8BD5\u3002" : "");
@@ -2673,8 +2717,10 @@
         if (epoch !== authEpoch || !conversations.includes(conversation)) return true;
         if (event === "meta") {
           if (typeof data.user_message_id !== "string" || typeof data.assistant_message_id !== "string") throw new Error("\u56DE\u590D\u6D88\u606F ID \u5F02\u5E38\u3002");
+          const firstMeta = flight.assistantId === void 0;
           flight.assistantId = data.assistant_message_id;
           if (continuing && flight.assistantId !== request.answerId) throw new Error("\u56DE\u590D\u6D88\u606F ID \u5F02\u5E38\u3002");
+          if (firstMeta && conversations[0] !== conversation) void refreshRecentOrder();
           if (!continuing && !flight.regenerate && !retry && (conversation.modelManualVersion ?? 0) === manualVersion) {
             conversation.modelManual = false;
           }
@@ -2824,7 +2870,7 @@
     let conversation = currentConversation();
     const existing = matchingPendingSend(conversation?.id ?? null, text);
     const model = selectedModel(conversation);
-    if (!text || prompt.disabled || !model || existing && !existing.rejected || conversation && conversationBusy(conversation) || !conversation && (activeId !== null || creatingConversation)) return;
+    if (!text || raw.length > maxPromptLength || prompt.disabled || !model || existing && !existing.rejected || conversation && conversationBusy(conversation) || !conversation && (activeId !== null || creatingConversation)) return;
     if (!validateChatContext([...conversation?.messages || [], { role: "user", content: text }])) return;
     const reasoningEffort = selectedReasoningEffort(model, conversation);
     const epoch = authEpoch;
@@ -2889,7 +2935,7 @@
     updateComposer();
   });
   prompt.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !touchInput.matches) {
       event.preventDefault();
       if (!sendButton.disabled) $("#chat-form").requestSubmit();
     }
