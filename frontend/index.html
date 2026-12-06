@@ -81,18 +81,114 @@
     <symbol id="icon-edit" viewBox="0 0 24 24">
       <path d="M12 20h9M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
     </symbol>
+    <symbol id="icon-bolt" viewBox="0 0 24 24">
+      <path d="M13 3 4 14h7l-1 7 9-11h-7Z" />
+    </symbol>
   </svg>
-  <section class="auth-screen" id="auth-screen" aria-labelledby="auth-title" hidden>
-    <div class="auth-card">
-      <a class="auth-brand" href="#">
+  <section class="auth-screen" id="auth-screen" aria-labelledby="landing-title" hidden>
+    <header class="landing-topbar">
+      <a class="landing-brand-link" href="#">
         <span class="brand-mark" aria-hidden="true"><svg><use href="#icon-brand" /></svg></span>
         <strong class="brand-wordmark">Chat</strong>
       </a>
-      <div class="auth-header">
-        <h1 id="auth-title">欢迎回来</h1>
-        <p class="auth-intro" id="auth-intro" hidden></p>
+      <nav class="landing-nav" aria-label="项目信息">
+        <a href="https://github.com/furina1365/chat#文档导航" target="_blank" rel="noopener noreferrer">文档</a>
+        <a href="https://github.com/furina1365/chat/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/furina1365/chat/blob/master/LICENSE" target="_blank" rel="noopener noreferrer">MIT<span class="nav-license-suffix"> License</span></a>
+        <a href="https://github.com/furina1365/chat" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <button class="icon-button theme-toggle" id="auth-theme-toggle" type="button" title="切换深色模式" aria-label="切换深色模式">
+          <svg class="theme-icon-moon" aria-hidden="true"><use href="#icon-moon" /></svg>
+          <svg class="theme-icon-sun" aria-hidden="true"><use href="#icon-sun" /></svg>
+        </button>
+        <button class="secondary-button landing-login-button" id="landing-login" type="button">登录</button>
+      </nav>
+    </header>
+    <div class="landing-main">
+      <div class="landing-intro">
+        <a class="landing-eyebrow" href="https://github.com/furina1365/chat/blob/master/LICENSE" target="_blank" rel="noopener noreferrer">
+          <span class="landing-eyebrow-dot" aria-hidden="true"></span>
+          <span>MIT 开源 · C++17 自托管对话应用</span>
+        </a>
+        <h1 id="landing-title">自托管 AI 对话应用</h1>
+        <p class="landing-subtitle">C++17 后端托管网页与历史记录，支持 <code>epoll</code> / <code>io_uring</code>、思考过程展示与断流续写。</p>
+        <div class="landing-actions">
+          <button class="primary-button" id="landing-cta" type="button">创建账号</button>
+          <a class="secondary-button" id="landing-github" href="https://github.com/furina1365/chat" target="_blank" rel="noopener noreferrer">在 GitHub 查看</a>
+        </div>
+        <p class="landing-cta-note" id="landing-cta-note" hidden>当前站点已关闭公开注册，请使用已有账号登录。</p>
       </div>
-      <form id="auth-form" class="account-form" data-auth-mode="login">
+      <div class="landing-showcase">
+        <section class="demo-window" aria-label="交互式界面演示">
+          <div class="demo-header">
+            <div class="demo-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <div class="demo-tabs" role="tablist" aria-label="功能演示场景">
+              <button class="demo-tab" type="button" role="tab" aria-selected="true" data-demo-scene="reasoning">思考链与公式</button>
+              <button class="demo-tab" type="button" role="tab" aria-selected="false" data-demo-scene="versions">续写与多版本</button>
+            </div>
+            <span class="demo-badge">交互演示</span>
+          </div>
+          <div class="demo-workspace">
+            <aside class="demo-sidebar" aria-label="示例会话列表">
+              <div class="demo-sidebar-new" aria-hidden="true">
+                <svg><use href="#icon-plus" /></svg>
+                <span>新对话</span>
+              </div>
+              <div class="demo-sidebar-list">
+                <button class="demo-sidebar-item" type="button" data-demo-scene="reasoning" aria-current="true">等比数列求和</button>
+                <button class="demo-sidebar-item" type="button" data-demo-scene="versions" aria-current="false">网络抖动与续写</button>
+                <span class="demo-sidebar-item muted">配置 epoll 与 TLS</span>
+              </div>
+              <div class="demo-sidebar-footer" aria-hidden="true">
+                <span class="demo-sidebar-avatar">D</span>
+                <span class="demo-sidebar-user">demo</span>
+              </div>
+            </aside>
+            <div class="demo-pane">
+              <div class="demo-thread" id="landing-demo-thread"></div>
+              <div class="demo-composer" aria-hidden="true">
+                <div class="demo-composer-bar">
+                  <span class="demo-composer-placeholder">输入消息，Enter 发送…</span>
+                  <div class="demo-composer-tools">
+                    <span class="demo-model-pill" id="landing-demo-model">deepseek / deepseek-flash · High</span>
+                    <span class="demo-composer-send"><svg><use href="#icon-arrow" /></svg></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+      <ul class="landing-features" aria-label="核心特性">
+        <li>
+          <svg class="landing-feature-icon" aria-hidden="true"><use href="#icon-bolt" /></svg>
+          <span class="landing-feature-text"><strong>epoll / io_uring</strong><span class="landing-feature-sep"> · </span>编译期切换驱动，增量解析 HTTP/SSE</span>
+        </li>
+        <li>
+          <svg class="landing-feature-icon" aria-hidden="true"><use href="#icon-chat" /></svg>
+          <span class="landing-feature-text"><strong>思考链与富文本</strong><span class="landing-feature-sep"> · </span>兼容 OpenAI / Anthropic 与公式高亮</span>
+        </li>
+        <li>
+          <svg class="landing-feature-icon" aria-hidden="true"><use href="#icon-retry" /></svg>
+          <span class="landing-feature-text"><strong>断流续写与多版本</strong><span class="landing-feature-sep"> · </span>request_id 去重，支持续写与切换</span>
+        </li>
+        <li>
+          <svg class="landing-feature-icon" aria-hidden="true"><use href="#icon-lock" /></svg>
+          <span class="landing-feature-text"><strong>账号与额度管控</strong><span class="landing-feature-sep"> · </span>24 小时额度、设备会话与 /admin</span>
+        </li>
+      </ul>
+    </div>
+    <dialog class="auth-dialog" id="auth-dialog" aria-labelledby="auth-title">
+      <div class="auth-card" id="auth-card">
+        <div class="auth-header">
+          <div class="auth-header-row">
+            <h2 id="auth-title">欢迎回来</h2>
+            <button class="icon-button" id="auth-close" type="button" title="关闭" aria-label="关闭">
+              <svg aria-hidden="true"><use href="#icon-close" /></svg>
+            </button>
+          </div>
+          <p class="auth-intro" id="auth-intro" hidden></p>
+        </div>
+          <form id="auth-form" class="account-form" data-auth-mode="login">
         <label id="auth-identifier-label">用户名或邮箱<input id="auth-identifier" name="username" autocomplete="username" maxlength="254" required></label>
         <label id="auth-password-label">密码<input id="auth-password" name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
         <div id="auth-turnstile" hidden>
@@ -154,7 +250,8 @@
         <button class="text-button" id="auth-forgot" type="button">忘记密码</button>
         <button class="text-button" id="auth-reset" type="button" hidden>已有验证码</button>
       </div>
-    </div>
+      </div>
+    </dialog>
   </section>
   <div class="app-shell" hidden>
     <aside class="sidebar" id="sidebar" aria-label="会话导航">
@@ -179,29 +276,30 @@
         <button class="text-button" id="more-history" type="button" hidden>加载更多</button>
       </div>
       <div class="sidebar-account">
-        <div class="token-usage" role="status" aria-live="polite">
-          <div class="token-usage-heading">24 小时 Token 用量</div>
-          <div class="token-usage-item">
-            <div class="token-usage-row">
-              <span>个人</span><span id="personal-token-usage">正在读取…</span>
-            </div>
-            <div class="token-bar" aria-hidden="true"><span id="personal-token-bar"></span></div>
-            <p id="personal-token-usage-details" hidden></p>
-          </div>
-          <div class="token-usage-item">
-            <div class="token-usage-row">
-              <span>全站</span><span id="site-token-usage">正在读取…</span>
-            </div>
-            <div class="token-bar" aria-hidden="true"><span id="site-token-bar"></span></div>
-            <p id="site-token-usage-details" hidden></p>
-          </div>
-        </div>
         <button class="account-entry" id="open-account" type="button" popovertarget="account-menu" aria-expanded="false" aria-controls="account-menu" title="账号菜单">
           <span class="avatar" id="account-avatar" aria-hidden="true">C</span>
           <span class="account-entry-copy"><span id="account-name">我的账号</span></span>
           <svg class="account-entry-settings" aria-hidden="true"><use href="#icon-chevron-down" /></svg>
         </button>
         <nav id="account-menu" class="account-menu" popover="auto" aria-label="账号菜单">
+          <div class="token-usage" role="status" aria-live="polite">
+            <div class="token-usage-heading">24 小时 Token 用量</div>
+            <div class="token-usage-item">
+              <div class="token-usage-row">
+                <span>个人</span><span id="personal-token-usage">正在读取…</span>
+              </div>
+              <div class="token-bar" aria-hidden="true"><span id="personal-token-bar"></span></div>
+              <p id="personal-token-usage-details" hidden></p>
+            </div>
+            <div class="token-usage-item">
+              <div class="token-usage-row">
+                <span>全站</span><span id="site-token-usage">正在读取…</span>
+              </div>
+              <div class="token-bar" aria-hidden="true"><span id="site-token-bar"></span></div>
+              <p id="site-token-usage-details" hidden></p>
+            </div>
+          </div>
+          <hr>
           <button type="button" data-account-view="username"><svg aria-hidden="true"><use href="#icon-user" /></svg>修改用户名</button>
           <button type="button" data-account-view="password"><svg aria-hidden="true"><use href="#icon-lock" /></svg>修改密码</button>
           <button type="button" data-account-view="email"><svg aria-hidden="true"><use href="#icon-mail" /></svg>邮箱</button>
@@ -219,8 +317,10 @@
             <use href="#icon-panel" />
           </svg></button>
         <span id="conversation-title">新对话</span>
+        <form class="title-edit-form" id="rename-form" hidden>
+          <input class="title-edit-input" id="rename-input" name="title" type="text" maxlength="256" aria-label="对话标题" autocomplete="off">
+        </form>
         <div class="topbar-actions">
-          <button class="ghost-button" id="rename-conversation" type="button" hidden><svg aria-hidden="true"><use href="#icon-edit" /></svg>重命名</button>
           <button class="icon-button theme-toggle" id="theme-toggle" type="button" title="切换深色模式" aria-label="切换深色模式">
             <svg class="theme-icon-moon" aria-hidden="true"><use href="#icon-moon" /></svg>
             <svg class="theme-icon-sun" aria-hidden="true"><use href="#icon-sun" /></svg>

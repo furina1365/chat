@@ -51,6 +51,7 @@ async function refreshStaleConfig(browser, mode) {
       contentType: 'text/javascript', body: `(${installTurnstileFixture})();`,
     }));
     await page.goto(url);
+    await page.locator('#landing-login').click();
     if (mode === 'register') await page.locator('#auth-switch').click();
     const submit = page.locator('#auth-submit');
     if (mode === 'retry') {
@@ -89,6 +90,7 @@ async function refreshStaleConfig(browser, mode) {
 async function checkRetryAfter(browser) {
   const page = await browser.newPage();
   await page.goto(url);
+  await page.locator('#landing-login').click();
   await page.locator('#auth-identifier').fill(process.env.CHAT_USER_TEST_USERNAME);
   async function submit(password) {
     await page.locator('#auth-password').fill(password);
@@ -132,7 +134,7 @@ async function main() {
     const active = mode === 'on';
     const login = page.getByRole('heading', { name: '欢迎回来' });
     const password = page.locator('#auth-password');
-    const submit = page.getByRole('button', { name: '登录', exact: true });
+    const submit = page.locator('#auth-dialog').getByRole('button', { name: '登录', exact: true });
     const pass = page.getByRole('button', { name: '通过测试验证' });
     const retry = page.getByRole('button', { name: '重新验证' });
     const attempts = [];
@@ -154,6 +156,7 @@ async function main() {
     }
     await trace(page);
     await page.goto(url);
+    await page.locator('#landing-login').click();
     await login.waitFor();
 
     if (active) {

@@ -34,15 +34,20 @@ export function initTheme(): Theme {
   return theme;
 }
 
-export function bindThemeToggle(button: HTMLElement) {
+export function bindThemeToggle(...buttons: HTMLElement[]) {
   let theme = initTheme();
-  syncToggleLabel(button, theme);
-  button.addEventListener('click', () => {
-    theme = theme === 'dark' ? 'light' : 'dark';
-    applyTheme(theme, true);
-    syncToggleLabel(button, theme);
-    try {
-      localStorage.setItem(THEME_KEY, theme);
-    } catch { /* 存储不可用时仅在当前会话生效。 */ }
-  });
+  const syncAll = () => {
+    for (const button of buttons) syncToggleLabel(button, theme);
+  };
+  syncAll();
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      theme = theme === 'dark' ? 'light' : 'dark';
+      applyTheme(theme, true);
+      syncAll();
+      try {
+        localStorage.setItem(THEME_KEY, theme);
+      } catch { /* 存储不可用时仅在当前会话生效。 */ }
+    });
+  }
 }
