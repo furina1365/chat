@@ -344,21 +344,30 @@
   var authConfigRequest;
   var recoverSession = false;
   var authChallenge;
+  var chatEntry = $("#chat-entry");
   var chatTurnstile = $("#chat-turnstile");
+  var chatTurnstileStatus = $("#chat-turnstile-status");
+  var chatTurnstileRetry = $("#chat-turnstile-retry");
+  var chatCredentialUpdates = new BroadcastChannel("chat:credential");
+  var sharedChatCredential = /* @__PURE__ */ Symbol("shared chat credential");
   var chatVerification;
-  function cancelChatVerification() {
-    chatVerification?.controller.abort(new Error("\u5DF2\u53D6\u6D88\u4EBA\u673A\u9A8C\u8BC1\u3002"));
+  var chatCredentialEnabled = false;
+  var chatCredentialTimer;
+  function showChatVerification(message, retry = false) {
+    chatTurnstile.hidden = false;
+    chatTurnstile.classList.remove("checking");
+    chatTurnstile.removeAttribute("aria-hidden");
+    chatTurnstileStatus.textContent = message;
+    chatTurnstileRetry.hidden = !retry;
   }
   function clearChatVerification() {
-    cancelChatVerification();
+    chatVerification?.controller.abort();
     chatVerification = void 0;
-    if (chatTurnstile.open) chatTurnstile.close();
+    chatCredentialEnabled = false;
+    clearTimeout(chatCredentialTimer);
+    chatEntry.hidden = true;
+    chatTurnstile.hidden = true;
   }
-  $("#chat-turnstile-cancel").addEventListener("click", cancelChatVerification);
-  chatTurnstile.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    cancelChatVerification();
-  });
   function updateRegistrationAvailability() {
     const closed = authConfig?.registration_enabled === false;
     $("#auth-switch").hidden = authMode === "login" && closed;
@@ -379,7 +388,7 @@
     }));
     return authConfigRequest;
   }
-  async function chatTurnstileToken(siteKey, hint, signal) {
+  async function chatTurnstileToken(siteKey, signal) {
     signal.throwIfAborted();
     let turnstile;
     let widgetId;
@@ -397,8 +406,12 @@
           widgetId = widget.render($("#chat-turnstile-widget"), {
             sitekey: siteKey,
             action: "chat_credential",
-            size: "flexible",
+            size: window.innerWidth < 360 ? "compact" : "flexible",
+            appearance: "interaction-only",
             retry: "never",
+            "before-interactive-callback": () => {
+              if (!signal.aborted) showChatVerification("\u8BF7\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002");
+            },
             "refresh-expired": "manual",
             "refresh-timeout": "manual",
             "response-field": false,
@@ -410,7 +423,6 @@
             "expired-callback": () => reject(new Error("\u4EBA\u673A\u9A8C\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5\u3002")),
             "timeout-callback": timedOut
           });
-          $("#chat-turnstile-status").textContent = hint;
         }).catch(reject);
       });
     } finally {
@@ -419,31 +431,106 @@
       if (widgetId !== void 0) turnstile?.remove(widgetId);
     }
   }
-  async function verifyChatForRequest(epoch, signal) {
-    const config = await loadAuthConfig(true);
-    if (epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed");
+  function scheduleChatCredentialCheck(expiresInMs) {
+    clearTimeout(chatCredentialTimer);
+    chatCredentialTimer = window.setTimeout(refreshChatCredential, Math.min(expiresInMs, 2147483647));
+  }
+  function useChatCredentialStatus(status2) {
+    chatCredentialEnabled = status2.enabled;
+    clearTimeout(chatCredentialTimer);
+    if (!status2.enabled) return true;
+    if (!status2.remaining_generations) return false;
+    scheduleChatCredentialCheck(status2.expires_in_ms);
+    return true;
+  }
+  async function adoptSharedChatCredential() {
+    const verification = chatVerification;
+    if (!verification?.renewing) return;
+    const { signal } = verification.controller;
+    try {
+      const status2 = await api("/api/auth/chat-credential", void 0, signal);
+      if (chatVerification === verification && !signal.aborted && useChatCredentialStatus(status2)) {
+        verification.controller.abort(sharedChatCredential);
+      }
+    } catch {
+    }
+  }
+  async function requestChatCredential(controller, entry) {
+    const { signal } = controller;
+    const status2 = await api("/api/auth/chat-credential", void 0, signal);
     signal.throwIfAborted();
-    if (!config.turnstile.enabled) return;
+    if (useChatCredentialStatus(status2)) return;
+    if (chatVerification?.controller === controller) chatVerification.renewing = true;
+    if (entry) {
+      chatEntry.hidden = false;
+      showChatVerification("\u6B63\u5728\u8FDB\u884C\u4EBA\u673A\u9A8C\u8BC1\u2026");
+    } else {
+      chatTurnstile.classList.add("checking");
+      chatTurnstile.setAttribute("aria-hidden", "true");
+      chatTurnstile.hidden = false;
+      chatTurnstileRetry.hidden = true;
+    }
+    const token = await chatTurnstileToken(status2.site_key, signal);
+    signal.throwIfAborted();
+    if (!chatTurnstile.classList.contains("checking")) chatTurnstileStatus.textContent = "\u6B63\u5728\u6821\u9A8C\u2026";
+    const issued = await api("/api/auth/chat-credential", { turnstile_token: token }, signal);
+    signal.throwIfAborted();
+    scheduleChatCredentialCheck(issued.expires_in * 1e3);
+    chatCredentialUpdates.postMessage(currentSessionId);
+  }
+  function checkChatCredential() {
     if (chatVerification) return chatVerification.promise;
     const controller = new AbortController();
-    const challengeStatus = $("#chat-turnstile-status");
-    const hint = "\u8BF7\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002";
-    challengeStatus.textContent = "\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026";
-    chatTurnstile.showModal();
-    const promise = (async () => {
-      const token = await chatTurnstileToken(config.turnstile.site_key, hint, controller.signal);
-      controller.signal.throwIfAborted();
-      challengeStatus.textContent = "\u6B63\u5728\u6821\u9A8C\u2026";
-      await api("/api/auth/chat-credential", { turnstile_token: token }, controller.signal);
-      controller.signal.throwIfAborted();
-    })().finally(() => {
-      if (chatVerification?.controller !== controller) return;
-      chatVerification = void 0;
-      chatTurnstile.close();
+    const { signal } = controller;
+    const entry = Boolean(shell.hidden);
+    if (entry) $("#chat-entry-content").append(chatTurnstile);
+    const promise = requestChatCredential(controller, entry).catch((error) => {
+      if (signal.reason === sharedChatCredential) return;
+      if (!signal.aborted) {
+        if (entry) chatEntry.hidden = false;
+        showChatVerification(error instanceof TypeError ? "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\uFF0C\u8BF7\u91CD\u8BD5\u3002" : errorMessage(error), true);
+      }
+      throw error;
+    }).then(() => {
+      if (chatVerification?.controller === controller) chatTurnstile.hidden = true;
+    }).finally(() => {
+      if (chatVerification?.controller === controller) chatVerification = void 0;
     });
-    chatVerification = { controller, promise };
+    chatVerification = { controller, promise, renewing: false };
     return promise;
   }
+  function refreshChatCredential() {
+    if (currentUser && chatCredentialEnabled && !shell.hidden && !document.hidden) {
+      void checkChatCredential().catch(() => {
+      });
+    }
+  }
+  async function verifyChatForRequest(signal) {
+    signal.throwIfAborted();
+    let cancel;
+    try {
+      await new Promise((resolve, reject) => {
+        cancel = () => reject(signal.reason);
+        signal.addEventListener("abort", cancel, { once: true });
+        void checkChatCredential().then(resolve, reject);
+      });
+    } finally {
+      if (cancel) signal.removeEventListener("abort", cancel);
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    if (chatVerification?.renewing) void adoptSharedChatCredential();
+    else refreshChatCredential();
+  });
+  chatCredentialUpdates.addEventListener("message", (event) => {
+    if (currentSessionId && event.data === currentSessionId) void adoptSharedChatCredential();
+  });
+  chatTurnstileRetry.addEventListener("click", () => {
+    if (shell.hidden) void enterChat(authEpoch);
+    else void checkChatCredential().catch(() => {
+    });
+  });
   function updateAuthSubmit() {
     const challengeApplies = authMode === "login" || authMode === "register";
     $("#auth-submit").disabled = Boolean($("#auth-form").dataset.busy) || challengeApplies && (!authChallenge?.configured || !authConfig || authConfig.turnstile.enabled && !authChallenge.token);
@@ -621,8 +708,25 @@
     prompt.value = drafts.get(initialId) ?? "";
     $("#auth-form").reset();
     $("#auth-screen").hidden = true;
-    shell.hidden = false;
+    shell.hidden = true;
     updateAccountUser(user);
+    await enterChat(epoch);
+  }
+  async function enterChat(epoch) {
+    try {
+      await checkChatCredential();
+    } catch {
+      return;
+    }
+    if (epoch !== authEpoch) return;
+    chatEntry.hidden = true;
+    $("#chat-verification-inline").append(chatTurnstile);
+    shell.hidden = false;
+    const initialId = conversationIdFromUrl();
+    if (activeId !== initialId) {
+      activeId = initialId;
+      prompt.value = drafts.get(initialId) ?? "";
+    }
     render();
     resizePrompt();
     await Promise.all([refreshTokenUsage(), loadModels(), loadHistory().then(() => {
@@ -1986,13 +2090,18 @@
     const activeUnsent = matchingPendingSend(activeId);
     const uncertainSend = activeUnsent?.rejected ? void 0 : activeUnsent;
     const activeReplyAction = !activeUnsent && conversation ? matchingPendingReplyAction(conversation) : void 0;
-    prompt.disabled = !currentUser || loading2 || unloaded || creating || waiting || remote || selecting || Boolean(unanswered);
+    const verifying = Boolean(flight?.verifying);
+    prompt.disabled = !currentUser || loading2 || unloaded || creating || waiting && !verifying || remote || selecting || Boolean(unanswered);
     prompt.placeholder = loading2 || unloaded ? "\u7B49\u5F85\u5BF9\u8BDD\u52A0\u8F7D" : thinking ? "\u6B63\u5728\u601D\u8003\u2026" : creating ? "\u6B63\u5728\u521B\u5EFA\u5BF9\u8BDD\u2026" : saving ? "\u6B63\u5728\u53D1\u9001\u2026" : waiting ? "\u6B63\u5728\u7B49\u5F85\u56DE\u590D\u2026" : unanswered ? "\u91CD\u8BD5\u4E0A\u4E00\u6761\u6D88\u606F\uFF0C\u6216\u65B0\u5EFA\u5BF9\u8BDD" : "\u6709\u4EC0\u4E48\u6211\u53EF\u4EE5\u5E2E\u4F60\uFF1F";
     const chosen = selectedModel();
     sendButton.hidden = waiting;
     stopButton.hidden = !waiting;
     stopButton.disabled = Boolean(flight?.stopped || flight?.finished);
-    sendButton.disabled = prompt.disabled || !prompt.value.trim() || !chosen || Boolean(uncertainSend);
+    const replyAction = Boolean(flight?.regenerate || flight?.continueId);
+    const stopLabel = verifying ? replyAction ? "\u53D6\u6D88\u751F\u6210" : "\u53D6\u6D88\u53D1\u9001" : "\u505C\u6B62\u751F\u6210";
+    stopButton.title = stopLabel;
+    stopButton.setAttribute("aria-label", stopLabel);
+    sendButton.disabled = waiting || prompt.disabled || !prompt.value.trim() || !chosen || Boolean(uncertainSend);
     modelSelect.disabled = loading2 || unloaded || creating || selecting || !models.length;
     if (modelSelect.disabled) closeModelMenu();
     messagesElement.setAttribute("aria-busy", String(waiting || remote || loading2 || unloaded && !detailError));
@@ -2009,7 +2118,7 @@
     const error = formError || activeUnsent?.error || activeReplyAction?.error || failures.get(activeId) || (activeId === null ? createError : detailError) || modelError || historyError;
     const notice = notices.get(activeId) || "";
     status.classList.toggle("error", Boolean(error));
-    status.textContent = error || notice || (loading2 || unloaded ? "\u6B63\u5728\u52A0\u8F7D\u5BF9\u8BDD\u2026" : "") || (remote && !waiting ? "\u56DE\u590D\u4ECD\u5728\u751F\u6210\uFF0C\u5386\u53F2\u4F1A\u81EA\u52A8\u66F4\u65B0\u3002" : "") || (flight?.stopped || flight?.finished ? "\u6B63\u5728\u66F4\u65B0\u5BF9\u8BDD\u2026" : "") || (creating ? "\u6B63\u5728\u521B\u5EFA\u5BF9\u8BDD\u2026" : thinking ? "\u6B63\u5728\u601D\u8003\uFF0C\u53EF\u4EE5\u968F\u65F6\u505C\u6B62\u3002" : saving ? "\u6B63\u5728\u53D1\u9001\u6D88\u606F\u2026" : waiting ? "\u6B63\u5728\u751F\u6210\uFF0C\u53EF\u4EE5\u968F\u65F6\u505C\u6B62\u3002" : "") || (unanswered && !waiting ? "\u4E0A\u4E00\u6761\u6D88\u606F\u8FD8\u672A\u6536\u5230\u56DE\u590D\uFF0C\u53EF\u4EE5\u91CD\u8BD5\u3002" : "");
+    status.textContent = error || notice || (loading2 || unloaded ? "\u6B63\u5728\u52A0\u8F7D\u5BF9\u8BDD\u2026" : "") || (remote && !waiting ? "\u56DE\u590D\u4ECD\u5728\u751F\u6210\uFF0C\u5386\u53F2\u4F1A\u81EA\u52A8\u66F4\u65B0\u3002" : "") || (flight?.stopped || flight?.finished ? "\u6B63\u5728\u66F4\u65B0\u5BF9\u8BDD\u2026" : "") || (verifying ? replyAction ? "\u4EBA\u673A\u9A8C\u8BC1\u901A\u8FC7\u540E\u751F\u6210\u3002" : "\u4EBA\u673A\u9A8C\u8BC1\u901A\u8FC7\u540E\u53D1\u9001\u3002" : "") || (creating ? "\u6B63\u5728\u521B\u5EFA\u5BF9\u8BDD\u2026" : thinking ? "\u6B63\u5728\u601D\u8003\uFF0C\u53EF\u4EE5\u968F\u65F6\u505C\u6B62\u3002" : saving ? "\u6B63\u5728\u53D1\u9001\u6D88\u606F\u2026" : waiting ? "\u6B63\u5728\u751F\u6210\uFF0C\u53EF\u4EE5\u968F\u65F6\u505C\u6B62\u3002" : "") || (unanswered && !waiting ? "\u4E0A\u4E00\u6761\u6D88\u606F\u8FD8\u672A\u6536\u5230\u56DE\u590D\uFF0C\u53EF\u4EE5\u91CD\u8BD5\u3002" : "");
   }
   function render() {
     const conversation = currentConversation();
@@ -2290,6 +2399,10 @@
     if (!flight || flight.stopped || flight.finished) return;
     flight.stopped = true;
     updateComposer();
+    if (flight.verifying) {
+      flight.controller.abort();
+      return;
+    }
     try {
       await api("/api/chat/stop", { conversation_id: conversationId, request_id: flight.requestId }, AbortSignal.timeout(400));
     } catch {
@@ -2383,7 +2496,7 @@
     const last = messages.at(-1);
     const previousAnswer = last?.role === "assistant" ? last : void 0;
     const previous = matchingPendingReplyAction(conversation);
-    if (authConfig?.turnstile.enabled && previous && "questionId" in previous && previous.previousAssistantId === previousAnswer?.id) return requestReply(conversation, previous, true);
+    if (chatCredentialEnabled && previous && "questionId" in previous && previous.previousAssistantId === previousAnswer?.id) return requestReply(conversation, previous, true);
     const context = previousAnswer ? messages.slice(0, -1) : messages;
     if (!validateChatContext(context)) return;
     const model = selectedModel(conversation);
@@ -2415,7 +2528,7 @@
   function reconcileUnconfirmedReply(conversation, request, error, refreshed, retry) {
     if (error.code === "chat_request_in_progress") return;
     const { id } = conversation;
-    const queueRejected = !authConfig?.turnstile.enabled && error.status === 503 && error.code === "unavailable" && error.message === "\u6A21\u578B\u4EFB\u52A1\u961F\u5217\u5DF2\u6EE1\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
+    const queueRejected = !chatCredentialEnabled && error.status === 503 && error.code === "unavailable" && error.message === "\u6A21\u578B\u4EFB\u52A1\u961F\u5217\u5DF2\u6EE1\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
     const existingRequest = retry && error.status === 409 && error.code === "conflict" && error.message === "\u8BE5\u8BF7\u6C42\u5DF2\u5904\u7406\u6216\u6B63\u5728\u751F\u6210\uFF0C\u8BF7\u5237\u65B0\u5386\u53F2\u540E\u91CD\u8BD5\u3002";
     const recorded = queueRejected || existingRequest;
     const rejected = !retry && error.status !== void 0 && error.status >= 400 && error.status < 500;
@@ -2537,14 +2650,25 @@
     try {
       const { signal } = flight.controller;
       let response = await postChatRequest(requestBody, epoch, signal);
-      if (response instanceof ApiError && requiresChatCredential(response) && !flight.stopped) {
-        await verifyChatForRequest(epoch, signal);
+      for (let retries = 0; retries < 2 && response instanceof ApiError && requiresChatCredential(response) && !flight.stopped; retries++) {
+        flight.verifying = true;
+        if (activeId === id) updateComposer();
+        await verifyChatForRequest(signal);
+        flight.verifying = false;
+        if (activeId === id) updateComposer();
         response = await postChatRequest(requestBody, epoch, signal);
       }
       if (response instanceof ApiError) {
         responseError = response;
         throw response;
       }
+      const verification = chatVerification;
+      if (verification) {
+        void verification.promise.then(() => {
+          if (epoch === authEpoch) refreshChatCredential();
+        }, () => {
+        });
+      } else refreshChatCredential();
       await readEvents(response, (event, data) => {
         if (epoch !== authEpoch || !conversations.includes(conversation)) return true;
         if (event === "meta") {
@@ -2678,7 +2802,8 @@
       scheduleConversationPoll(conversation);
       const reply = flight.assistantId ? conversation.messages.find((message) => message.id === flight.assistantId) : void 0;
       if (flight.stopped && reply?.state !== "completed") {
-        notices.set(id, flight.assistantId ? "\u5DF2\u505C\u6B62\u63A5\u6536\u56DE\u590D\u3002" : "\u5DF2\u505C\u6B62\u63A5\u6536\uFF0C\u4FDD\u5B58\u72B6\u6001\u5F85\u786E\u8BA4\uFF0C\u53EF\u4F7F\u7528\u539F\u8BF7\u6C42\u91CD\u8BD5\u3002");
+        if (flight.verifying) notices.set(id, "content" in request ? "\u5DF2\u53D6\u6D88\u53D1\u9001\u3002" : "\u5DF2\u53D6\u6D88\u751F\u6210\u3002");
+        else notices.set(id, flight.assistantId ? "\u5DF2\u505C\u6B62\u63A5\u6536\u56DE\u590D\u3002" : "\u5DF2\u505C\u6B62\u63A5\u6536\uFF0C\u4FDD\u5B58\u72B6\u6001\u5F85\u786E\u8BA4\uFF0C\u53EF\u4F7F\u7528\u539F\u8BF7\u6C42\u91CD\u8BD5\u3002");
       }
       if (savedFlightError && reply?.state !== "completed" && !isGenerating(conversation) && !conversation.messages.at(-1)?.error) {
         failures.set(id, savedFlightError);
@@ -2805,7 +2930,7 @@
   });
   $("#new-chat").addEventListener("click", newConversation);
   window.addEventListener("popstate", () => {
-    if (currentUser) switchConversation(conversationIdFromUrl(), true);
+    if (currentUser && !shell.hidden) switchConversation(conversationIdFromUrl(), true);
   });
   $("#brand").addEventListener("click", (event) => {
     event.preventDefault();

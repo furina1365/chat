@@ -96,6 +96,13 @@ namespace auth
     int max_generations;
   };
 
+  struct ChatCredentialStatus
+  {
+    bool enabled = false;
+    std::chrono::milliseconds expires_in{};
+    int remaining_generations = 0;
+  };
+
   struct ChatAdmission
   {
     std::uint64_t conversation_id;

@@ -59,6 +59,12 @@ void RegisterAuthRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit,
     detail::OrdinarySessionCookie(response, config, session.token);
     response->Reply("201 Created", payload.dump());
   }));
+  route("GET", "/api/auth/chat-credential", Access::Authenticated,
+      [&auth, site_key = auth_config.turnstile.site_key](const auto &context, const auto &, const auto &response) {
+    const auto status = detail::Take(auth.GetChatCredentialStatus(context));
+    response->Reply("200 OK", detail::Json{{"enabled", status.enabled}, {"site_key", status.enabled ? site_key : ""},
+        {"expires_in_ms", status.expires_in.count()}, {"remaining_generations", status.remaining_generations}}.dump());
+  });
   router.Add("POST", "/api/auth/chat-credential", ApiHandler(auth, submit_verification, config, Access::Authenticated,
       [&auth](const auto &context, const HttpRequest &request, const auto &response) {
     auto body = detail::Body(request, {"turnstile_token"});

@@ -38,6 +38,7 @@ namespace auth
                                   const std::string &user_agent, const SessionReplacement &replacement);
     // 从 Turnstile 队列调用。核销单次挑战后才能执行受保护的操作。
     bool ChatCredentialEnabled() const;
+    Result<ChatCredentialStatus> GetChatCredentialStatus(const AuthContext &context);
     Result<ChatCredential> IssueChatCredential(const AuthContext &context, const std::string &turnstile_token);
     Status CheckChatCredential(const AuthContext &context, const ChatAdmission &admission);
     Status AdmitChat(const AuthContext &context, const ChatAdmission &admission);

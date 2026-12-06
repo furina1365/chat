@@ -123,6 +123,14 @@ namespace auth
     return Registration{std::move(user), delivery, std::move(session)}; });
   }
   bool Auth::ChatCredentialEnabled() const { return impl_->config.turnstile.enabled; }
+  Result<ChatCredentialStatus> Auth::GetChatCredentialStatus(const AuthContext &context)
+  {
+    return detail::Guard<ChatCredentialStatus>([&] {
+      if (!ChatCredentialEnabled()) return ChatCredentialStatus{};
+      return impl_->turnstile.CredentialStatus(context);
+    });
+  }
+
   Result<ChatCredential> Auth::IssueChatCredential(const AuthContext &context, const std::string &turnstile_token)
   {
     return detail::Guard<ChatCredential>([&] {

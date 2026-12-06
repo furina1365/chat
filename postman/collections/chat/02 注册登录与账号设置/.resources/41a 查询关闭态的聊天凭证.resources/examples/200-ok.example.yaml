@@ -1,0 +1,21 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: GET
+  url: '{{base_url}}/api/auth/chat-credential'
+  headers:
+  - key: Cookie
+    value: '{{cookie_a}}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {"enabled": false, "site_key": "", "expires_in_ms": 0, "remaining_generations": 0}
+order: 1000

@@ -2,7 +2,7 @@ import { $, formInput } from './dom';
 import { bindThemeToggle } from './theme';
 import { loadTurnstile } from './turnstile';
 import type { TurnstileApi } from './turnstile';
-import type { AccountView, AuthConfig, AuthenticatedSession, AuthMode, ChatRequest, Conversation, DeviceSession, GetResponses, HistoryCursor, Message, MessageView, Model, PendingContinue, PendingRegenerate, PendingReply, PendingSend, PostContracts, ReasoningEffort, ReasoningView, Registration, StreamView, TokenUsage, User } from './types';
+import type { AccountView, AuthConfig, AuthenticatedSession, AuthMode, ChatCredentialStatus, ChatRequest, Conversation, DeviceSession, GetResponses, HistoryCursor, Message, MessageView, Model, PendingContinue, PendingRegenerate, PendingReply, PendingSend, PostContracts, ReasoningEffort, ReasoningView, Registration, StreamView, TokenUsage, User } from './types';
 import type * as MarkdownRenderer from './markdown';
 
 declare global {
@@ -229,7 +229,7 @@ function handleSessionFailure(code: string | undefined) {
   if (code === 'session_changed') signedOut('登录会话已变化，请刷新页面以使用当前账号。');
   if (code === 'unauthenticated') signedOut('登录已过期，请重新登录。');
 }
-function api<P extends keyof GetResponses>(path: P): Promise<GetResponses[P]>;
+function api<P extends keyof GetResponses>(path: P, body?: undefined, signal?: AbortSignal): Promise<GetResponses[P]>;
 function api<P extends keyof PostContracts>(path: P, body: PostContracts[P]['body'], signal?: AbortSignal): Promise<PostContracts[P]['response']>;
 async function api(path: string, body?: object, signal?: AbortSignal): Promise<unknown> {
   const epoch = authEpoch;
@@ -265,24 +265,32 @@ interface AuthChallenge {
   token: string;
 }
 let authChallenge: AuthChallenge | undefined;
-const chatTurnstile = $<HTMLDialogElement>('#chat-turnstile');
-let chatVerification: { controller: AbortController; promise: Promise<void> } | undefined;
+const chatEntry = $('#chat-entry');
+const chatTurnstile = $('#chat-turnstile');
+const chatTurnstileStatus = $('#chat-turnstile-status');
+const chatTurnstileRetry = $('#chat-turnstile-retry');
+const chatCredentialUpdates = new BroadcastChannel('chat:credential');
+const sharedChatCredential = Symbol('shared chat credential');
+let chatVerification: { controller: AbortController; promise: Promise<void>; renewing: boolean } | undefined;
+let chatCredentialEnabled = false;
+let chatCredentialTimer: number | undefined;
 
-function cancelChatVerification() {
-  chatVerification?.controller.abort(new Error('已取消人机验证。'));
+function showChatVerification(message: string, retry = false) {
+  chatTurnstile.hidden = false;
+  chatTurnstile.classList.remove('checking');
+  chatTurnstile.removeAttribute('aria-hidden');
+  chatTurnstileStatus.textContent = message;
+  chatTurnstileRetry.hidden = !retry;
 }
 
 function clearChatVerification() {
-  cancelChatVerification();
+  chatVerification?.controller.abort();
   chatVerification = undefined;
-  if (chatTurnstile.open) chatTurnstile.close();
+  chatCredentialEnabled = false;
+  clearTimeout(chatCredentialTimer);
+  chatEntry.hidden = true;
+  chatTurnstile.hidden = true;
 }
-
-$('#chat-turnstile-cancel').addEventListener('click', cancelChatVerification);
-chatTurnstile.addEventListener('cancel', (event) => {
-  event.preventDefault();
-  cancelChatVerification();
-});
 
 function updateRegistrationAvailability() {
   const closed = authConfig?.registration_enabled === false;
@@ -304,7 +312,7 @@ function loadAuthConfig(refresh = false): Promise<AuthConfig> {
   return authConfigRequest;
 }
 
-async function chatTurnstileToken(siteKey: string, hint: string, signal: AbortSignal): Promise<string> {
+async function chatTurnstileToken(siteKey: string, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted();
   let turnstile: TurnstileApi | undefined;
   let widgetId: string | undefined;
@@ -320,14 +328,17 @@ async function chatTurnstileToken(siteKey: string, hint: string, signal: AbortSi
         signal.throwIfAborted();
         turnstile = widget;
         widgetId = widget.render($('#chat-turnstile-widget'), {
-          sitekey: siteKey, action: 'chat_credential', size: 'flexible', retry: 'never',
+          sitekey: siteKey, action: 'chat_credential', size: window.innerWidth < 360 ? 'compact' : 'flexible',
+          appearance: 'interaction-only', retry: 'never',
+          'before-interactive-callback': () => {
+            if (!signal.aborted) showChatVerification('请完成人机验证。');
+          },
           'refresh-expired': 'manual', 'refresh-timeout': 'manual', 'response-field': false,
           callback: resolve,
           'error-callback': () => { reject(new Error('人机验证失败，请重试。')); return true; },
           'expired-callback': () => reject(new Error('人机验证已过期，请重试。')),
           'timeout-callback': timedOut,
         });
-        $('#chat-turnstile-status').textContent = hint;
       }).catch(reject);
     });
   } finally {
@@ -337,32 +348,114 @@ async function chatTurnstileToken(siteKey: string, hint: string, signal: AbortSi
   }
 }
 
-async function verifyChatForRequest(epoch: number, signal: AbortSignal): Promise<void> {
-  const config = await loadAuthConfig(true);
-  if (epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed');
-  signal.throwIfAborted();
-  if (!config.turnstile.enabled) return;
-  if (chatVerification) return chatVerification.promise;
+function scheduleChatCredentialCheck(expiresInMs: number) {
+  clearTimeout(chatCredentialTimer);
+  chatCredentialTimer = window.setTimeout(refreshChatCredential, Math.min(expiresInMs, 2_147_483_647));
+}
 
+function useChatCredentialStatus(status: ChatCredentialStatus) {
+  chatCredentialEnabled = status.enabled;
+  clearTimeout(chatCredentialTimer);
+  if (!status.enabled) return true;
+  if (!status.remaining_generations) return false;
+  scheduleChatCredentialCheck(status.expires_in_ms);
+  return true;
+}
+
+async function adoptSharedChatCredential() {
+  const verification = chatVerification;
+  if (!verification?.renewing) return;
+  const { signal } = verification.controller;
+  try {
+    const status = await api('/api/auth/chat-credential', undefined, signal);
+    if (chatVerification === verification && !signal.aborted && useChatCredentialStatus(status)) {
+      verification.controller.abort(sharedChatCredential);
+    }
+  } catch {
+    // The current verification can continue if the shared status cannot be read.
+  }
+}
+
+async function requestChatCredential(controller: AbortController, entry: boolean) {
+  const { signal } = controller;
+  const status = await api('/api/auth/chat-credential', undefined, signal);
+  signal.throwIfAborted();
+  if (useChatCredentialStatus(status)) return;
+  if (chatVerification?.controller === controller) chatVerification.renewing = true;
+
+  if (entry) {
+    chatEntry.hidden = false;
+    showChatVerification('正在进行人机验证…');
+  } else {
+    chatTurnstile.classList.add('checking');
+    chatTurnstile.setAttribute('aria-hidden', 'true');
+    chatTurnstile.hidden = false;
+    chatTurnstileRetry.hidden = true;
+  }
+  const token = await chatTurnstileToken(status.site_key, signal);
+  signal.throwIfAborted();
+  if (!chatTurnstile.classList.contains('checking')) chatTurnstileStatus.textContent = '正在校验…';
+  const issued = await api('/api/auth/chat-credential', { turnstile_token: token }, signal);
+  signal.throwIfAborted();
+  scheduleChatCredentialCheck(issued.expires_in * 1000);
+  chatCredentialUpdates.postMessage(currentSessionId);
+}
+
+function checkChatCredential(): Promise<void> {
+  if (chatVerification) return chatVerification.promise;
   const controller = new AbortController();
-  const challengeStatus = $('#chat-turnstile-status');
-  const hint = '请完成人机验证。';
-  challengeStatus.textContent = '正在加载人机验证…';
-  chatTurnstile.showModal();
-  const promise = (async () => {
-    const token = await chatTurnstileToken(config.turnstile.site_key, hint, controller.signal);
-    controller.signal.throwIfAborted();
-    challengeStatus.textContent = '正在校验…';
-    await api('/api/auth/chat-credential', { turnstile_token: token }, controller.signal);
-    controller.signal.throwIfAborted();
-  })().finally(() => {
-    if (chatVerification?.controller !== controller) return;
-    chatVerification = undefined;
-    chatTurnstile.close();
+  const { signal } = controller;
+  const entry = Boolean(shell.hidden);
+  if (entry) $('#chat-entry-content').append(chatTurnstile);
+
+  const promise = requestChatCredential(controller, entry).catch((error) => {
+    if (signal.reason === sharedChatCredential) return;
+    if (!signal.aborted) {
+      if (entry) chatEntry.hidden = false;
+      showChatVerification(error instanceof TypeError ? '无法连接服务，请重试。' : errorMessage(error), true);
+    }
+    throw error;
+  }).then(() => {
+    if (chatVerification?.controller === controller) chatTurnstile.hidden = true;
+  }).finally(() => {
+    if (chatVerification?.controller === controller) chatVerification = undefined;
   });
-  chatVerification = { controller, promise };
+  chatVerification = { controller, promise, renewing: false };
   return promise;
 }
+
+function refreshChatCredential() {
+  if (currentUser && chatCredentialEnabled && !shell.hidden && !document.hidden) {
+    void checkChatCredential().catch(() => {});
+  }
+}
+
+async function verifyChatForRequest(signal: AbortSignal) {
+  signal.throwIfAborted();
+  let cancel: (() => void) | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      cancel = () => reject(signal.reason);
+      signal.addEventListener('abort', cancel, { once: true });
+      void checkChatCredential().then(resolve, reject);
+    });
+  } finally {
+    if (cancel) signal.removeEventListener('abort', cancel);
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (chatVerification?.renewing) void adoptSharedChatCredential();
+  else refreshChatCredential();
+});
+chatCredentialUpdates.addEventListener('message', (event) => {
+  if (currentSessionId && event.data === currentSessionId) void adoptSharedChatCredential();
+});
+chatTurnstileRetry.addEventListener('click', () => {
+  if (shell.hidden) void enterChat(authEpoch);
+  else void checkChatCredential().catch(() => {});
+});
 
 function updateAuthSubmit() {
   const challengeApplies = authMode === 'login' || authMode === 'register';
@@ -512,8 +605,24 @@ async function startSession({ user, session_id }: AuthenticatedSession) {
   activeId = initialId;
   prompt.value = drafts.get(initialId) ?? '';
   $('#auth-form').reset();
-  $('#auth-screen').hidden = true; shell.hidden = false;
+  $('#auth-screen').hidden = true;
+  shell.hidden = true;
   updateAccountUser(user);
+  await enterChat(epoch);
+}
+
+async function enterChat(epoch: number) {
+  try { await checkChatCredential(); }
+  catch { return; }
+  if (epoch !== authEpoch) return;
+  chatEntry.hidden = true;
+  $('#chat-verification-inline').append(chatTurnstile);
+  shell.hidden = false;
+  const initialId = conversationIdFromUrl();
+  if (activeId !== initialId) {
+    activeId = initialId;
+    prompt.value = drafts.get(initialId) ?? '';
+  }
   render();
   resizePrompt();
   await Promise.all([refreshTokenUsage(), loadModels(), loadHistory().then(() => {
@@ -1866,13 +1975,18 @@ function updateComposer() {
   const activeUnsent = matchingPendingSend(activeId);
   const uncertainSend = activeUnsent?.rejected ? undefined : activeUnsent;
   const activeReplyAction = !activeUnsent && conversation ? matchingPendingReplyAction(conversation) : undefined;
-  prompt.disabled = !currentUser || loading || unloaded || creating || waiting || remote || selecting || Boolean(unanswered);
+  const verifying = Boolean(flight?.verifying);
+  prompt.disabled = !currentUser || loading || unloaded || creating || (waiting && !verifying) || remote || selecting || Boolean(unanswered);
   prompt.placeholder = loading || unloaded ? '等待对话加载' : thinking ? '正在思考…' : creating ? '正在创建对话…' : saving ? '正在发送…' : waiting ? '正在等待回复…' : unanswered ? '重试上一条消息，或新建对话' : '有什么我可以帮你？';
   const chosen = selectedModel();
   sendButton.hidden = waiting;
   stopButton.hidden = !waiting;
   stopButton.disabled = Boolean(flight?.stopped || flight?.finished);
-  sendButton.disabled = prompt.disabled || !prompt.value.trim() || !chosen || Boolean(uncertainSend);
+  const replyAction = Boolean(flight?.regenerate || flight?.continueId);
+  const stopLabel = verifying ? (replyAction ? '取消生成' : '取消发送') : '停止生成';
+  stopButton.title = stopLabel;
+  stopButton.setAttribute('aria-label', stopLabel);
+  sendButton.disabled = waiting || prompt.disabled || !prompt.value.trim() || !chosen || Boolean(uncertainSend);
   modelSelect.disabled = loading || unloaded || creating || selecting || !models.length;
   if (modelSelect.disabled) closeModelMenu();
   messagesElement.setAttribute('aria-busy', String(waiting || remote || loading || (unloaded && !detailError)));
@@ -1893,6 +2007,7 @@ function updateComposer() {
   status.textContent = error || notice || (loading || unloaded ? '正在加载对话…' : '')
     || (remote && !waiting ? '回复仍在生成，历史会自动更新。' : '')
     || (flight?.stopped || flight?.finished ? '正在更新对话…' : '')
+    || (verifying ? (replyAction ? '人机验证通过后生成。' : '人机验证通过后发送。') : '')
     || (creating ? '正在创建对话…' : thinking ? '正在思考，可以随时停止。' : saving ? '正在发送消息…' : waiting ? '正在生成，可以随时停止。' : '')
     || (unanswered && !waiting ? '上一条消息还未收到回复，可以重试。' : '');
 }
@@ -2196,6 +2311,10 @@ stopButton.addEventListener('click', async () => {
   if (!flight || flight.stopped || flight.finished) return;
   flight.stopped = true;
   updateComposer();
+  if (flight.verifying) {
+    flight.controller.abort();
+    return;
+  }
   try {
     await api('/api/chat/stop', { conversation_id: conversationId, request_id: flight.requestId }, AbortSignal.timeout(400));
   } catch {
@@ -2285,7 +2404,7 @@ function regenerateReply(conversation: Conversation) {
   const last = messages.at(-1);
   const previousAnswer = last?.role === 'assistant' ? last : undefined;
   const previous = matchingPendingReplyAction(conversation);
-  if (authConfig?.turnstile.enabled && previous && 'questionId' in previous
+  if (chatCredentialEnabled && previous && 'questionId' in previous
     && previous.previousAssistantId === previousAnswer?.id) return requestReply(conversation, previous, true);
   const context = previousAnswer ? messages.slice(0, -1) : messages;
   if (!validateChatContext(context)) return;
@@ -2317,7 +2436,7 @@ function reconcileUnconfirmedReply(
   if (error.code === 'chat_request_in_progress') return;
   const { id } = conversation;
   // 开启校验时，队列拒绝会撤回历史占位。
-  const queueRejected = !authConfig?.turnstile.enabled && error.status === 503 && error.code === 'unavailable'
+  const queueRejected = !chatCredentialEnabled && error.status === 503 && error.code === 'unavailable'
     && error.message === '模型任务队列已满，请稍后重试。';
   const existingRequest = retry && error.status === 409 && error.code === 'conflict'
     && error.message === '该请求已处理或正在生成，请刷新历史后重试。';
@@ -2443,11 +2562,22 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
   try {
     const { signal } = flight.controller;
     let response = await postChatRequest(requestBody, epoch, signal);
-    if (response instanceof ApiError && requiresChatCredential(response) && !flight.stopped) {
-      await verifyChatForRequest(epoch, signal);
+    // A shared grant can be spent by another tab between the status read and the retry.
+    for (let retries = 0; retries < 2 && response instanceof ApiError && requiresChatCredential(response) && !flight.stopped; retries++) {
+      flight.verifying = true;
+      if (activeId === id) updateComposer();
+      await verifyChatForRequest(signal);
+      flight.verifying = false;
+      if (activeId === id) updateComposer();
       response = await postChatRequest(requestBody, epoch, signal);
     }
     if (response instanceof ApiError) { responseError = response; throw response; }
+    const verification = chatVerification;
+    if (verification) {
+      void verification.promise.then(() => {
+        if (epoch === authEpoch) refreshChatCredential();
+      }, () => {});
+    } else refreshChatCredential();
     await readEvents(response, (event, data) => {
       if (epoch !== authEpoch || !conversations.includes(conversation)) return true;
       if (event === 'meta') {
@@ -2567,7 +2697,8 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
     scheduleConversationPoll(conversation);
     const reply = flight.assistantId ? conversation.messages.find((message) => message.id === flight.assistantId) : undefined;
     if (flight.stopped && reply?.state !== 'completed') {
-      notices.set(id, flight.assistantId ? '已停止接收回复。' : '已停止接收，保存状态待确认，可使用原请求重试。');
+      if (flight.verifying) notices.set(id, 'content' in request ? '已取消发送。' : '已取消生成。');
+      else notices.set(id, flight.assistantId ? '已停止接收回复。' : '已停止接收，保存状态待确认，可使用原请求重试。');
     }
     if (savedFlightError && reply?.state !== 'completed' && !isGenerating(conversation) && !conversation.messages.at(-1)?.error) {
       failures.set(id, savedFlightError);
@@ -2688,7 +2819,7 @@ retryButton.addEventListener('click', () => {
 });
 $('#new-chat').addEventListener('click', newConversation);
 window.addEventListener('popstate', () => {
-  if (currentUser) switchConversation(conversationIdFromUrl(), true);
+  if (currentUser && !shell.hidden) switchConversation(conversationIdFromUrl(), true);
 });
 $('#brand').addEventListener('click', (event) => { event.preventDefault(); newConversation(); });
 $('#open-sidebar').addEventListener('click', () => {

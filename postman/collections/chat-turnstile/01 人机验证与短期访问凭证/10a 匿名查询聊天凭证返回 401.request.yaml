@@ -1,0 +1,14 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/chat-credential'
+method: GET
+headers:
+  Cookie: ''
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 401", () => pm.response.to.have.status(401));
+    pm.test("匿名拒绝返回 unauthenticated", () => pm.expect(pm.response.json().code).to.eql("unauthenticated"));
+settings:
+  disableCookies: true
+order: 10500

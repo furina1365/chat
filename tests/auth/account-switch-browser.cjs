@@ -128,7 +128,7 @@ async function draftsThroughReload(browser) {
       await releaseSession.promise;
       await route.fulfill({ response });
     }, { times: 1 });
-    const initialRequests = /\/api\/(?:conversations|models|token-usage)$/;
+    const initialRequests = /\/api\/auth\/chat-credential$/;
     await page.route(initialRequests, async (route) => {
       validating.resolve();
       await releaseValidation.promise;
@@ -140,6 +140,7 @@ async function draftsThroughReload(browser) {
       await login(switchPage, second);
       releaseSession.resolve();
       await validating.promise;
+      assert.equal(await prompt.isVisible(), false);
       assert.equal(await prompt.inputValue(), '');
     } finally {
       releaseSession.resolve();

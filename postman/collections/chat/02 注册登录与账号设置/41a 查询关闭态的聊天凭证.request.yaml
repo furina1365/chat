@@ -1,0 +1,16 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/chat-credential'
+method: GET
+headers:
+  Cookie: '{{cookie_a}}'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("关闭人机验证时没有凭证", () => {
+      pm.expect(pm.response.json()).to.eql({ enabled: false, site_key: "", expires_in_ms: 0, remaining_generations: 0 });
+    });
+settings:
+  disableCookies: true
+order: 41500

@@ -216,6 +216,33 @@ namespace auth::detail
     if (authorized.integer != 1) throw CredentialUnavailable(CHAT_NOTIFY_LOC);
   }
 
+  ChatCredentialStatus Turnstile::CredentialStatus(const AuthContext &context) const
+  {
+    static const std::string script = check_session + R"(
+      local grant,expires,remaining=unpack(redis.call('HMGET',KEYS[1],'chat_grant','chat_expires','chat_remaining'))
+      if not grant then return {0,0} end
+      expires,remaining=tonumber(expires),tonumber(remaining)
+      if not expires then return -3 end
+      if expires<=now then return {0,0} end
+      if not remaining or remaining<0 then return -3 end
+      if remaining==0 then return {0,0} end
+      return {expires-now,remaining}
+    )";
+    db::RedisReply reply;
+    const auto user = std::to_string(context.user_id);
+    try {
+      reply = db::Command(redis_, {"EVAL", script, "2", config_.session_namespace + ":" + context.session_id,
+          config_.session_namespace + ":user:" + user, user});
+    }
+    catch (const db::Error &error) { throw CredentialUnavailableFromDb(error, CHAT_NOTIFY_LOC); }
+    using Type = db::RedisReply::Type;
+    if (reply.type == Type::Integer && reply.integer == -1) throw LoggedOut();
+    if (reply.type != Type::Array || reply.elements.size() != 2 ||
+        reply.elements[0].type != Type::Integer || reply.elements[1].type != Type::Integer)
+      throw CredentialUnavailable(CHAT_NOTIFY_LOC);
+    return {true, std::chrono::milliseconds(reply.elements[0].integer), static_cast<int>(reply.elements[1].integer)};
+  }
+
   ChatCredential Turnstile::Issue(const AuthContext &context, const std::string &turnstile_token) const
   {
     const auto challenge = VerifyToken(turnstile_token, "chat_credential");

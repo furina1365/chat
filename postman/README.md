@@ -6,7 +6,7 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| [specs/chat.openapi.yaml](specs/chat.openapi.yaml) | 全部 35 个生产 HTTP 接口的 OpenAPI 3.1 机器可读契约定义 |
+| [specs/chat.openapi.yaml](specs/chat.openapi.yaml) | 全部 36 个生产 HTTP 接口的 OpenAPI 3.1 机器可读契约定义 |
 | [collections/chat/](collections/chat/) | 常规全量 v3 集合（按请求拆分 YAML、代表性 Saved Examples、`pm.test` 断言） |
 | [collections/chat-turnstile/](collections/chat-turnstile/) | 人机验证与短期访问凭证专项 v3 集合（`auth.turnstile.enabled=true`） |
 | [environments/local.environment.yaml](environments/local.environment.yaml) | 开发者本机联调默认环境（不含任何密钥） |
@@ -15,13 +15,13 @@
 
 ## 覆盖范围
 
-后端共 38 个 `/api/*` 路由（35 个生产路由 + 3 个 `server.enable_test_routes=true` 测试路由），由两套独立 v3 集合实现 38/38 全量实测覆盖：
+后端共 39 个 `/api/*` 路由（36 个生产路由 + 3 个 `server.enable_test_routes=true` 测试路由），由两套独立 v3 集合实现 39/39 全量实测覆盖：
 
 ### `collections/chat/`（`auth.turnstile.enabled=false`）
 | 文件夹 | 覆盖范围 |
 | --- | --- |
 | `01 公共路由与访问保护` | 问候/回显/内部错误测试路由、认证公开配置、首页与配置文件保护、CORS、匿名鉴权、CSRF |
-| `02 注册登录与账号设置` | 用户名与密码边界、注册登录、改用户名、密码二次验证、找回统一受理、`X-Chat-Session` 冲突、`_renewal` 续期 Cookie、`recover_session` 恢复、关闭态 `chat-credential` 拒绝 |
+| `02 注册登录与账号设置` | 用户名与密码边界、注册登录、改用户名、密码二次验证、找回统一受理、`X-Chat-Session` 冲突、`_renewal` 续期 Cookie、`recover_session` 恢复、关闭态聊天凭证状态与签发拒绝 |
 | `03 对话与参数校验` | 模型列表与思考强度、个人与全站 Token 用量、对话增改查与分页、参数/JSON/旧字段校验 |
 | `04 聊天持久化、幂等与回复版本` | JSON、SSE、默认流式、幂等重放、重新生成、分支切换、消息分页与上下文、`reasoning_effort`、截断后继续生成、主动停止在途与不存在生成、Token 用量累计 |
 | `05 账号隔离与设备会话` | 跨账号读写隔离、多设备列表与单设备撤销 |
@@ -32,13 +32,13 @@
 ### `collections/chat-turnstile/`（`auth.turnstile.enabled=true` + 模拟 Siteverify）
 | 文件夹 | 覆盖范围 |
 | --- | --- |
-| `01 人机验证与短期访问凭证` | 开启态 `/api/auth/config`、带人机验证的注册/普通登录/管理登录（含缺令牌、无效令牌与重复令牌拦截）、`POST /api/auth/chat-credential` 短期访问凭证签发、次数耗尽拦截与续签 |
+| `01 人机验证与短期访问凭证` | 开启态 `/api/auth/config`、带人机验证的注册/普通登录/管理登录（含缺令牌、无效令牌与重复令牌拦截）、短期访问凭证查询和签发、次数耗尽拦截与续签 |
 
 ## 同步维护规范（开发者与 Agent 必读）
 
 每次新增、修改或删除任意后端 HTTP 接口，必须在同一变更中同步更新以下四处并通过校验：
 1. 后端路由实现；
-2. [specs/chat.openapi.yaml](specs/chat.openapi.yaml)（35 个生产接口 Schema 与状态码）；
+2. [specs/chat.openapi.yaml](specs/chat.openapi.yaml)（36 个生产接口 Schema 与状态码）；
 3. [collections/chat/](collections/chat/) 或 [collections/chat-turnstile/](collections/chat-turnstile/)（请求 YAML、`pm.test` 断言、以及该生产接口的代表性 Saved Example）；
 4. [../docs/api.md](../docs/api.md)。
 

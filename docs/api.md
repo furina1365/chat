@@ -22,6 +22,7 @@
 | --- | --- | --- |
 | GET /api/auth/config | 无 | registration_enabled、turnstile（enabled、site_key） |
 | POST /api/auth/register | username、password，email/recover_session 可选，启用 Turnstile 时需传 turnstile_token | 201，user、session_id、email_delivery（sent / failed / not_requested），并设置普通登录 Cookie |
+| GET /api/auth/chat-credential | 无 | 200，enabled、site_key、expires_in_ms、remaining_generations |
 | POST /api/auth/chat-credential | turnstile_token | 200，expires_in（秒）、max_generations |
 | POST /api/auth/login | identifier、password，recover_session 可选，启用 Turnstile 时需传 turnstile_token | user、session_id，并设置普通登录 Cookie |
 | GET /api/auth/me | 无 | user、session_id |
@@ -55,6 +56,8 @@
 普通登录限流返回 `429 rate_limited`。可确定等待时间时，`Retry-After` 和错误提示使用同一个整数秒数，由当前阻塞重试的窗口中最长的剩余时间向上取整得到。
 
 启用 Turnstile 时，注册或普通登录成功会随新会话签发初始短期访问凭证。账号已确认创建但自动登录失败时，返回 `503 registration_session_failed`、`user` 和 `email_delivery`，用户可用新账号登录。投递失败仍可自动登录，注册时填写的邮箱需登录后验证并绑定。
+
+`GET /api/auth/chat-credential` 查询当前普通登录会话的聊天凭证状态。返回是否启用验证、公开站点密钥（关闭时为空字符串）、剩余有效期（毫秒）和可用生成次数。凭证缺失、过期、用尽或验证关闭时，后两项均为 0。此接口不会签发凭证或扣减次数。未登录返回 401 `unauthenticated`，会话绑定不匹配返回 409 `session_changed`，凭证状态暂不可用时返回 503 `chat_credential_unavailable`。
 
 `POST /api/auth/chat-credential` 要求有效登录会话，并验证新取得的 `chat_credential` 动作令牌。服务端将短期访问凭证绑定当前登录会话，有效期从签发起固定计算，同一会话的页面共用剩余次数。已有凭证仍可用时，续签返回该凭证的信息并保留剩余次数和有效期。总开关关闭时返回 `403 chat_credential_disabled`，挑战失败返回 `403 turnstile_failed`，签发服务不可用返回 `503 turnstile_unavailable`。
 
