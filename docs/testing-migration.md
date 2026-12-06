@@ -96,6 +96,7 @@
 | `auth` | `integration.auth.registration`、`integration.auth.admin_login`、`integration.auth.login`、`integration.auth.credential` 连接模拟 Siteverify 和真实 Redis，验证单次核销、短期许可、扣次和账号绑定。凭证预检期间断开连接或入队授权前收到停止请求时，验证保留额度、回滚临时历史，并允许用同一请求标识重试。扣次已执行但 Redis 回包丢失时，服务重试同一次扣次，后续仍可用足原有次数，已完成请求可免费重放。 |
 | `auth`、`notify` | `integration.auth.email`、`integration.auth.email_tls` 运行 SMTP 测试服务器，验证身份认证、发件人名称编码、投递、TLS 信任、绑定与验证码到期。`integration.auth.registration` 在 TLS SMTP 确认收信前提交账号停用或密码凭据变更，验证注册请求拒绝自动登录且不签发会话。 |
 | `db` | `integration.history.progress` 下的 `StorageIntegration` 验证实际 SQL 绑定、SQL 模式限制、事务回滚和结果大小。主动关闭测试连接验证开始事务、提交及回滚时的断连处理和连接池恢复。另验证客户端参数绑定失败后在原事务内继续写入和提交，以及行锁等待超时后复用原连接。Redis 用例验证二进制参数、启动超时、收到不支持的响应类型后恢复执行，移动连接时归还旧租约，以及连接池重连被拒绝后恢复执行。 |
+| `db` | `StorageIntegration.MySqlReportsThreadInitializationFailuresBeforeAcquireAndBegin` 在实际 MySQL 连接池上验证借用和开始事务时的线程初始化失败，随后确认连接可继续使用。`StorageIntegration.MySqlDiscardsTheLeaseWhenCommitCannotInitializeTheClientThread` 验证提交返回结果未知、故障连接被淘汰、未提交写入被回滚以及新连接可正常提交。 |
 | `db`、`auth`、`core` | `integration.db.mysql_idle` 在独立 MySQL 8.4 上验证服务端关闭空闲连接后的事务、查询和写入恢复、连接池主动淘汰，以及服务端杀掉连接后最多一次 HTTP 503。 |
 | `history` | `integration.history.progress` 下的 `HistoryIntegration` 直接写入真实 MySQL，验证序列、版本、回放、租约时长校验、过期拒绝及撤销准入后的重试。包含重新生成撤销后保留原问题与原回复、未准入的续写撤销后复用请求标识、停在原问题时只允许重试、续写拒绝错误的父消息，以及拒绝切换到形成环的回复链。 |
 | `history`、`core` | `integration.history.generation_lease` 验证长时间无输出、断开取消、跨进程接管与进程关停后保留已提交进度。 |
@@ -120,12 +121,12 @@
 | 历史 | `HistoryRequestId`、`HistoryMessage`、`HistoryValidation`、`HistoryStorage`、`HistoryAdmission`、`HistoryResults` 验证请求 ID、消息与分页边界、行映射、准入回调和错误转换。`GenerationStateTest` 和 `GenerationReplay` 验证租约边界、旧快照拒绝覆盖、终态幂等、续写资格、回滚条件和原快照恢复。 |
 | 数据库 | `ConnectionPool` 使用内存连接验证借出、归还、超时、空闲淘汰、探测失败与创建失败。`DatabaseResult`、`DatabaseError`、`MySqlArguments`、`MySqlErrors`、`RedisResults`、`RedisPool` 验证 SQL 占位、客户端选项、嵌套回包及驱动错误。非法 MySQL 连接超时值在建立连接前报告不可用。 |
 | 网络 | `Buffer`、`NetworkCodec`、`InetAddress`、`TimerQueue`、`LoopTasks`、`LoopThreads` 验证缓冲、地址、定时器、异步任务顺序、容量及线程退出。`SocketTest` 验证描述符所有权、阻塞与非阻塞回环连接、连接被拒绝及读写描述符标志失败。`SocketDeathTest` 在独立子进程验证描述符耗尽、端口复用选项不可用时继续监听，以及非阻塞设置、监听和连接失败时的处理。`TcpServerTest` 验证拒绝负数工作线程和端口冲突。`RuntimeDeathTest` 验证无法修改描述符上限时，进程仍忽略 SIGPIPE 并处理退出信号。 |
-| 通知 | `NotificationTypesTest` 验证路径、URL、时间和级别。`NotificationTypesDeathTest` 验证读取主机名失败后的实例名回退。`NotificationServiceTest` 验证通道、冷却、队列限额、汇总分组、缺少模型或路由字段时的脱敏，以及慢投递后的汇总间隔。`FeishuPayload` 和 `FeishuPayloadDeathTest` 验证卡片内容、签名与签名失败、响应码。`NotificationDeliveryDeathTest` 验证日志流损坏时投递失败仍可正常返回。 |
+| 通知 | `NotificationTypesTest` 验证路径、URL、时间和级别。`NotificationTypesDeathTest` 验证读取主机名失败后的实例名回退。`NotificationServiceTest` 验证通道、冷却、队列限额、汇总分组、缺少模型或路由字段时的脱敏，以及慢投递后的汇总间隔。`FeishuPayload` 和 `FeishuPayloadDeathTest` 验证卡片内容、签名、响应码，以及 HMAC 或 Base64 失败时的处理。`NotificationDeliveryDeathTest` 验证日志流损坏时投递失败仍可正常返回。 |
 | 额度 | `QuotaUsage` 验证 Redis 返回计数格式、额度和恢复时间。`QuotaLedger` 验证额度命令参数、并发结算失败、按原参数重试、重试期间拒绝读取与丢弃过期读取结果。 |
 
 ## 单测覆盖记录
 
-GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 253 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 254 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
@@ -139,7 +140,7 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 | http | 243/413 (58.8%) | 211/443 (47.6%) | 243/413 (58.8%) | 211/443 (47.6%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
 | net | 486/856 (56.8%) | 313/580 (54.0%) | 486/825 (58.9%) | 313/632 (49.5%) |
-| notify | 440/519 (84.8%) | 563/720 (78.2%) | 440/519 (84.8%) | 563/720 (78.2%) |
+| notify | 452/519 (87.1%) | 571/720 (79.3%) | 452/519 (87.1%) | 571/720 (79.3%) |
 | quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 136/158 (86.1%) |
 
 [集成用例覆盖归属命令](testing.md#集成用例覆盖归属)逐项运行 Proactor 集成入口，为单测未命中的源码行列出命中的集成用例，并汇总两类测试均未命中的行。

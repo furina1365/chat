@@ -17,6 +17,21 @@
 #include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
+
+namespace
+{
+thread_local bool fail_next_base64_encoding = false;
+}
+
+extern "C" int __real_EVP_EncodeBlock(unsigned char *out, const unsigned char *in, int length);
+
+extern "C" int __wrap_EVP_EncodeBlock(unsigned char *out, const unsigned char *in, int length)
+{
+  if (std::exchange(fail_next_base64_encoding, false))
+    return -1;
+  return __real_EVP_EncodeBlock(out, in, length);
+}
 
 namespace
 {
@@ -176,6 +191,33 @@ TEST(FeishuPayload, SignsWithTheTimestampAndAcceptsBothResponseCodeFields)
   EXPECT_EQ(detail::ExtractFeishuApiCode(Json{{"code", "10"}, {"StatusCode", 4}}), 4);
   EXPECT_FALSE(detail::ExtractFeishuApiCode(Json{{"code", 3.5}}));
   EXPECT_FALSE(detail::ExtractFeishuApiCode(Json{{"irrelevant", 0}}));
+}
+
+TEST(FeishuPayload, ReportsBase64FailureAndStopsNotificationDelivery)
+{
+  fail_next_base64_encoding = true;
+  try
+  {
+    detail::ComputeFeishuSignature("1709215810", "fixture-secret");
+    ADD_FAILURE() << "signing accepted an encoding error";
+  }
+  catch (const std::runtime_error &error)
+  {
+    EXPECT_STREQ(error.what(), "Feishu Base64 encoding failed");
+  }
+  EXPECT_FALSE(std::exchange(fail_next_base64_encoding, false));
+
+  ChannelConfig config;
+  config.webhook_url = "http://127.0.0.1:1/fixture";
+  config.secret = "fixture-secret";
+  const auto channel = MakeChannel(config, std::chrono::milliseconds(200), "warning");
+  ASSERT_NE(channel, nullptr);
+  const std::atomic<bool> cancel{false};
+  fail_next_base64_encoding = true;
+  EXPECT_FALSE(channel->SendAlert({}, cancel));
+  EXPECT_FALSE(std::exchange(fail_next_base64_encoding, false));
+  EXPECT_EQ(detail::ComputeFeishuSignature("1709215810", "fixture-secret"),
+            "QQs0O4s158LAPWx+ivLwqIDmQRvG1lfdyS1Ol/zKaTw=");
 }
 
 #if defined(OPENSSL_VERSION_MAJOR) && OPENSSL_VERSION_MAJOR >= 3

@@ -12,7 +12,7 @@ file(GLOB_RECURSE CHAT_UNIT_SOURCES CONFIGURE_DEPENDS "*_test.cc")
 list(FILTER CHAT_UNIT_SOURCES EXCLUDE REGEX "_integration_test\\.cc$")
 chat_test_executable(chat_unit_tests ${CHAT_UNIT_SOURCES} support/curl_call_fault.cc)
 target_link_options(chat_unit_tests PRIVATE
-  "LINKER:--wrap=curl_global_init" "LINKER:--wrap=curl_url_get")
+  "LINKER:--wrap=curl_global_init" "LINKER:--wrap=curl_url_get" "LINKER:--wrap=EVP_EncodeBlock")
 gtest_discover_tests(chat_unit_tests
   DISCOVERY_MODE POST_BUILD
   TEST_PREFIX unit.
@@ -92,6 +92,7 @@ chat_test_executable(chat_history_tests
   database/storage_integration_test.cc
   quota/ledger_integration_test.cc
 )
+target_link_options(chat_history_tests PRIVATE "LINKER:--wrap=mysql_thread_init")
 chat_python_test(integration.history.progress "integration;history;db" 150 tests.support.run_with_server
   --database-only "$<TARGET_FILE:chat_history_tests>" --gtest_filter=HistoryIntegration.*:StorageIntegration.*)
 chat_test_executable(chat_mysql_idle_tests database/mysql_idle_integration_test.cc)

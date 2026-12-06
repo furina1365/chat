@@ -4,6 +4,7 @@
 #include "net/src/common/Socket.hpp"
 
 #include <gtest/gtest.h>
+#include <mysql.h>
 
 #include <chrono>
 #include <cstdlib>
@@ -13,6 +14,20 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+
+namespace
+{
+thread_local bool fail_next_mysql_thread_init = false;
+}
+
+extern "C" decltype(mysql_thread_init()) __real_mysql_thread_init();
+
+extern "C" decltype(mysql_thread_init()) __wrap_mysql_thread_init()
+{
+  if (std::exchange(fail_next_mysql_thread_init, false))
+    return true;
+  return __real_mysql_thread_init();
+}
 
 namespace
 {
@@ -34,6 +49,18 @@ void ExpectError(const db::Result<T> &result, ErrorCode code)
   const auto *error = std::get_if<db::Error>(&result);
   ASSERT_NE(error, nullptr);
   EXPECT_EQ(error->code, code) << db::FormatDbCode(*error) << ' ' << error->message;
+}
+
+template <typename Action>
+auto WithFailedMySqlThreadInit(Action action)
+{
+  // The client caches successful initialization for the lifetime of a thread.
+  return std::async(std::launch::async, [action = std::move(action)] {
+    fail_next_mysql_thread_init = true;
+    auto result = action();
+    EXPECT_FALSE(fail_next_mysql_thread_init);
+    return result;
+  }).get();
 }
 
 std::uint64_t ConnectionId(db::MySql::Connection &connection)
@@ -218,6 +245,57 @@ TEST_F(StorageIntegration, MySqlReportsAnUnknownCommitAndReplacesTheLostConnecti
   Value(replacement.Execute("INSERT INTO fixture_commit(id) VALUES (2)"));
   Value(replacement.Commit());
   EXPECT_EQ(Value(controller.Query("SELECT id FROM fixture_commit")).values,
+            (std::vector<std::vector<std::optional<std::string>>>{{"2"}}));
+}
+
+TEST_F(StorageIntegration, MySqlReportsThreadInitializationFailuresBeforeAcquireAndBegin)
+{
+  config_.mysql.pool_size = 1;
+  db::MySql mysql(config_.mysql);
+  const auto borrowed = WithFailedMySqlThreadInit([&] { return mysql.Acquire(); });
+  ASSERT_NO_FATAL_FAILURE(ExpectError(borrowed, ErrorCode::Unavailable));
+  EXPECT_EQ(std::get<db::Error>(borrowed).native_code, 0u);
+
+  auto connection = Value(mysql.Acquire());
+  const auto id = ConnectionId(connection);
+  const auto started = WithFailedMySqlThreadInit([&] { return connection.Begin(); });
+  ASSERT_NO_FATAL_FAILURE(ExpectError(started, ErrorCode::Query));
+  EXPECT_EQ(std::get<db::Error>(started).message, "MySQL 开始事务失败");
+  ExpectError(connection.Commit(), ErrorCode::InvalidArgument);
+
+  Value(connection.Begin());
+  Value(connection.Commit());
+  EXPECT_EQ(ConnectionId(connection), id);
+}
+
+TEST_F(StorageIntegration, MySqlDiscardsTheLeaseWhenCommitCannotInitializeTheClientThread)
+{
+  config_.mysql.pool_size = 1;
+  db::MySql mysql(config_.mysql);
+  std::uint64_t previous_id = 0;
+  {
+    auto connection = Value(mysql.Acquire());
+    previous_id = ConnectionId(connection);
+    Value(connection.Execute("CREATE TABLE fixture_commit_thread(id INT PRIMARY KEY) ENGINE=InnoDB"));
+    Value(connection.Begin());
+    Value(connection.Execute("INSERT INTO fixture_commit_thread VALUES (1)"));
+
+    const auto result = WithFailedMySqlThreadInit([&] { return connection.Commit(); });
+    ASSERT_NO_FATAL_FAILURE(ExpectError(result, ErrorCode::OutcomeUnknown));
+    const auto &error = std::get<db::Error>(result);
+    EXPECT_EQ(error.native_code, 0u);
+    EXPECT_EQ(error.origin, notify::ErrorOrigin::MySql);
+    EXPECT_FALSE(error.location.Empty());
+    ExpectError(connection.Rollback(), ErrorCode::Unavailable);
+  }
+
+  auto replacement = Value(mysql.Acquire());
+  EXPECT_NE(ConnectionId(replacement), previous_id);
+  EXPECT_TRUE(Value(replacement.Query("SELECT id FROM fixture_commit_thread")).values.empty());
+  Value(replacement.Begin());
+  Value(replacement.Execute("INSERT INTO fixture_commit_thread VALUES (2)"));
+  Value(replacement.Commit());
+  EXPECT_EQ(Value(replacement.Query("SELECT id FROM fixture_commit_thread")).values,
             (std::vector<std::vector<std::optional<std::string>>>{{"2"}}));
 }
 
