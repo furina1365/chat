@@ -5,19 +5,30 @@ import DOMPurify from 'dompurify';
 import highlight from 'highlight.js/lib/common';
 import taskLists from 'markdown-it-task-lists';
 
+type WidgetPart =
+  | { marker: string; kind: 'math'; source: string; display: boolean; markup: string }
+  | { marker: string; kind: 'code'; source: string; language: string; markup: string };
+
+type WidgetRender = { prefix: string; parts: WidgetPart[] };
+type RenderEnv = { widgets?: WidgetRender };
+
+const htmlPreviewPolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'";
+
+function highlightCode(code: string, language: string) {
+  if (!language || !highlight.getLanguage(language)) return '';
+  return highlight.highlight(code, { language, ignoreIllegals: true }).value;
+}
+
 const markdown = new MarkdownIt({
   html: false,
   linkify: true,
   breaks: true,
-  highlight(code, language) {
-    if (!language || !highlight.getLanguage(language)) return '';
-    return highlight.highlight(code, { language, ignoreIllegals: true }).value;
-  },
+  highlight: highlightCode,
 }).use(taskLists).use(tex, {
   delimiters: 'all',
   mathFence: true,
-  render(source, displayMode) {
-    return katex.renderToString(source, {
+  render(source, displayMode, env) {
+    const markup = katex.renderToString(source, {
       displayMode,
       throwOnError: false,
       trust: false,
@@ -27,8 +38,29 @@ const markdown = new MarkdownIt({
       // 每个公式独立，模型定义的宏不会污染其他公式或其他会话。
       macros: {},
     });
+    const widgets = (env as RenderEnv | undefined)?.widgets;
+    if (!widgets) return markup;
+    const marker = widgets.prefix + widgets.parts.length + 'END';
+    widgets.parts.push({ marker, kind: 'math', source, display: displayMode, markup });
+    return displayMode ? `<p>${marker}</p>\n` : marker;
   },
 });
+
+for (const rule of ['fence', 'code_block'] as const) {
+  const render = markdown.renderer.rules[rule]!;
+  markdown.renderer.rules[rule] = (tokens, index, options, env, self) => {
+    const token = tokens[index]!;
+    const widgets = (env as RenderEnv | undefined)?.widgets;
+    if (!widgets || (rule === 'fence' && token.info.trim() === 'math')) {
+      return render(tokens, index, options, env, self);
+    }
+    const language = markdown.utils.unescapeAll(token.info).trim().split(/\s+/)[0]!.toLowerCase();
+    const marker = widgets.prefix + widgets.parts.length + 'END';
+    const source = token.content;
+    widgets.parts.push({ marker, kind: 'code', source, language, markup: highlightCode(source, language) });
+    return `<p>${marker}</p>\n`;
+  };
+}
 
 // 图片只接受普通网页地址或相对路径，不接受 data/file 等来源。
 const validateLink = markdown.validateLink.bind(markdown);
@@ -53,6 +85,31 @@ function svgImage(source: string): HTMLImageElement | undefined {
   // 使用图片上下文，SVG 内的样式和元素 ID 不会影响聊天页面。
   image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}`;
   return image;
+}
+
+function svgPreview(language: string, source: string) {
+  const isSvg = language === 'svg' || (['xml', ''].includes(language) && /^\s*(?:<\?xml[^?]*\?>\s*)?<svg[\s>]/i.test(source));
+  return isSvg ? svgImage(source) : undefined;
+}
+
+export function htmlPreviewDocument(source: string) {
+  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${htmlPreviewPolicy}"><meta name="viewport" content="width=device-width, initial-scale=1">${source}`;
+}
+
+export function renderForWidgets(source: string, prefix: string) {
+  const widgets: WidgetRender = { prefix, parts: [] };
+  const html = DOMPurify.sanitize(markdown.render(source, { widgets }), {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['style', 'img'],
+  });
+  return {
+    html,
+    parts: widgets.parts.map((part) => {
+      if (part.kind === 'math') return part;
+      const image = svgPreview(part.language, part.source);
+      return { ...part, svg: image?.src, alt: image?.alt };
+    }),
+  };
 }
 
 function createCodeCopy(source: string, label = '复制代码') {
@@ -93,8 +150,7 @@ function enhanceCodeBlocks(fragment: DocumentFragment) {
     const language = [...code.classList].find((name) => name.startsWith('language-'))?.slice(9).toLowerCase() || '';
     const source = code.textContent || '';
     const pre = code.parentElement!;
-    const isSvg = language === 'svg' || (['xml', ''].includes(language) && /^\s*(?:<\?xml[^?]*\?>\s*)?<svg[\s>]/i.test(source));
-    const image = isSvg ? svgImage(source) : undefined;
+    const image = svgPreview(language, source);
     if (image) {
       const figure = document.createElement('figure');
       figure.className = 'svg-artifact';
@@ -127,7 +183,7 @@ function enhanceCodeBlocks(fragment: DocumentFragment) {
           frame.setAttribute('sandbox', 'allow-scripts');
           frame.referrerPolicy = 'no-referrer';
           // 独立来源运行内联脚本，禁止访问聊天数据和加载外部资源。
-          frame.srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width, initial-scale=1">${source}`;
+          frame.srcdoc = htmlPreviewDocument(source);
           panel.append(frame);
         }
         const previewing = !pre.hidden;

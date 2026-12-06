@@ -327,6 +327,7 @@ ctest --test-dir build-proactor -L '^integration$' --output-on-failure
 | [配置与运行时参考](docs/configuration.md) | `config.json` 全部字段、默认值、范围校验、编译期选项与 HTTP/网络边界 |
 | [生产部署指南](docs/deployment.md) | MySQL 初始化与迁移、Docker Compose、Linux 二进制 + systemd、Nginx HTTPS 与多实例部署 |
 | [HTTP / SSE 接口文档](docs/api.md) | 账号、设备、管理后台、会话分支、幂等重试与 SSE 事件契约 |
+| [Qt 桌面客户端](qt-client/README.md) | 原生 Qt 6 Widgets 客户端的构建、登录与聊天 |
 | [认证架构设计](docs/auth-architecture.md) | 认证模块调用图、职责边界与安全策略设计 |
 | [测试计划与回归指南](docs/testing.md) | P0/P1/P2 测试矩阵、接口冒烟脚本与异常恢复验收 |
 | [Postman 接口回归集合](postman/README.md) | 接口回归与本地隔离验收方法 |

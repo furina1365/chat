@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Chat Qt
+Exec=chat-qt
+Icon=chat-qt
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupWMClass=Chat Qt
