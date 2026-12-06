@@ -178,6 +178,12 @@ namespace auth::detail
     return challenge_prefix_ + crypto::Hash(token);
   }
 
+  void ValidateChallengeConsumption(const db::RedisReply &reply, notify::SourceLocation location)
+  {
+    if (reply.type == db::RedisReply::Type::Nil) throw Failed();
+    if (reply.type != db::RedisReply::Type::String || reply.text != "OK") throw UnavailableRedis(location);
+  }
+
   void Turnstile::Verify(const std::string &token, const std::string &action) const
   {
     const auto challenge = VerifyToken(token, action);
@@ -185,8 +191,7 @@ namespace auth::detail
     db::RedisReply consumed;
     try { consumed = db::Command(redis_, {"SET", challenge, "1", "NX", "EX", std::to_string(challenge_lifetime_seconds)}); }
     catch (const db::Error &error) { throw UnavailableFromDb(error, CHAT_NOTIFY_LOC); }
-    if (consumed.type == db::RedisReply::Type::Nil) throw Failed();
-    if (consumed.type != db::RedisReply::Type::String || consumed.text != "OK") throw UnavailableRedis(CHAT_NOTIFY_LOC);
+    ValidateChallengeConsumption(consumed, CHAT_NOTIFY_LOC);
   }
 
   ChatCredential DecodeIssuedCredential(const db::RedisReply &issued)

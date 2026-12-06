@@ -1,5 +1,6 @@
 #include "auth/src/Siteverify.hpp"
 #include "auth/src/ChatGrant.hpp"
+#include "auth/src/Turnstile.hpp"
 #include "auth/Types.hpp"
 #include "db/Types.hpp"
 
@@ -58,6 +59,31 @@ TEST(Siteverify, ChecksTokenLengthBeforeSending)
   EXPECT_NO_THROW(auth::detail::ValidateSiteverifyToken(std::string(2048, 'x')));
   EXPECT_THROW(auth::detail::ValidateSiteverifyToken(""), auth::Error);
   EXPECT_THROW(auth::detail::ValidateSiteverifyToken(std::string(2049, 'x')), auth::Error);
+}
+
+TEST(Siteverify, DistinguishesAUsedChallengeFromAnUnexpectedRedisReply)
+{
+  using auth::detail::ValidateChallengeConsumption;
+  const notify::SourceLocation location{"fixture.cc", 1, "Verify"};
+  const db::RedisReply accepted{db::RedisReply::Type::String, "OK", 0, {}};
+  EXPECT_NO_THROW(ValidateChallengeConsumption(accepted, location));
+  ExpectGrantError([&] { ValidateChallengeConsumption({}, location); }, ErrorCode::TurnstileFailed);
+
+  const db::RedisReply unexpected{db::RedisReply::Type::String, "unexpected", 0, {}};
+  for (const auto &reply : {IntegerReply(1), unexpected})
+  {
+    try
+    {
+      ValidateChallengeConsumption(reply, location);
+      ADD_FAILURE() << "Unexpected Redis reply consumed the challenge";
+    }
+    catch (const auth::Error &error)
+    {
+      EXPECT_EQ(error.code, ErrorCode::TurnstileUnavailable);
+      EXPECT_EQ(error.origin, notify::ErrorOrigin::Redis);
+      EXPECT_EQ(error.location.line, 1);
+    }
+  }
 }
 
 TEST(Siteverify, RequiresTheExpectedHostnameAndActionOnSuccess)

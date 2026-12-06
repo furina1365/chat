@@ -107,6 +107,10 @@ TEST_F(RegistrationTest, Default)
   EXPECT_EQ(client.Get("/api/auth/config").Json(),
             json({{"registration_enabled", true}, {"turnstile", {{"enabled", false}, {"site_key", ""}}}}));
   CheckSignedIn(client, Body("registration_default"), "not_requested");
+  Session no_address;
+  auto body = Body("registration_empty_address");
+  body["email"] = "";
+  CheckSignedIn(no_address, body, "not_requested");
   EXPECT_TRUE(Fixture("state").at("tokens").empty());
 }
 

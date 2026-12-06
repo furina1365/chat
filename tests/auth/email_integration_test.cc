@@ -182,6 +182,28 @@ TEST(EmailHttp, PasswordResetAcknowledgesUnknownAddressesAndInvalidatesOldSessio
       {{"identifier", email}, {"password", "updated email password"}}).status, 200);
 }
 
+TEST(EmailHttp, DeliversAChangeNoticeToTheBoundAddressAndRevokesTheOldSession)
+{
+  Session owner;
+  const std::string recipient = "password-notice@example.test";
+  const std::string new_password = "password after sending a change notice";
+  Register(owner, "email_change_notice");
+  Verify(owner);
+  ASSERT_EQ(Send(owner, recipient).status, 200);
+  ASSERT_EQ(Bind(owner, recipient, Code(recipient)).status, 200);
+
+  ASSERT_EQ(owner.Post("/api/auth/password", {{"old_password", password}, {"new_password", new_password}}).status, 200);
+  Error(owner.Get("/api/auth/me"), 401, "unauthenticated");
+  const char *root = std::getenv("CHAT_TEST_SMTP_INBOX");
+  ASSERT_NE(root, nullptr);
+  std::ifstream file(std::filesystem::path(root) / recipient);
+  ASSERT_TRUE(file.is_open());
+  const std::string mail{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  EXPECT_NE(mail.find("\r\nSubject: Password changed\r\n"), mail.npos);
+  EXPECT_NE(mail.find("\r\nTo: <" + recipient + ">\r\n"), mail.npos);
+  EXPECT_EQ(mail.find(new_password), mail.npos);
+}
+
 TEST(EmailTlsHttp, UntrustedCertificateFailsDeliveryWithoutBindingTheAddress)
 {
   Session client;

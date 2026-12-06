@@ -4,16 +4,15 @@ import argparse
 from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
-import socket
 import subprocess
 import tempfile
 
 from tests.support.databases import HOST, start_databases
-from tests.support.http import model_config, server_config, server_process, wait_for_listener
+from tests.support.http import model_config, reserved_server_port, server_config, server_process, wait_for_listener
 
 
 @contextmanager
-def proxy(nginx, root, http_port, https_port, http_backend, https_backend):
+def proxy(nginx, root, http_port, https_port, http_backend, https_backend, *, release_ports):
     certificate = root / "certificate.pem"
     key = root / "key.pem"
     subprocess.run(
@@ -58,6 +57,7 @@ def proxy(nginx, root, http_port, https_port, http_backend, https_backend):
       }}
     """, encoding="utf-8")
     with tempfile.TemporaryFile(mode="w+t") as log:
+        release_ports()
         with subprocess.Popen([nginx, "-p", str(root), "-c", str(config)], stdout=log,
                               stderr=subprocess.STDOUT) as child:
             try:
@@ -75,13 +75,6 @@ def proxy(nginx, root, http_port, https_port, http_backend, https_backend):
                         child.kill()
 
 
-def port_pair():
-    with socket.socket() as a, socket.socket() as b:
-        a.bind((HOST, 0))
-        b.bind((HOST, 0))
-        return a.getsockname()[1], b.getsockname()[1]
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", type=Path, required=True)
@@ -90,7 +83,9 @@ def main():
     args = parser.parse_args()
     with ExitStack() as stack:
         databases = start_databases(stack)
-        http_port, https_port = port_pair()
+        reserved_ports = stack.enter_context(ExitStack())
+        http_port = reserved_ports.enter_context(reserved_server_port())
+        https_port = reserved_ports.enter_context(reserved_server_port())
         allowed_origin = f"https://allowed.example.test:{https_port}"
         ports = []
         for secure in (False, True):
@@ -102,7 +97,8 @@ def main():
             wait_for_listener(port, child)
             ports.append(port)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="chat-nginx-browser-")))
-        stack.enter_context(proxy(args.nginx.resolve(), root, http_port, https_port, *ports))
+        stack.enter_context(proxy(args.nginx.resolve(), root, http_port, https_port, *ports,
+                                  release_ports=reserved_ports.close))
         subprocess.run(["node", Path(__file__).with_name("proxy-origin-browser.cjs"), args.chromium,
                         str(http_port), str(https_port)], check=True, timeout=60)
         observed = [json.loads(line) for line in (root / "access.log").read_text().splitlines()]

@@ -1,6 +1,7 @@
 #include "ServerConfig.hpp"
 #include "ai/ModelManager.hpp"
 #include "auth/Auth.hpp"
+#include "auth/src/Support.hpp"
 #include "core/src/Api.hpp"
 #include "core/src/ChatRoutes.hpp"
 #include "db/src/Support.hpp"
@@ -235,7 +236,7 @@ TEST(ChatHttp, RecordsFailedGenerationAndReportsAnUnexpectedResponseWakeError)
   EXPECT_EQ(event.http_status, 500);
 }
 
-TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsBeforeModelAdmission)
+TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsAtEitherQuotaCheck)
 {
   const auto config = FixtureConfig();
   db::MySql mysql(config.mysql);
@@ -243,46 +244,68 @@ TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsBeforeModelAdmission)
   auth::Auth auth(mysql, redis, config.auth);
   history::History history(mysql, config.generation_lease);
   const ai::ModelManager models(std::getenv("CHAT_TEST_CONFIG"));
-  const auto response = std::make_shared<HttpResponse>();
-  HttpResponseTestPeer::SetWake(*response);
-  const auto quota = quota::LedgerTestPeer::Create([&](const auto &args) {
-    HttpResponseTestPeer::Cancel(*response);
-    return db::Command(redis, args);
-  }, nullptr, config.auth.key_namespace + ":token-quota", config.personal_token_quota, config.site_token_quota);
   chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins,
                             config.auth.session_idle_timeout};
-  HttpRouter router;
-  chat::RegisterChatRoutes(router, auth, history, models, quota,
-      [](auto run) { run(); return true; },
-      [](auto, auto, const auto &, bool) {
-        ADD_FAILURE() << "A request cancelled before admission reached the model queue";
-        return false;
-      }, http);
-
   Session user;
-  const auto registration = Register(user, "chat_cancel_before_admission");
+  const auto registration = Register(user, "chat_cancel_at_quota");
   ASSERT_EQ(registration.status, 201) << registration.body;
-  const auto created = user.Post("/api/conversations", {{"title", "Cancelled before admission"}});
-  ASSERT_EQ(created.status, 201) << created.body;
-  const auto id = created.Json().at("conversation").at("id").get<std::string>();
   const auto cookie = registration.Header("Set-Cookie");
-  const json body{{"conversation_id", id}, {"request_id", "cancelled-before-admission"}, {"content", "question"},
-                  {"provider", "local-test"}, {"model", "fixture"}, {"stream", true}};
-  router({"POST", "/api/chat", body.dump(),
-          {{"x-chat-request", "1"}, {"content-type", "application/json"},
-           {"cookie", cookie.substr(0, cookie.find(';'))}}}, response);
+  for (bool during_worker : {false, true})
+  {
+    SCOPED_TRACE(during_worker);
+    const auto response = std::make_shared<HttpResponse>();
+    HttpResponseTestPeer::SetWake(*response);
+    bool scheduled = false;
+    unsigned reads = 0;
+    const auto quota = quota::LedgerTestPeer::Create([&](const auto &args) {
+      ++reads;
+      if (!during_worker || scheduled)
+        HttpResponseTestPeer::Cancel(*response);
+      if (scheduled)
+        throw db::Error{db::ErrorCode::Unavailable, "quota fixture lost Redis"};
+      return db::Command(redis, args);
+    }, nullptr, config.auth.key_namespace + ":token-quota", config.personal_token_quota, config.site_token_quota);
 
-  EXPECT_TRUE(response->cancelToken()->load());
-  EXPECT_TRUE(HttpResponseTestPeer::Output(*response).empty());
-  const auto stored = user.Get("/api/conversation?id=" + id);
-  ASSERT_EQ(stored.status, 200) << stored.body;
-  const auto view = stored.Json();
-  EXPECT_TRUE(view.at("conversation").at("active_message_id").is_null());
-  ASSERT_EQ(view.at("messages").size(), 2u);
-  const auto &reply = view.at("messages").back();
-  EXPECT_EQ(reply.at("state"), "interrupted");
-  EXPECT_EQ(reply.at("error"), "客户端连接已断开，生成已中断。");
-  EXPECT_EQ(reply.at("content"), "");
+    HttpRouter router;
+    chat::RegisterChatRoutes(router, auth, history, models, quota,
+        [](auto run) { run(); return true; },
+        [&](auto run, auto authorize, const auto &stream_response, bool stream) {
+          EXPECT_TRUE(during_worker);
+          EXPECT_FALSE(authorize);
+          EXPECT_TRUE(stream);
+          scheduled = true;
+          stream_response->StartStream();
+          run();
+          return true;
+        }, http);
+
+    const auto created = user.Post("/api/conversations", {{"title", "Cancelled during quota check"}});
+    ASSERT_EQ(created.status, 201) << created.body;
+    const auto id = created.Json().at("conversation").at("id").get<std::string>();
+    const json body{{"conversation_id", id}, {"request_id", "cancelled-at-quota"}, {"content", "question"},
+                    {"provider", "local-test"}, {"model", "fixture"}, {"stream", true}};
+    router({"POST", "/api/chat", body.dump(),
+            {{"x-chat-request", "1"}, {"content-type", "application/json"},
+             {"cookie", cookie.substr(0, cookie.find(';'))}}}, response);
+
+    EXPECT_EQ(scheduled, during_worker);
+    EXPECT_EQ(reads, during_worker ? 2u : 1u);
+    EXPECT_TRUE(response->cancelToken()->load());
+    const auto wire = HttpResponseTestPeer::Output(*response);
+    if (during_worker)
+      EXPECT_EQ(wire.find("token_usage_unavailable"), wire.npos);
+    else
+      EXPECT_TRUE(wire.empty());
+    const auto stored = user.Get("/api/conversation?id=" + id);
+    ASSERT_EQ(stored.status, 200) << stored.body;
+    const auto view = stored.Json();
+    EXPECT_TRUE(view.at("conversation").at("active_message_id").is_null());
+    ASSERT_EQ(view.at("messages").size(), 2u);
+    const auto &reply = view.at("messages").back();
+    EXPECT_EQ(reply.at("state"), "interrupted");
+    EXPECT_EQ(reply.at("error"), "客户端连接已断开，生成已中断。");
+    EXPECT_EQ(reply.at("content"), "");
+  }
 }
 
 class AdminHttp : public testing::Test
@@ -345,6 +368,14 @@ TEST_F(AdminHttp, AdminOperationsRecheckTheCurrentGrantAndTheAccountType)
   const auto authenticated = service.AuthenticateAdmin(ticket->token);
   const auto *context = std::get_if<auth::AuthContext>(&authenticated);
   ASSERT_NE(context, nullptr);
+  EXPECT_TRUE(std::holds_alternative<auth::UserPage>(service.ListUsers(*context)));
+
+  auto disabled_config = config.auth;
+  disabled_config.admin_password_hash.clear();
+  auth::Auth disabled(mysql, redis, disabled_config);
+  const auto disabled_grant = disabled.ListUsers(*context);
+  ASSERT_TRUE(std::holds_alternative<auth::Error>(disabled_grant));
+  EXPECT_EQ(std::get<auth::Error>(disabled_grant).code, auth::ErrorCode::Unauthenticated);
   EXPECT_TRUE(std::holds_alternative<auth::UserPage>(service.ListUsers(*context)));
 
   auto ordinary = *context;
@@ -676,10 +707,19 @@ TEST(AccountHttp, PasswordChangeInvalidatesAllSessionsAndVerificationIsDeviceSco
   EXPECT_GT(verified.Json().at("expires_in").get<int>(), 0);
   ExpectError(other.Post("/api/auth/email/unbind", json::object()), 403, "reauthentication_required");
 
+  const std::string current_password = "password with a refreshed account hash";
+  db::MySql mysql(FixtureConfig().mysql);
+  auto connection = db::Take(mysql.Acquire());
+  ASSERT_EQ(db::Take(connection.Execute("UPDATE users SET password_hash=? WHERE username=?",
+                                        {auth::detail::PasswordHash(current_password), "changing_password"})).affected_rows, 1u);
+  EXPECT_EQ(owner.Get("/api/auth/me").status, 200);
+  ExpectError(owner.Post("/api/auth/email/unbind", json::object()), 403, "reauthentication_required");
+  ASSERT_EQ(owner.Post("/api/auth/password/verify", {{"password", current_password}}).status, 200);
+
   const std::string new_password = "a newly configured password";
   ExpectError(owner.Post("/api/auth/password", {{"old_password", "wrong password"}, {"new_password", new_password}}),
               401, "invalid_credentials");
-  const auto changed = owner.Post("/api/auth/password", {{"old_password", password}, {"new_password", new_password}});
+  const auto changed = owner.Post("/api/auth/password", {{"old_password", current_password}, {"new_password", new_password}});
   ASSERT_EQ(changed.status, 200) << changed.body;
   ExpectError(owner.Get("/api/auth/me"), 401, "unauthenticated");
   ExpectError(other.Get("/api/auth/me"), 401, "unauthenticated");

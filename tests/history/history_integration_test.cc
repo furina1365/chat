@@ -388,6 +388,7 @@ TEST_F(HistoryIntegration, AReplyWithACyclicDescendantChainCannotBecomeCurrent)
                 {followup.message_id, conversation, original.message_id}).affected_rows, 1u);
 
   ExpectError(history_->SelectReply(user_, conversation, original.message_id), ErrorCode::InvalidRequest);
+  ExpectError(history_->Context(user_, conversation, original.message_id), ErrorCode::InvalidRequest);
   const auto view = Value(history_->GetView(user_, conversation));
   EXPECT_EQ(view.conversation.current_message_id, replacement.message_id);
   ASSERT_EQ(view.messages.size(), 2u);
@@ -433,16 +434,24 @@ TEST_F(HistoryIntegration, RestoredContinuationReplaysTheOriginalReplyAndReusesI
   ExpectSnapshot(original, 1, MessageState::Completed, "Prefix", "Reason");
   EXPECT_FALSE(Value(history_->Get(user_, conversation)).active_message_id);
 
-  const auto retry = Value(history_->Continue(user_, conversation, original.message_id, original.generation_id,
-                                             "continue", accept_prefix,
-      [](const GenerationModel &, const std::string &, bool already_admitted) {
-        EXPECT_TRUE(already_admitted);
-        return true;
-      }));
+  const auto retry_admitted = [&] {
+    return Value(history_->Continue(user_, conversation, original.message_id, original.generation_id,
+                                   "continue", accept_prefix,
+        [](const GenerationModel &, const std::string &, bool already_admitted) {
+          EXPECT_TRUE(already_admitted);
+          return true;
+        }));
+  };
+  const auto retry = retry_admitted();
   EXPECT_TRUE(retry.created);
-  const auto retry_generation = Ref(conversation, retry);
-  Value(history_->Finish(retry_generation, {1, MessageState::Completed, "Prefix suffix", "Reason more", "stop", ""}));
-  ExpectSnapshot(retry_generation, 1, MessageState::Completed, "Prefix suffix", "Reason more");
+  Value(history_->RestoreUnstartedContinuation(Ref(conversation, retry), retry, 0, false));
+  ExpectSnapshot(original, 1, MessageState::Completed, "Prefix", "Reason");
+  const auto final_retry = retry_admitted();
+  EXPECT_TRUE(final_retry.created);
+  EXPECT_EQ(final_retry.assistant_message.id, original.message_id);
+  const auto final_generation = Ref(conversation, final_retry);
+  Value(history_->Finish(final_generation, {1, MessageState::Completed, "Prefix suffix", "Reason more", "stop", ""}));
+  ExpectSnapshot(final_generation, 1, MessageState::Completed, "Prefix suffix", "Reason more");
   const auto replay = Value(history_->BeginTurn(user_, conversation, "original", "Question", model_));
   EXPECT_FALSE(replay.created);
   EXPECT_EQ(replay.assistant_message.id, original.message_id);

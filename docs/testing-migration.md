@@ -132,7 +132,7 @@
 
 ## 单测覆盖记录
 
-GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 265 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+在 `2aef0da`，GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 265 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
@@ -195,6 +195,8 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `ChatWorkers.SkipsCancelledJobsOnBothTheNormalAndDisconnectWorkers` 固定关停与取队列任务交错时的取消状态，验证普通工作线程和断线清理线程均跳过已取消的任务，继续执行下一项。
 - `HistoryIntegration.ConversationsAndMessagesArePaginatedAndOnlyVisibleToTheirOwner` 验证禁止续租用户消息并允许续租同一轮的助手回复。`StorageIntegration.MySqlBindsValuesAndReportsSqlErrorsWithoutChangingData` 验证没有结果集的 SQL 返回空行集合，随后仍可读取同一连接的会话变量。
 - `StorageIntegration.MySqlDiscardsTheConnectionWhenRollbackFails` 验证失效租约拒绝读写和开始新事务，提交返回结果未知。归还失效租约后，连接池发放不同的可用连接。
+- `HistoryIntegration` 验证沿父消息回溯时拒绝环，并验证已扣次的续写再次回滚后仍保留扣次记录。`ChatHttp.RecordsInterruptionWhenTheClientCancelsAtEitherQuotaCheck` 验证准入前取消，以及模型工作线程读额度遇到 Redis 错误时客户端同时断开，两者均保存中断状态。
+- `integration.core.api` 验证账户密码哈希发生变化时旧验证证明失效。`integration.auth.admin_accounts` 验证移除管理密码后已有管理会话无法调用管理操作。`integration.auth.email` 验证已绑定邮箱收到密码修改通知，旧会话失效。`Siteverify.DistinguishesAUsedChallengeFromAnUnexpectedRedisReply` 验证 Redis 核销的成功、已使用和无效回复。
 - `SendStartupFailure` 和 `MakeChannel` 对同一份只读配置使用相同的 `Enabled()` 条件。配置启用后，`MakeChannel` 返回一个通道或抛异常，空通道返回只在未启用配置时发生。
 - Redis 会话续期、列表读取和设备撤销的命令错误已有 `integration.notify.infra`。其余运行时失败和可独立测试业务分支仍需逐项核对。
 - #101 的逐行和可达业务分支验收尚未完成。
