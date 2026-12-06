@@ -3,11 +3,13 @@
 #include "auth/Types.hpp"
 #include <string>
 
-namespace db { class Redis; }
+namespace db { class Redis; struct RedisReply; }
 namespace auth { struct Config; }
 
 namespace auth::detail
 {
+  void ValidateChallengeConsumption(const db::RedisReply &reply, notify::SourceLocation location);
+
   class Turnstile
   {
   public:

@@ -32,9 +32,9 @@ TCP 接入 -> HttpConnection::HandleBusiness / HttpParser::Feed (backend/http/sr
 
 ## 验收步骤
 
-在允许 `io_uring` 的 Linux 主机按测试手册构建两套 Release `server`，用 `python3 scripts/test-sse-idle-timeout.py --reactor build-reactor/server --proactor build-proactor/server` 跑全量矩阵。脚本为本次运行启动 Docker MySQL、Redis 和本地模拟模型，从实际 `server` 入口注册账号、建会话和发请求。两个后端分别使用 2 个 I/O 线程、2 个业务线程和 6 个模型线程。[测试手册](../testing.md#91-sse-空闲超时回归) · [回归脚本](../../scripts/test-sse-idle-timeout.py)
+在允许 `io_uring` 的 Linux 主机按测试手册构建两套包含测试的 Release 构建。在 `build-reactor` 和 `build-proactor` 分别执行 `ctest --test-dir <构建目录> -R '^integration\.net\.sse_idle$' --no-tests=error --output-on-failure`。用例通过实际服务入口注册账号、建会话和发请求，使用本机测试数据库与模拟模型。两个后端分别使用 2 个 I/O 线程、2 个业务线程和 9 个模型线程。[测试手册](../testing.md#9-自动化组织与验收标准)
 
-红例用独立的临时二进制，每组都在两个后端运行。可在临时源码副本中做同样的改动，分别构建后把两个二进制传给同一脚本。
+红例用独立的临时二进制，每组都在两个后端运行。在临时源码副本中构建后，可按测试手册用 `python3 -m tests.net.sse_idle_fixture` 和下表的 `--case` 参数运行对应场景。
 
 | 对照修改 | 选跑参数 | 两个后端的退出情况 |
 | --- | --- | --- |
@@ -74,7 +74,7 @@ python3 scripts/test-sse-idle-timeout.py \
 
 ## MR #6 审查修订
 
-审查基线 `7502f1f`。`Chat.stream` 从回环 HTTP 套接字读响应，解析分块的同时拼接 SSE 事件，读完整的尾部才算响应正常结束。测试入口调用 `server --network-backend`，匹配 CMake 给网络代码使用的同一个宏，再启动数据库和服务。`chat_server` 给子进程的代理排除列表补入回环地址。[回归脚本](../../scripts/test-sse-idle-timeout.py) · [服务入口](../../backend/main.cc#L7) · [后端编译配置](../../CMakeLists.txt#L56)
+审查基线 `7502f1f`。`Chat.stream` 从回环 HTTP 套接字读响应，解析分块的同时拼接 SSE 事件，读完整的尾部才算响应正常结束。测试入口调用 `server --network-backend`，匹配 CMake 给网络代码使用的同一个宏，再启动数据库和服务。`chat_server` 给子进程的代理排除列表补入回环地址。[回归脚本](https://github.com/furina1365/chat/blob/da701fabf3d70207e727d47ce606d5be6cd60be8/scripts/test-sse-idle-timeout.py) · [服务入口](../../backend/main.cc#L7) · [后端编译配置](../../CMakeLists.txt#L56)
 
 | 因素 | 场景 | 验收点 | 红 → 绿 |
 | --- | --- | --- | --- |
@@ -84,7 +84,7 @@ python3 scripts/test-sse-idle-timeout.py \
 | 后端身份 | 同一文件、不同路径的 Reactor 副本、两个参数对调、旧版二进制、正确的两套构建 | 错误输入在启动依赖前退出，正确输入按真实后端运行 | Reactor 副本被当成 Proactor 通过 → 四种错误输入均退出 2，正确构建通过 |
 | 脚本权限 | Git 中的脚本权限为 `100644` | 文档命令可创建、生成并验证临时技能 | 三个直接执行命令退出 126 → 用 `python3` 均退出 0 |
 
-`python3 scripts/test-sse-http-framing.py -v` 的 3 个测试通过，包含 5 种截断尾部。随后按测试手册重编两套 Release 二进制并跑全量，14 项通过。全量运行的 `http_proxy` 指向本机记录代理，`no_proxy=localhost,.example.invalid`。仅提供 `NO_PROXY` 的独立验证选跑模型超时，两套后端均通过。两次运行的代理记录均为 0。技能命令在 `git archive` 导出的脚本上依次创建临时技能、生成 `agents/openai.yaml` 并验证技能结构。[分块测试](../../scripts/test-sse-http-framing.py) · [回归命令](../testing.md#91-sse-空闲超时回归)
+`python3 scripts/test-sse-http-framing.py -v` 的 3 个测试通过，包含 5 种截断尾部。随后按测试手册重编两套 Release 二进制并跑全量，14 项通过。全量运行的 `http_proxy` 指向本机记录代理，`no_proxy=localhost,.example.invalid`。仅提供 `NO_PROXY` 的独立验证选跑模型超时，两套后端均通过。两次运行的代理记录均为 0。技能命令在 `git archive` 导出的脚本上依次创建临时技能、生成 `agents/openai.yaml` 并验证技能结构。[分块测试](https://github.com/furina1365/chat/blob/da701fabf3d70207e727d47ce606d5be6cd60be8/scripts/test-sse-http-framing.py) · [回归命令](../testing.md#9-自动化组织与验收标准)
 
 ## 使用的技能
 

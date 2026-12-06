@@ -27,9 +27,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from postman_support import PostmanCliError, find_postman_cli, load_run_summary  # noqa: E402
-from regression_databases import HOST, MYSQL_USER, start_databases  # noqa: E402
+from tests.support.databases import HOST, MYSQL_USER, start_databases  # noqa: E402
 
 TURNSTILE_SITE_KEY = "test-site-key"
 TURNSTILE_SECRET = "test-turnstile-secret"

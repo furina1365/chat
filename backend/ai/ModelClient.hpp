@@ -46,6 +46,8 @@ namespace ai
     const ModelConfig config_;
 
   private:
+    friend class ModelProtocolTestPeer;
+
     Result<ChatResponse> Call(const ChatRequest &request, const TextSink *sink,
                               const CancelToken &cancel, const TextSink *reasoning_sink = nullptr) const;
     const std::string api_key_;

@@ -25,6 +25,7 @@ public:
 
 private:
   friend class HttpConnection;
+  friend class HttpResponseTestPeer;
   enum class Frame { Data, StreamStart, Final };
   void SetKeepAlive(bool keep_alive);
   bool IsStreamingActive() const;

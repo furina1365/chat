@@ -142,7 +142,8 @@ flowchart TB
 │   ├── index.html / admin.html
 │   ├── src/                   # TypeScript 源码、样式与编译产物
 │   └── vendor/                # 本地打包的 Markdown / KaTeX / 高亮 / DOMPurify 资源
-├── scripts/                   # 管理员密码设置脚本与 Python 回归测试套件
+├── scripts/                   # 管理员密码、迁移和打包工具
+├── tests/                     # 按功能组织的 CTest 用例与测试设施
 ├── postman/                   # Postman 接口回归集合
 ├── docs/                      # 配置、部署、API、认证架构与测试文档
 ├── CMakeLists.txt             # C++17 构建与 FetchContent 依赖校验
@@ -300,39 +301,22 @@ npm run build       # 类型检查 + 打包浏览器脚本与 vendor 资源
 
 ### 自动化回归测试
 
-仓库提供 HTTP/SSE、鉴权、历史与续写、Token 额度和 Webhook 通知的 Python 回归脚本，以及包含 146 个请求的 Postman 集合。集成回归优先使用本机 MySQL 和 Redis，并可回退到常驻测试容器。[数据库准备步骤](docs/testing.md#python-回归的数据库依赖)
+启用测试构建后，CTest 提供 GoogleTest 单元测试、后端集成、浏览器、数据库隔离和发布检查的入口。Ubuntu 安装 `libgtest-dev` 和 Python 3，常规服务构建仍使用原命令。
 
 ```bash
-# HTTP 分块 / SSE 分帧单元测试
-python3 scripts/test-sse-http-framing.py -v
+cmake -S . -B build-reactor -DNET_BACKEND=reactor -DCHAT_BUILD_TESTS=ON \
+  -DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON
+cmake --build build-reactor --parallel 4
+ctest --test-dir build-reactor -L '^unit$' --output-on-failure
+ctest --test-dir build-reactor -L '^integration$' --output-on-failure
 
-# 双后端（Reactor + Proactor）集成回归
-python3 scripts/test-server-safe-defaults.py \
-  --reactor ./build-reactor/server \
-  --proactor ./build-proactor/server
-
-python3 scripts/test-sse-idle-timeout.py \
-  --reactor ./build-reactor/server \
-  --proactor ./build-proactor/server
-
-python3 scripts/test-client-disconnect-cancel.py \
-  --reactor ./build-reactor/server \
-  --proactor ./build-proactor/server
-
-python3 scripts/test-generation-lease.py \
-  --reactor ./build-reactor/server \
-  --proactor ./build-proactor/server
-
-python3 scripts/test-continue-reply.py \
-  --reactor ./build-reactor/server \
-  --proactor ./build-proactor/server
-
-python3 scripts/test-webhook-notifications.py \
-  --reactor ./build-reactor/server \
-  --proactor ./build-proactor/server
+cmake -S . -B build-proactor -DNET_BACKEND=proactor -DCHAT_BUILD_TESTS=ON \
+  -DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON
+cmake --build build-proactor --parallel 4
+ctest --test-dir build-proactor -L '^integration$' --output-on-failure
 ```
 
-完整测试矩阵、通知与周期汇总回归，以及 Postman 运行说明。[测试文档](docs/testing.md) · [通知回归](docs/testing.md#912-线上分级通知与周期汇总回归) · [Postman 回归说明](postman/README.md)
+后端集成优先使用本机 MySQL 和 Redis，可回退到复用的隔离测试容器。测试数据库、浏览器依赖、覆盖率和旧用例对应关系见测试文档。 [测试文档](docs/testing.md#9-自动化组织与验收标准) · [测试数据库](docs/testing.md#测试数据库) · [Postman 回归](postman/README.md) · [仓库测试指南](docs/agents/testing.md)
 
 ---
 

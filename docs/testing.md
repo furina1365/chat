@@ -251,11 +251,11 @@ CHAT-19 需要直接调用 `History::SaveProgress` / `History::Finish` 的测试
 执行问候、回显或依赖它们的 HTTP 解析用例前，在隔离环境中设置 `server.enable_test_routes=true` 并重启。默认关闭和配置校验使用以下回归脚本验证。
 
 ```bash
-python3 scripts/test-server-safe-defaults.py \
-  --reactor build-reactor/server --proactor build-proactor/server
+ctest --test-dir build-reactor -R '^integration\.http\.safe_defaults$' --output-on-failure
+ctest --test-dir build-proactor -R '^integration\.http\.safe_defaults$' --output-on-failure
 ```
 
-脚本需要 Linux、`ss` 和[回归数据库依赖](#python-回归的数据库依赖)。它分别核对两种后端的实际监听地址、回环访问、显式监听配置与测试路由开关。同机 Nginx 的部署验收保持默认监听地址，经代理请求 `/` 并确认首页返回 200。
+脚本需要 Linux、`ss` 和[回归数据库依赖](#测试数据库)。它分别核对两种后端的实际监听地址、回环访问、显式监听配置与测试路由开关。同机 Nginx 的部署验收保持默认监听地址，经代理请求 `/` 并确认首页返回 200。
 
 | 编号 | 优先级 | 操作与输入 | 预期结果 |
 | --- | --- | --- | --- |
@@ -323,22 +323,84 @@ python3 scripts/test-server-safe-defaults.py \
 
 ## 9. 自动化组织与验收标准
 
-当前 CMake 构建 `server`，前端 npm 提供 `typecheck` 严格类型检查和 `build` 资源构建命令（`vendor` 为兼容别名）。开发机上的 `checks/`、`test/`、`tests/` 受 `.gitignore` 排除；新环境先使用第 3 节和表中步骤执行。
+测试源代码按功能组织在 `tests/`。GoogleTest 单测和后端集成复用服务构建中的 C++ 目标。Python 提供真实进程、模拟上游、数据库、故障控制等测试设施。CTest 同时提供 Playwright、测试数据库和发布检查的入口。
 
-后续将可复现用例纳入版本管理时，按以下职责组织：
+分别配置 Reactor 和 Proactor 测试构建。运行 Turnstile 回归时启用本机 Siteverify 测试入口。
 
-| 层次 | 内容 | 外部依赖 |
-| --- | --- | --- |
-| 组件测试 | HttpParser 半包与边界、SseParser 拆包、配置校验、History sequence 与终态 | 历史组件用隔离 MySQL，其余使用内存数据或临时配置 |
-| 集成测试 | 账号/设备/邮箱、历史/幂等、模型协议、故障注入 | 测试 MySQL、Redis、SMTP、模拟上游 |
-| 浏览器测试 | 登录与账号设置、生成/停止/重试、Markdown/XSS、窄屏 | 已启动的隔离应用和确定性上游 |
-| 部署测试 | 二进制、Docker、Nginx HTTPS、重启与多实例 | 对应部署环境 |
+```bash
+for backend in reactor proactor; do
+  cmake -S . -B "build-$backend" -DNET_BACKEND="$backend" \
+    -DCHAT_BUILD_TESTS=ON -DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON
+  cmake --build "build-$backend" --parallel 4
+  ctest --test-dir "build-$backend" -L '^unit$' --no-tests=error --output-on-failure
+  ctest --test-dir "build-$backend" -L '^integration$' --output-on-failure
+done
 
-发布验收要求：两种后端的 P0 用例全部通过；变更涉及的 P1 通过；故障恢复后可重新登录并完成新一轮聊天；所有失败有问题记录。P2 按预先填写的性能目标判定。
+ctest --test-dir build-reactor -L '^database$' --output-on-failure
+ctest --test-dir build-reactor -L '^release$' --output-on-failure
+```
 
-### Python 回归的数据库依赖
+用 `ctest --test-dir build-reactor -N` 列出用例，用 `-R '^integration\.net\.sse_idle$'` 运行单组。调试单个超时场景时可运行 `python3 -m tests.net.sse_idle_fixture --server build-reactor/server build-reactor/chat_sse_idle_tests --case model-timeout`。在测试构建中，`unit` 标签上的 GoogleTest 组件用例无需启动数据库或服务。
 
-回归脚本默认先检查回环地址上的 MySQL 8 和 Redis。已有 APT 服务时，安装 MySQL 客户端，并在 MySQL 中一次性创建专用回归账号：
+### 浏览器
+
+安装 `playwright-core`，并使用本机的 Chrome 或 Chromium。配置路径后，用 `browser` 标签运行浏览器用例。
+
+```bash
+npm install --prefix /tmp/chat-browser-deps playwright-core
+chromium=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+test -x "$chromium"
+cmake -S . -B build-reactor -DNET_BACKEND=reactor -DCHAT_BUILD_TESTS=ON \
+  -DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON -DCHAT_TEST_CHROMIUM="$chromium"
+cmake --build build-reactor --target server --parallel 4
+NODE_PATH=/tmp/chat-browser-deps/node_modules \
+  ctest --test-dir build-reactor -L '^browser$' --no-tests=error --output-on-failure
+```
+
+`browser.landing_page` 验证首页、演示和登录入口。`browser.conversation_rename` 验证列表与顶栏的行内改名及保存。`browser.scroll_top_anchor` 验证桌面与手机上的新消息滚动位置。`browser.thinking_toggle` 验证流式回复和轮询期间的思考展开状态。
+
+要验证 Nginx 重写 Host、HTTPS Cookie 和浏览器跨源预检，同一次配置加入 `-DCHAT_TEST_NGINX="$(command -v nginx)"`。用 `-R '^browser\.proxy_origin$'` 可单独运行。测试在独立目录和回环端口启动 Nginx。
+
+### 单测覆盖率
+
+使用 GCC 为两个后端各建一个覆盖率目录。先运行单元测试，再生成 `backend/` 自有源码的行与分支报告。改变 `NET_BACKEND` 时使用另一个目录，重新采集前清空对应构建目录内的旧 `.gcda` 数据。
+
+```bash
+for backend in reactor proactor; do
+  build="build-coverage-$backend"
+  cmake -S . -B "$build" -DNET_BACKEND="$backend" \
+    -DCHAT_BUILD_TESTS=ON -DCHAT_TEST_COVERAGE=ON
+  cmake --build "$build" --target server chat_unit_tests --parallel 4
+  find "$build" -name '*.gcda' -delete
+  ctest --test-dir "$build" -L '^unit$' --no-tests=error --output-on-failure
+  gcovr --root . --filter 'backend/' --exclude 'backend/(llhttp|nlohmann)/.*' \
+    --exclude-throw-branches --exclude-unreachable-branches \
+    --json "$build/unit-coverage.json" "$build"
+  python3 -m tests.support.coverage "$build/unit-coverage.json"
+  python3 -m tests.support.coverage "$build/unit-coverage.json" --uncovered > "$build/unit-uncovered.tsv"
+done
+```
+
+未覆盖清单按源文件和行号记录单测是否执行该行、漏掉的分支数及分支总数。结合[迁移和覆盖记录](testing-migration.md)核对依赖真实进程、数据库或内核的路径。
+
+### 集成用例覆盖归属
+
+用同一覆盖构建的单测报告生成逐行清单。脚本在各自的目录保存每个集成用例的 CTest 日志和覆盖数据，再依次转换覆盖报告。输出中的 `integration_cases` 列记录执行过该行的 CTest 名称。
+
+`branch-integration-candidates.tsv` 为单测未命中的 GCC 分支列出布局一致的候选集成用例，并标出布局不匹配、分支标识重复及未观察到执行的记录。结合源码和用例断言核对分支是否对应可达业务行为。
+
+```bash
+build=build-coverage-proactor
+cmake --build "$build" --parallel 4
+python3 -m tests.support.integration_coverage \
+  "$build" "$build/unit-coverage.json" "$build/integration-evidence" -j 4
+```
+
+复跑时为本次报告指定新的输出目录。编译器的 `.gcno` 须与本轮运行生成的 `.gcda` 对应，报告生成期间要保留同一构建。用 `--match '^integration\.net\.'` 可以只核对网络入口。
+
+### 测试数据库
+
+回归脚本默认使用本机模式，检查回环地址上的 MySQL 8 和 Redis。已有 APT 服务时，安装 MySQL 客户端，并在 MySQL 中一次性创建专用回归账号：
 
 ```bash
 sudo apt install mysql-client
@@ -352,193 +414,31 @@ GRANT ALL ON `chatregression%`.* TO 'chat_regression'@'127.0.0.1';
 
 通过 `CHAT_TEST_MYSQL_PASSWORD` 提供测试密码。MySQL 和 Redis 默认使用端口 3306 和 6379，可分别通过 `CHAT_TEST_MYSQL_PORT` 和 `CHAT_TEST_REDIS_PORT` 覆盖。Redis 使用逻辑库 0。启用认证时设置 `CHAT_TEST_REDIS_PASSWORD`，使用命名 ACL 用户时同时设置 `CHAT_TEST_REDIS_USERNAME`。注册和登录 Turnstile 的故障用例需要 Redis `ACL SETUSER` 和 `ACL DELUSER` 权限，用于临时修改本轮专用用户的权限。
 
-本机服务不可用时，脚本在 Docker 中启动一组专用 MySQL 8.4 和 Redis 8.0 容器，端口绑定到回环地址。后续脚本复用同一组容器和端口。每轮导入自己的 MySQL 测试库，用独有前缀写入 Redis，并在退出时清理本轮数据。可设置 `CHAT_TEST_DATABASES=local` 或 `CHAT_TEST_DATABASES=docker` 单独验证某种依赖来源。
+本机连接或认证失败时，默认直接报告错误。显式设置 `CHAT_TEST_DATABASES=auto` 可以在本机服务不可用时回退到 Docker，设置 `CHAT_TEST_DATABASES=docker` 则直接使用 Docker。容器绑定回环地址，后续用例复用容器和端口。每轮导入自己的 MySQL 测试库，用独有前缀写入 Redis，并在退出时清理本轮数据。
+
+本机模式下，`integration.db.mysql_idle` 和 `integration.notify.chat_save_failure` 用本机安装的 `mysqld` 启动独立实例。实例监听回环端口，关闭二进制日志，并在用例结束时回收临时数据目录。测试可以修改这台实例的超时或停止它。
 
 ```bash
 # 验证两轮并行使用与退出清理
-python3 scripts/test-regression-databases.py
+ctest --test-dir build-reactor -L '^database$' --output-on-failure
 
 # 显式移除 Docker 测试容器和它们的匿名卷
-python3 scripts/regression_databases.py cleanup
+python3 -m tests.support.databases cleanup
 ```
 
-### 9.1 SSE 空闲超时回归
+### 旧用例对应关系
 
-在允许 `io_uring` 的 Linux 主机上安装 Python 3，准备[回归数据库依赖](#python-回归的数据库依赖)，从项目根目录运行。脚本使用本机模拟模型，两种后端一起跑，按实际的 60 秒空闲阈值计时。
-
-```bash
-cmake -S . -B build-reactor -DNET_BACKEND=reactor -DCMAKE_BUILD_TYPE=Release
-cmake --build build-reactor --parallel 4
-cmake -S . -B build-proactor -DNET_BACKEND=proactor -DCMAKE_BUILD_TYPE=Release
-cmake --build build-proactor --parallel 4
-python3 scripts/test-sse-idle-timeout.py \
-  --reactor build-reactor/server --proactor build-proactor/server
-```
-
-两种后端都验证正文流和浏览器收到的心跳跨过 60 秒、静默连接、半截请求、停止读取和极慢读取。使用模拟上游和较短的配置验证连接、首字节和相邻响应字节的空闲时限，验证心跳流最终达到总时限，以及超时后通过历史恢复正文和思考。租约用例缩短生成租约至 3 秒，验证上游仅发送心跳并跨过租约后仍能保存回复并发送 `done`。可用 `--case` 选跑，用 `--help` 查看用例名。[回归脚本](../scripts/test-sse-idle-timeout.py)
-
-脚本先用 `server --network-backend` 核对两个二进制的编译后端，再准备本轮测试数据。可用 `python3 scripts/test-sse-http-framing.py -v` 单独验证回归客户端能识别 HTTP 分块截断，仅需 Python 3 和本机回环连接。[分块测试](../scripts/test-sse-http-framing.py)
-
-### 9.2 聊天断开取消回归
-
-使用上节的 Reactor 和 Proactor 二进制。测试使用同样的数据库依赖，另用 Node.js 的 `fetch` 和 `AbortController` 模拟客户端停止读取 SSE。
-
-```bash
-python3 scripts/test-client-disconnect-cancel.py \
-  --reactor build-reactor/server --proactor build-proactor/server
-```
-
-用例从真实 `POST /api/chat` 发起生成，验证上游释放时延、合法半关闭、排队取消后无上游调用及队列满时的 `503`。支持用 `--case` 选跑。[断开取消测试](../scripts/test-client-disconnect-cancel.py)
-
-### 9.3 生成租约回归
-
-使用上节的 Reactor 和 Proactor 二进制，通过短 `server.generation_lease_ms`（3 秒）在隔离的 MySQL 测试库、Redis 键空间和模拟上游上验证长静默流、SSE 心跳流、非流式长请求、排队等待超过租约、进程强杀恢复、主动取消即时释放、以及租约过期后旧任务被拒绝且不覆盖接管任务：
-
-```bash
-python3 scripts/test-generation-lease.py \
-  --reactor build-reactor/server --proactor build-proactor/server
-```
-
-支持用 `--case` 选跑。[生成租约测试](../scripts/test-generation-lease.py)
-
-### 9.4 上游响应大小回归
-
-```bash
-python3 scripts/test-stream-size-limits.py \
-  --reactor build-reactor/server --proactor build-proactor/server
-```
-
-用例覆盖大量小事件、三种独立的 SSE 上限、文本恰好达上限时拒答和普通 JSON 的响应上限。通过聊天事件和历史查询核对成功终态、超限原因及保留的正文和思考。支持用 `--case` 选跑。[大小上限测试](../scripts/test-stream-size-limits.py)
-
-### 9.4.1 上下文超限回归
-
-```bash
-python3 scripts/test-context-length-exceeded.py \
-  --reactor build-reactor/server --proactor build-proactor/server
-```
-
-模拟上游按 OpenAI、DeepSeek、Responses、Anthropic 的格式拒绝超出上下文窗口的请求，另含不视为上下文超限的 413 和两种普通上游错误。流式与普通 JSON 均核对错误码、提示文字和历史中保存的失败说明，并检查超限后在原对话发送更短输入时，上下文不再包含被拒绝的问题。[上下文超限测试](../scripts/test-context-length-exceeded.py)
-
-### 9.5 同一回复续写回归
-
-```bash
-python3 scripts/test-continue-reply.py \
-  --reactor build-reactor/server --proactor build-proactor/server
-```
-
-用例通过聊天接口、历史接口和模拟上游验证同一回复追加、请求重放、再次截断、失败重试、停止、切换版本、累计文本上限及租约过期后的同 ID 接管。[续写回归脚本](../scripts/test-continue-reply.py)
-
-代理挂载、长正文参与后续对话、纯空白正文和主动停止可分别用 `--case mounted-prefix`、`--case large-history`、`--case reasoning-whitespace` 和 `--case manual-stop` 验证。
-
-仅思考续写可用 `--case reasoning-only --case reasoning-interrupted --case reasoning-rejected --case reasoning-retry --case reasoning-model-unsupported` 单独验证。用例检查原问题和思考前缀、同一回复追加、上游明确拒绝或模型不支持时的重新生成，以及临时错误后的继续生成。浏览器验收时刷新对话，展开思考并检查对应操作。
-
-真实 DeepSeek Flash 验证使用 Beta Chat Completions、`thinking.type: "enabled"` 和 SSE，在末尾助手消息设 `prefix: true`，正文留空，只在 `reasoning_content` 放随机短码。用户消息要求输出该短码。实测返回 HTTP 200，正文包含该短码，结束事件为 `stop` 和 `[DONE]`。[DeepSeek 前缀接口](https://api-docs.deepseek.com/guides/chat_prefix_completion/)
-
-### 9.6 注册 Turnstile 回归
-
-分别构建 Reactor 和 Proactor 回归二进制，额外传入 CMake 选项 `-DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON`。脚本启动隔离的 MySQL、Redis、Siteverify、SMTP 和模型替身，检查注册自动登录、首次生成、邮件投递与绑定，以及账号创建后的登录恢复。Siteverify 替身监听 `127.0.0.1`，脚本通过 `CHAT_TEST_SITEVERIFY_PORT` 指定端口。生产构建使用默认 CMake 选项。
-
-```bash
-python3 scripts/test-register-turnstile.py \
-  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server
-```
-
-### 9.7 模型生成短期访问凭证回归
-
-沿用带本地 Siteverify 入口的双后端二进制。用例覆盖会话绑定、固定有效期、并发扣次、队列已满、排队后额度拒绝和同一请求重试。
-
-```bash
-python3 scripts/test-chat-credential.py \
-  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server
-```
-
-浏览器回归复用同一组二进制，使用本轮独立的数据库和键空间，并启动模拟模型和 Siteverify。脚本通过 Playwright 为 Chromium 提供测试组件，覆盖注册后直接发送首条消息、多窗口、刷新、验证失败后的原请求重试、响应丢失后的回放、以及凭证过期后的完成和停止。
-
-```bash
-npm install --prefix /tmp/chat-browser-deps playwright-core@1.65.1
-NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-chat-credential-browser.py \
-  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
-  --chromium /usr/bin/chromium
-```
-
-### 9.8 普通账号切换回归
-
-HTTP 用例验证切换失败保留会话和短期访问凭证，成功撤销被替换的普通会话。并发登录和注册用例验证晚到的响应返回 `409 session_changed`，以及收到 401 后可以重新验证登录。Redis 故障注入覆盖会话写入成功但确认丢失、重试失败时的 API 结果。浏览器用例覆盖主 Cookie 实际到期后的续期、旧页草稿和待重试生成、延迟响应、会话切换后的恢复和重新登录。
-
-```bash
-NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-account-switch.py \
-  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
-  --chromium /usr/bin/chromium
-```
-
-### 9.9 普通登录 Turnstile 回归
-
-HTTP 用例覆盖登录动作令牌、失败后保留现有会话、退出后重新验证、限流先于 Siteverify、登录时签发初始短期访问凭证，以及慢速验证期间读取历史和会话。浏览器用例覆盖验证组件加载与重试、登录和注册失败后的公开设置刷新、手动重试读取新 Site Key、密码错误、首条消息、刷新与新标签页恢复登录和退出后重新登录。
-
-```bash
-NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-user-login-turnstile.py \
-  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
-  --browser /usr/bin/chromium
-```
-
-### 9.10 管理登录 Turnstile 回归
-
-HTTP 用例覆盖管理登录动作令牌、验证失败和服务不可用、登录限流、普通与管理会话独立及慢速验证期间的会话和历史读取。浏览器用例覆盖开启与关闭时的登录表单、失败后重试、刷新恢复与退出后重新验证。
-
-```bash
-NODE_PATH=/tmp/chat-browser-deps/node_modules python3 scripts/test-admin-turnstile.py \
-  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
-  --browser /usr/bin/chromium
-```
-
-### 9.11 Turnstile 总开关与配置迁移回归
-
-真实 HTTP 用例核对同一份公开配置、总开关两种状态下的四个入口、注册开放状态与凭证参数、旧字段的启动提示，以及升级时恢复普通会话和管理会话。升级用例保留旧版签发凭证的 Redis 数据，验证已有历史可回放、新生成需续签，管理会话在下一次登录时才需验证。
-
-```bash
-python3 scripts/test-chat-credential.py \
-  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server \
-  --case legacy_config_error --case public_config --case pre_upgrade_session
-```
-
-浏览器覆盖使用 9.7、9.9 和 9.10 的命令。在两种总开关状态下验证注册后直接登录、普通登录、管理登录、注册和普通登录后的首次生成，以及开启时聊天续签后恢复原请求。
-
-### 9.12 线上分级通知与周期汇总回归
-
-以下四组脚本在隔离的 MySQL、Redis、本地模拟模型与本地模拟飞书 Webhook 上验证 `notifications` 的核心引擎、基础设施告警、聊天生成告警、周期运行汇总与慢 Webhook 耐压：
-
-```bash
-# 核心引擎、--version、配置校验、启动失败、500/503 路由与冷却
-python3 scripts/test-webhook-notifications.py \
-  --reactor build-reactor/server --proactor build-proactor/server
-
-# MySQL/Redis、Turnstile、SMTP 与 Token 额度通知（需启用本地 Siteverify 入口的二进制）
-python3 scripts/test-webhook-notifications-infra.py \
-  --reactor build-turnstile-reactor/server --proactor build-turnstile-proactor/server
-
-# 上游模型错误/超时、模型队列满、租约丢失与正常业务过滤
-python3 scripts/test-webhook-notifications-chat.py \
-  --reactor build-reactor/server --proactor build-proactor/server
-
-# 回复保存失败（需要 Docker，每个后端使用单独的临时 MySQL）
-python3 scripts/test-webhook-notifications-chat.py --case reply-save-failed \
-  --reactor build-reactor/server --proactor build-proactor/server
-
-# 周期运行汇总（仅 summary 模式、Top 10 与溢出、空窗开关、自监控指标、挂起 Webhook 非阻塞与快速 SIGTERM）
-python3 scripts/test-webhook-notifications-summary.py \
-  --reactor build-reactor/server --proactor build-proactor/server
-```
-
-四组脚本分别核对飞书卡片 HMAC-SHA256 签名、编译期版本 Tag 与相对仓库源码位置、严格隐私脱敏以及 Reactor / Proactor 双后端一致行为。[核心通知测试](../scripts/test-webhook-notifications.py) / [基础设施通知测试](../scripts/test-webhook-notifications-infra.py) / [聊天通知测试](../scripts/test-webhook-notifications-chat.py) / [汇总与耐压测试](../scripts/test-webhook-notifications-summary.py)
+[旧入口和 CTest 测试映射](testing-migration.md) 记录旧用例和本手册编号的实现情况。
 
 ### 9.13 HTTP Keep-Alive 与流水线回归
 
 ```bash
-python3 scripts/test-http-keepalive.py \
-  --reactor build-reactor/server --proactor build-proactor/server
+for backend in reactor proactor; do
+  ctest --test-dir "build-$backend" -R '^integration\.http\.keepalive(_idle)?$' --output-on-failure
+done
 ```
 
-在隔离数据库、模拟模型上游与双后端上验证：同连接多轮请求复用（省略 `Connection` 头）、单字节拆包解析、HTTP/1.1 流水线顺序响应（含异步业务接口与大响应写背压场景）、`Connection: close` 显式关闭与截断后续流水线、空闲连接收到 FIN 静默关闭、半包 FIN 返回 400 关闭、解析错误（400/411/413/431）强制关闭、业务错误后继续复用、CORS `204` 无 `Content-Length` 复用、SSE 仍返回 `Connection: close` 并断连，以及长连接空闲超时回收。[Keep-Alive 回归脚本](../scripts/test-http-keepalive.py)
+用例通过真实回环连接、隔离数据库和模拟上游验证串行复用、逐字节解析、流水线顺序和背压、显式关闭、FIN、解析错误、业务错误与 204 预检后的复用，以及 SSE 结束后关闭。`integration.http.keepalive_idle` 单独等待并验证空闲回收。
 
 ## 10. 执行记录模板
 

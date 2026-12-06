@@ -1,0 +1,157 @@
+"""Run landing, rename, scrolling, and thinking regressions in Chromium."""
+
+import argparse
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import threading
+import time
+import uuid
+
+from tests.support.databases import HOST, start_databases
+from tests.support.http import chat_server
+from tests.support.quota import model_server
+from tests.support.registration import fixture
+
+
+class GatedModel(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        if self.path.startswith("/control/"):
+            gate = self.server.gates.get(self.path.removeprefix("/control/"))
+            if gate is None:
+                self.send_error(404)
+                return
+            gate.set()
+            body = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path != "/v1/chat/completions":
+            self.send_error(404)
+            return
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            self.stream(request["messages"][-1]["content"])
+            self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def delta(self, **fields):
+        event = json.dumps({"choices": [{"delta": fields}]}, ensure_ascii=False)
+        self.wfile.write(f"data: {event}\n\n".encode())
+        self.wfile.flush()
+
+
+class ScrollModel(GatedModel):
+    gate_names = ("release-turn-2", "release-mobile-2")
+
+    def stream(self, prompt):
+        if prompt in ("long-turn-2", "mobile-turn-2"):
+            release = "release-turn-2" if prompt == "long-turn-2" else "release-mobile-2"
+            self.delta(content="Opening paragraph of turn 2 response.\n\n")
+            self.server.gates[release].wait(10)
+            for index in range(45):
+                self.delta(content=f"Paragraph {index}: streaming long output that overflows the visible chat viewport.\n\n")
+                time.sleep(0.01)
+            return
+        replies = {
+            "short-turn-1": "First short answer.",
+            "short-turn-3": "Short final reply.",
+            "mobile-turn-1": "Mobile first reply.\n\nLine two.",
+        }
+        self.delta(content=replies[prompt])
+
+
+class ThinkingModel(GatedModel):
+    gate_names = ("release-body", "release-done", "release-mid-open", "release-poll")
+
+    def stream(self, prompt):
+        if prompt == "stream-thinking-click":
+            gate = self.server.gates["release-body"]
+            for index in range(400):
+                self.delta(reasoning_content=f"Reasoning step {index}: verifying stream stability.\n\n")
+                if gate.wait(0.016):
+                    break
+            for index in range(8):
+                self.delta(content=f"Answer chunk {index}. ")
+                time.sleep(0.016)
+        elif prompt == "stream-body-click":
+            gate = self.server.gates["release-done"]
+            for index in range(10):
+                self.delta(reasoning_content=f"Pre-answer reasoning {index}.\n")
+            for index in range(400):
+                self.delta(content=f"Body chunk {index}. ")
+                if gate.wait(0.016):
+                    break
+        elif prompt == "mid-think-open-overflow":
+            gate = self.server.gates["release-mid-open"]
+            for index in range(40):
+                self.delta(reasoning_content=f"Pre-open reasoning paragraph {index}: overflowing collapsed box.\n\n")
+            for index in range(400):
+                self.delta(reasoning_content=f"Continued reasoning {index}.\n\n")
+                if gate.wait(0.02):
+                    break
+            self.delta(content="Final answer after overflow.")
+        elif prompt == "poll-thinking-keep-open":
+            gate = self.server.gates["release-poll"]
+            for index in range(25):
+                self.delta(reasoning_content=f"Polled initial reasoning {index}.\n\n")
+            for index in range(120):
+                self.delta(reasoning_content=f"Polled reasoning step {index}.\n\n")
+                if gate.wait(0.15):
+                    break
+            self.delta(content="Polled final answer.")
+        else:
+            raise ValueError(f"unknown thinking test case: {prompt}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--server", type=Path, required=True)
+    parser.add_argument("--chromium", type=Path, required=True)
+    parser.add_argument("case", choices=("landing-page", "conversation-rename", "scroll-top-anchor", "thinking-toggle"))
+    args = parser.parse_args()
+
+    with ExitStack() as stack:
+        databases = start_databases(stack)
+        handler = {"scroll-top-anchor": ScrollModel, "thinking-toggle": ThinkingModel}.get(args.case)
+        model_options = None
+        env = os.environ.copy()
+        if handler:
+            upstream = stack.enter_context(fixture(ThreadingHTTPServer((HOST, 0), handler)))
+            upstream.gates = {name: threading.Event() for name in handler.gate_names}
+            for gate in upstream.gates.values():
+                stack.callback(gate.set)
+            model_options = {"timeout_ms": 30000, "stream_idle_timeout_ms": 15000}
+            env["CHAT_UPSTREAM_CONTROL_URL"] = f"http://{HOST}:{upstream.server_port}"
+        else:
+            upstream = stack.enter_context(model_server())
+        chat = stack.enter_context(chat_server(args.server.resolve(), upstream, databases,
+                                              model_options=model_options, serve_frontend=True))
+        env["CHAT_TEST_SESSION_COOKIE"] = chat.cookie
+        if args.case == "landing-page":
+            username = f"landing_{uuid.uuid4().hex[:12]}"
+            password = "landing-page-regression-pw"
+            chat.api("/api/auth/register", 201, {"username": username, "password": password})
+            env.update(CHAT_LANDING_USER=username, CHAT_LANDING_PASSWORD=password)
+
+        browser = Path(__file__).with_name(f"{args.case}-browser.cjs")
+        return subprocess.run(["node", browser, f"http://{HOST}:{chat.port}/", args.chromium],
+                              env=env, timeout=70).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

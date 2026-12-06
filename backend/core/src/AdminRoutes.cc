@@ -1,4 +1,5 @@
 #include "AdminRoutes.hpp"
+#include "AdminPayload.hpp"
 #include "HttpSupport.hpp"
 #include "auth/Auth.hpp"
 #include "http/HttpRouter.hpp"
@@ -6,7 +7,7 @@
 
 namespace chat
 {
-namespace
+namespace detail
 {
 std::string DecodeSearch(const std::string &input)
 {
@@ -28,12 +29,12 @@ std::string DecodeSearch(const std::string &input)
   }
   return result;
 }
-detail::Json AdminUser(const auth::User &user)
+Json AdminUser(const auth::User &user)
 {
-  auto result = detail::User(user);
+  auto result = User(user);
   result["disabled"] = user.disabled;
-  result["created_at"] = detail::Millis(user.created_at);
-  result["updated_at"] = detail::Millis(user.updated_at);
+  result["created_at"] = Millis(user.created_at);
+  result["updated_at"] = Millis(user.updated_at);
   return result;
 }
 }
@@ -64,10 +65,10 @@ void RegisterAdminRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit
   });
   route("GET", "/api/admin/users", Access::Administrator, [&auth](const auto &context, const auto &request, const auto &response) {
     detail::Json query = detail::Query(request, {"search", "before_id"});
-    auto page = detail::Take(auth.ListUsers(context, DecodeSearch(query.value("search", "")),
+    auto page = detail::Take(auth.ListUsers(context, detail::DecodeSearch(query.value("search", "")),
         query.contains("before_id") ? detail::Number(query.at("before_id").get<std::string>()) : 0));
     auto items = detail::Json::array();
-    for (const auto &user : page.items) items.push_back(AdminUser(user));
+    for (const auto &user : page.items) items.push_back(detail::AdminUser(user));
     response->Reply("200 OK", detail::Json{{"items", items}, {"next_before_id",
         page.next_before_id ? detail::Json(std::to_string(page.next_before_id)) : detail::Json(nullptr)}}.dump());
   });
@@ -76,7 +77,7 @@ void RegisterAdminRoutes(HttpRouter &router, auth::Auth &auth, SubmitTask submit
     auto username = body.contains("username") ? std::optional<std::string>(detail::String(body, "username")) : std::nullopt;
     auto disabled = body.contains("disabled") ? std::optional<bool>(body.at("disabled").get<bool>()) : std::nullopt;
     auto user = detail::Take(auth.UpdateUser(context, detail::Id(body, "user_id"), username, disabled));
-    response->Reply("200 OK", detail::Json{{"user", AdminUser(user)}}.dump());
+    response->Reply("200 OK", detail::Json{{"user", detail::AdminUser(user)}}.dump());
   });
   route("POST", "/api/admin/users/logout", Access::Administrator, [&auth](const auto &context, const auto &request, const auto &response) {
     auto body = detail::Body(request, {"user_id"});

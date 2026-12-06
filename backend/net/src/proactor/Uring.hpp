@@ -1,5 +1,6 @@
 #pragma once
 #include "../common/Runtime.hpp"
+#include <cstdio>
 #include <functional>
 #include <cstring>
 #include <liburing.h>
@@ -34,7 +35,7 @@ namespace net::proactor
       int result = io_uring_queue_init(256, &ring_, 0);
       if (result < 0)
       {
-        LOG_ERROR("io_uring_queue_init error (errno=%d): %s", -result, strerror(-result));
+        std::fprintf(stderr, "io_uring_queue_init error (errno=%d): %s\n", -result, strerror(-result));
         return false;
       }
       initialized_ = true;
