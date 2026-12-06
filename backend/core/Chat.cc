@@ -27,6 +27,24 @@ namespace
   {
     response->Reply(status, Json{{"error", message}}.dump());
   }
+
+  bool HasVersionQuery(const std::string &full_path, std::size_t query_pos)
+  {
+    if (query_pos == std::string::npos)
+      return false;
+    std::size_t pos = query_pos + 1;
+    while (pos < full_path.size())
+    {
+      const auto amp = full_path.find('&', pos);
+      const auto end = amp == std::string::npos ? full_path.size() : amp;
+      if (end - pos > 2 && full_path.compare(pos, 2, "v=") == 0)
+        return true;
+      if (amp == std::string::npos)
+        break;
+      pos = amp + 1;
+    }
+    return false;
+  }
 }
 
 namespace chat::detail
@@ -51,7 +69,8 @@ namespace chat::detail
         {"/vendor/markdown.js", {"vendor/markdown.js", "text/javascript; charset=utf-8"}},
         {"/vendor/katex.css", {"vendor/katex.css", "text/css; charset=utf-8"}},
         {"/favicon.svg", {"favicon.svg", "image/svg+xml"}}};
-    const auto path = request.path.substr(0, request.path.find('?'));
+    const auto query_pos = request.path.find('?');
+    const auto path = request.path.substr(0, query_pos);
     auto item = files.find(path);
     Asset asset;
     if (item != files.end())
@@ -83,6 +102,12 @@ namespace chat::detail
       return;
     }
     std::string body((std::istreambuf_iterator<char>(file)), {});
+    std::string cache_control = "no-cache";
+    if (asset.content_type == "font/woff2")
+      cache_control = "public, max-age=604800";
+    else if (asset.content_type != "text/html; charset=utf-8" && HasVersionQuery(request.path, query_pos))
+      cache_control = "public, max-age=31536000, immutable";
+    response->SetHeader("Cache-Control", cache_control);
     response->Reply("200 OK", body, asset.content_type);
   }
 }

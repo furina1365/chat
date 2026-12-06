@@ -62,6 +62,17 @@ REQUIRED_FRONTEND_FILES = (
     "frontend/vendor/THIRD-PARTY-NOTICES.txt",
 )
 
+VERSIONED_HTML_ASSETS = {
+    "/favicon.svg": "frontend/favicon.svg",
+    "/vendor/katex.css": "frontend/vendor/katex.css",
+    "/src/styles.css": "frontend/src/styles.css",
+    "/src/admin.css": "frontend/src/admin.css",
+    "/vendor/markdown.js": "frontend/vendor/markdown.js",
+    "/src/app.js": "frontend/src/app.js",
+    "/src/admin.js": "frontend/src/admin.js",
+}
+ASSET_LINK_RE = re.compile(r'(?:href|src)="(/[^"?#]+)(?:\?([^"]*))?"')
+
 BUNDLE_STATIC_FILES = (
     "compose.yaml",
     "compose.standalone.yaml",
@@ -375,6 +386,27 @@ def _check_frontend_assets(root: Path, errors: list[str]) -> None:
         for font in fonts:
             if not font.is_file() or font.stat().st_size == 0:
                 errors.append(f"Empty font asset: {font.relative_to(root).as_posix()}")
+
+    expected_hashes: dict[str, str] = {}
+    for url_path, rel_path in VERSIONED_HTML_ASSETS.items():
+        asset_file = root / rel_path
+        if asset_file.is_file():
+            expected_hashes[url_path] = hashlib.sha256(asset_file.read_bytes()).hexdigest()[:10]
+
+    for html_rel in ("frontend/index.html", "frontend/admin.html"):
+        html_path = root / html_rel
+        if not html_path.is_file():
+            continue
+        html_text = html_path.read_text(encoding="utf-8")
+        for url_path, query in ASSET_LINK_RE.findall(html_text):
+            expected_hash = expected_hashes.get(url_path)
+            if expected_hash is None:
+                continue
+            if query != f"v={expected_hash}":
+                errors.append(
+                    f"{html_rel}: asset {url_path} must use cache-busting query ?v={expected_hash} "
+                    "(run `npm run build` in frontend/)"
+                )
 
 
 def _check_compose_files(root: Path, errors: list[str]) -> None:
