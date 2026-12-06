@@ -23,6 +23,8 @@ from typing import Callable
 DEFAULT_IMAGE = "ghcr.io/furina1365/chat"
 DEFAULT_PORT = 53411
 DEFAULT_HEALTH_TIMEOUT_S = 45
+DEFAULT_PULL_TIMEOUT_S = 240
+PULL_FAILURE_EXIT_CODE = 3
 TAG_RE = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.-]+))?\Z")
 CHECKSUM_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$")
 COMPOSE_IMAGE_RE = re.compile(r"ghcr\.io/furina1365/chat:(?:\$\{CHAT_IMAGE_TAG:-([^}\s]+)\}|([^\s\"']+))")
@@ -37,6 +39,10 @@ FORBIDDEN_NAMES = frozenset(
 )
 BACKUP_FILES = ("compose.yaml", "compose.standalone.yaml")
 MAX_BACKUPS = 5
+
+
+class PullError(RuntimeError):
+    """Raised when pulling the container image fails or times out."""
 
 
 def parse_tag(tag: str) -> tuple[int, int, int, str]:
@@ -186,7 +192,10 @@ def _run_checked(
     timeout: int = 300,
     error_prefix: str = "Command failed",
 ) -> subprocess.CompletedProcess:
-    res = runner(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
+    try:
+        res = runner(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{error_prefix}: timed out after {timeout}s") from exc
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or f"exit status {res.returncode}").strip()
         raise RuntimeError(f"{error_prefix}: {detail}")
@@ -199,17 +208,28 @@ def pull_image(
     runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
     sleep: Callable[[float], None] = time.sleep,
     attempts: int = 2,
+    timeout_s: int = DEFAULT_PULL_TIMEOUT_S,
 ) -> None:
     """Pull target container image before mutating deploy files or stopping the running server."""
     last_error = "unknown error"
     for attempt in range(1, attempts + 1):
-        res = runner(["docker", "pull", image_ref], cwd=None, capture_output=True, text=True, timeout=300, check=False)
-        if res.returncode == 0:
-            return
-        last_error = (res.stderr or res.stdout or f"exit status {res.returncode}").strip()
+        try:
+            res = runner(
+                ["docker", "pull", image_ref],
+                cwd=None,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            if res.returncode == 0:
+                return
+            last_error = (res.stderr or res.stdout or f"exit status {res.returncode}").strip()
+        except subprocess.TimeoutExpired:
+            last_error = f"timed out after {timeout_s}s"
         if attempt < attempts:
             sleep(5.0)
-    raise RuntimeError(f"docker pull {image_ref} failed: {last_error}")
+    raise PullError(f"docker pull {image_ref} failed: {last_error}")
 
 
 def backup_existing_files(deploy_dir: Path, prev_tag: str) -> Path | None:
@@ -402,6 +422,8 @@ def deploy_release(
     tag: str,
     port: int | None = None,
     health_timeout: int = DEFAULT_HEALTH_TIMEOUT_S,
+    pull_timeout: int = DEFAULT_PULL_TIMEOUT_S,
+    skip_pull: bool = False,
     allow_new_migrations: bool = False,
     runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
     http_get: Callable[[int, str], tuple[int, str, bytes]] = _default_http_get,
@@ -434,7 +456,8 @@ def deploy_release(
 
         target_port = resolve_server_port(deploy_dir, port)
         image_ref = f"{DEFAULT_IMAGE}:{tag}"
-        pull_image(image_ref, runner=runner, sleep=sleep)
+        if not skip_pull:
+            pull_image(image_ref, runner=runner, sleep=sleep, timeout_s=pull_timeout)
 
         backup_dir = backup_existing_files(deploy_dir, previous_tag)
         apply_archive_files(deploy_dir, archive_files)
@@ -506,6 +529,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tag", required=True, help="Release tag to deploy (e.g. v0.1.6)")
     parser.add_argument("--port", type=int, default=None, help="Override health-check port")
     parser.add_argument("--health-timeout", type=int, default=DEFAULT_HEALTH_TIMEOUT_S, help="Health check timeout (s)")
+    parser.add_argument("--pull-timeout", type=int, default=DEFAULT_PULL_TIMEOUT_S, help="Docker pull timeout per attempt (s)")
+    parser.add_argument("--skip-pull", action="store_true", help="Skip docker pull when image is already loaded")
     parser.add_argument(
         "--allow-new-migrations",
         action="store_true",
@@ -521,11 +546,16 @@ def main(argv: list[str] | None = None) -> int:
             tag=args.tag,
             port=args.port,
             health_timeout=args.health_timeout,
+            pull_timeout=args.pull_timeout,
+            skip_pull=args.skip_pull,
             allow_new_migrations=args.allow_new_migrations,
         )
         print(json.dumps(summary, ensure_ascii=False), flush=True)
         return 0
-    except (RuntimeError, OSError, ValueError) as exc:
+    except PullError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
+        return PULL_FAILURE_EXIT_CODE
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr, flush=True)
         return 1
 

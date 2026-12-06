@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for scripts/deploy.py and .github/workflows/deploy.yml contract."""
 
+import contextlib
 import http.client
 import importlib.util
 import io
@@ -60,9 +61,11 @@ class FakeHttpResponse:
 
 
 class FakeRunner:
-    def __init__(self, *, fail_pull: bool = False, fail_up_once: bool = False):
+    def __init__(self, *, fail_pull: bool = False, timeout_pull_attempts: int = 0, fail_up_once: bool = False):
         self.calls: list[tuple[list[str], Path | None]] = []
         self.fail_pull = fail_pull
+        self.timeout_pull_attempts = timeout_pull_attempts
+        self.pull_calls = 0
         self.fail_up_once = fail_up_once
         self.up_calls = 0
         self.removed_images: list[str] = []
@@ -71,6 +74,9 @@ class FakeRunner:
     def __call__(self, cmd: list[str], cwd: Path | None = None, **_kwargs) -> subprocess.CompletedProcess:
         self.calls.append((list(cmd), cwd))
         if cmd[:2] == ["docker", "pull"]:
+            self.pull_calls += 1
+            if self.pull_calls <= self.timeout_pull_attempts:
+                raise subprocess.TimeoutExpired(cmd, _kwargs.get("timeout", 240))
             if self.fail_pull:
                 return subprocess.CompletedProcess(cmd, 1, "", "pull failed")
             return subprocess.CompletedProcess(cmd, 0, "pulled\n", "")
@@ -251,7 +257,7 @@ class DeployScriptTest(unittest.TestCase):
             archive, checksum = self.release_bundle.build_release_bundle(ROOT, "v0.1.6", out_dir)
             runner = FakeRunner(fail_pull=True)
 
-            with self.assertRaisesRegex(RuntimeError, "docker pull"):
+            with self.assertRaises(self.deploy.PullError):
                 self.deploy.deploy_release(
                     deploy_dir=deploy_dir,
                     archive_path=archive,
@@ -262,6 +268,55 @@ class DeployScriptTest(unittest.TestCase):
                 )
             self.assertIn("${CHAT_IMAGE_TAG:-v0.1.5}", (deploy_dir / "compose.yaml").read_text(encoding="utf-8"))
             self.assertEqual(runner.up_calls, 0)
+
+    def test_pull_retries_after_timeout_and_skip_pull_skips_docker_pull(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            deploy_dir = self._create_deploy_dir(tmp_dir, prev_tag="v0.1.5")
+            out_dir = tmp_dir / "out"
+            archive, checksum = self.release_bundle.build_release_bundle(ROOT, "v0.1.6", out_dir)
+
+            retry_runner = FakeRunner(timeout_pull_attempts=1)
+            self.deploy.deploy_release(
+                deploy_dir=deploy_dir,
+                archive_path=archive,
+                checksums_path=checksum,
+                tag="v0.1.6",
+                pull_timeout=120,
+                runner=retry_runner,
+                http_get=lambda _p, path: (200, "text/html", b"<html>ok</html>")
+                if path == "/"
+                else (401, "application/json", b'{"code":"unauthenticated"}'),
+                sleep=lambda _s: None,
+            )
+            self.assertEqual(retry_runner.pull_calls, 2)
+
+            timeout_runner = FakeRunner(timeout_pull_attempts=5)
+            with self.assertRaisesRegex(self.deploy.PullError, "timed out after 120s"):
+                self.deploy.deploy_release(
+                    deploy_dir=deploy_dir,
+                    archive_path=archive,
+                    checksums_path=checksum,
+                    tag="v0.1.6",
+                    pull_timeout=120,
+                    runner=timeout_runner,
+                    sleep=lambda _s: None,
+                )
+
+            skip_runner = FakeRunner(fail_pull=True)
+            self.deploy.deploy_release(
+                deploy_dir=deploy_dir,
+                archive_path=archive,
+                checksums_path=checksum,
+                tag="v0.1.6",
+                skip_pull=True,
+                runner=skip_runner,
+                http_get=lambda _p, path: (200, "text/html", b"<html>ok</html>")
+                if path == "/"
+                else (401, "application/json", b'{"code":"unauthenticated"}'),
+                sleep=lambda _s: None,
+            )
+            self.assertEqual(skip_runner.pull_calls, 0)
 
     def test_deploy_rolls_back_when_health_check_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -339,6 +394,38 @@ class DeployScriptTest(unittest.TestCase):
         self.assertIn("ERROR:", proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
 
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            deploy_dir = self._create_deploy_dir(tmp_dir, prev_tag="v0.1.5")
+            out_dir = tmp_dir / "out"
+            archive, checksum = self.release_bundle.build_release_bundle(ROOT, "v0.1.6", out_dir)
+            orig_run = self.deploy.subprocess.run
+            orig_sleep = self.deploy.time.sleep
+            stderr_buf = io.StringIO()
+            try:
+                self.deploy.subprocess.run = FakeRunner(timeout_pull_attempts=5)
+                self.deploy.time.sleep = lambda _s: None
+                with contextlib.redirect_stderr(stderr_buf):
+                    exit_code = self.deploy.main(
+                        [
+                            "--deploy-dir",
+                            str(deploy_dir),
+                            "--archive",
+                            str(archive),
+                            "--checksums",
+                            str(checksum),
+                            "--tag",
+                            "v0.1.6",
+                            "--pull-timeout",
+                            "1",
+                        ]
+                    )
+            finally:
+                self.deploy.subprocess.run = orig_run
+                self.deploy.time.sleep = orig_sleep
+            self.assertEqual(exit_code, 3)
+            self.assertIn("ERROR: docker pull ghcr.io/furina1365/chat:v0.1.6 failed: timed out after 1s", stderr_buf.getvalue())
+
 
 class DeployWorkflowContractTest(unittest.TestCase):
     def test_deploy_workflow_contract(self):
@@ -354,6 +441,8 @@ class DeployWorkflowContractTest(unittest.TestCase):
         self.assertIn("secrets.DEPLOY_SSH_KEY", text)
         self.assertIn("secrets.DEPLOY_SSH_KNOWN_HOSTS", text)
         self.assertIn('--deploy-dir $(printf \'%q\' "${DEPLOY_DIR}")', text)
+        self.assertIn("--skip-pull", text)
+        self.assertIn("docker load", text)
         self.assertIn("scripts/deploy.py", text)
 
         if importlib.util.find_spec("yaml") is not None:
