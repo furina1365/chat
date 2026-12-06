@@ -130,24 +130,26 @@
 
 ## 单测覆盖记录
 
-GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 261 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 262 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
 | ServerConfig | 274/274 (100.0%) | 530/542 (97.8%) | 274/274 (100.0%) | 530/542 (97.8%) |
-| ai | 762/900 (84.7%) | 1350/1688 (80.0%) | 762/900 (84.7%) | 1350/1688 (80.0%) |
+| ai | 762/900 (84.7%) | 1355/1688 (80.3%) | 762/900 (84.7%) | 1355/1688 (80.3%) |
 | auth | 230/806 (28.5%) | 437/1843 (23.7%) | 230/814 (28.3%) | 437/1858 (23.5%) |
 | common | 59/60 (98.3%) | 54/61 (88.5%) | 59/60 (98.3%) | 54/61 (88.5%) |
-| core | 858/1490 (57.6%) | 1135/3098 (36.6%) | 858/1490 (57.6%) | 1135/3098 (36.6%) |
-| db | 190/393 (48.3%) | 227/477 (47.6%) | 190/393 (48.3%) | 227/477 (47.6%) |
+| core | 858/1490 (57.6%) | 1136/3098 (36.7%) | 858/1490 (57.6%) | 1135/3098 (36.6%) |
+| db | 190/393 (48.3%) | 229/477 (48.0%) | 190/393 (48.3%) | 229/477 (48.0%) |
 | history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/496 (21.4%) | 237/1121 (21.1%) |
 | http | 244/415 (58.8%) | 213/444 (48.0%) | 244/415 (58.8%) | 213/444 (48.0%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
 | net | 491/857 (57.3%) | 320/584 (54.8%) | 491/825 (59.5%) | 320/636 (50.3%) |
 | notify | 458/519 (88.2%) | 573/720 (79.6%) | 458/519 (88.2%) | 573/720 (79.6%) |
-| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 136/158 (86.1%) |
+| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 137/158 (86.7%) |
 
 [集成用例覆盖归属命令](testing.md#集成用例覆盖归属)逐项运行 Proactor 集成入口，为单测未命中的源码行列出命中的集成用例，并汇总两类测试均未命中的行。
+
+在 `d2e5051` 逐例运行 88 个 Proactor 集成入口，并与最新单测采集匹配。2506 条单测未命中记录关联到集成入口。余下 45 条源码行记录中，28 条有行为断言，15 条有源码前置约束，1 条在替代编译配置单独验证，1 条是三个生产客户端均覆写的基类方法。分支报告仍需对照源码和断言逐项核对。
 
 ### 剩余核对
 
@@ -168,12 +170,14 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `SocketTest.KeepsTheSocketNonblockingWhenTheConnectionCompletesImmediately` 控制真实回环连接同步建立，断言 `connected=true`、描述符仍为非阻塞，并通过连接传输数据。
 - `InetAddress.SkipsUnsupportedAndOversizedEntriesFromTheResolver` 在系统解析结果前插入两种不可用的地址条目，验证仍能返回实际 IPv4 地址和端口。
 - `InetAddress::GetIp` 只在识别到 IPv4 或 IPv6 时调用 `inet_ntop`，并提供 `INET6_ADDRSTRLEN` 字节的缓冲区。合法地址因此满足该调用的地址族和缓冲区要求，两个失败返回仍计入原始覆盖率。[Linux 手册 inet_ntop(3)](https://man7.org/linux/man-pages/man3/inet_ntop.3.html)
-- `ServerConfigTest.RejectsAWebhookWhenCurlCannotReadItsSchemeOrHost` 和 `ModelManagerTest.RejectsAnUpstreamWhenCurlCannotReadItsScheme` 将 libcurl 读取 URL 字段的失败限定在单测程序中，检查配置诊断及后续有效配置能否正常加载。`ModelClientTest.RejectsContinuationWhenCurlCannotAssembleTheFinalAddress` 验证续写地址组装失败在发起上游请求前结束。
+- `ServerConfigTest.RejectsAWebhookWhenCurlCannotCreateOrInspectItsAddress` 和 `ModelManagerTest.RejectsAnUpstreamWhenCurlCannotCreateItsAddressOrReadTheScheme` 验证 libcurl 无法创建地址或读取 URL 字段时的配置诊断，以及后续有效配置能否正常加载。`ModelClientTest.RejectsContinuationWhenCurlCannotAssembleTheFinalAddress` 验证续写地址组装失败在发起上游请求前结束。
 - `ModelClientTest.ReportsTransportFailureWhenCurlCannotRegisterOrRunTheTransfer` 分别在 libcurl 注册传输、推进传输和等待事件时注入失败，确认调用返回传输错误并保留未发出上游请求的状态。
 - `integration.protocol.*CannotBeStored` 使用回环上游和测试进程内的分配故障验证接收响应头或正文失败时中止传输。`StorageIntegration.RedisReportsAnAllocationFailureAndKeepsThePoolUsable` 验证分配失败后仍可取得连接并执行 `PING`。
 - `UpstreamProtocolTest.ReportsAStreamErrorWhenTheEventErrorCannotBeAllocated` 验证流事件错误本身无法分配时仍能返回通用错误。`SiteverifyTransport.ReportsUnavailableWhenTheResponseCannotBeStored` 验证响应缓冲分配失败映射为校验服务不可用，下一次调用仍能收取响应。
 - `NotificationServiceTest` 验证分配不到启动通知通道时返回失败，通知队列分配失败后后续事件仍能投递。
 - 三个生产模型客户端均覆写 `ModelClient::ReadUsage`。协议单测和用量集成覆盖各自的解析逻辑，基类空实现留作派生调用方的默认行为。`UpstreamProtocolTest.MapsHttpErrorsWithoutLeakingTheUpstreamErrorBody` 验证状态错误映射及脱敏，GCC 把部分初始化计数归到 lambda 内部。
+- 将 `Types.cc` 单独编译为带三个尾随斜杠的 `CHAT_SOURCE_ROOT`，用源码根目录内外的路径验证正常的相对路径和回退规则。该构建的 `NormalizeSourcePath` 执行移除尾随斜杠的循环。
+- `Crypto.ProducesLowercaseHexForBinaryInput`、`AdminPayload.ProjectsAccountStateAndTimestamps`、`ChatRequestModels.ExposesContinuationOnlyForAnIdleConversationWithASupportedLastReply` 和 `ChatQuota.MapsUnavailableAdmissionToAServiceErrorAndReportsItWithoutDriverDetails` 检查对应函数的输出。`integration.history.progress` 检查 MySQL 错误映射和 Redis 配置的实际连接结果。原始报告仍包含这些函数的结束花括号。
 - `AuthSession.SendsHashedReplacementKeysAndExplicitRecoveryFlag` 校验 `Session.cc` 中 Redis 参数的 TTL 和恢复标志。`AuthResults.PreservesApplicationErrorsAndTranslatesDependencyOutcomes` 与 `HistoryResults.PreservesDependencyMetadataUnlessTheFailureIsAConflict` 断言两类错误包装的消息与元数据，覆盖报告把部分聚合初始化行留作未命中。
 - `QuotaLedger.UsesBothScopeKeysAndSerializesChecksReadsAndSettlements` 逐项验证 `Ledger::Arguments` 返回的命令、两级键和额度。`ApiOutput.UsesStringIdentifiersAndPreservesOnlyPublicMetadata` 验证消息的 `error`、`interrupted` 和 `truncated` 字段。两组代码的跨行初始化在 GCC 报告中仍有逐行计数缺口。
 - `integration.core.api` 的 `AccountHttp.RevokesOnlyTheRequestedAccountAndDevices` 验证设备列表中的创建、最近活动和到期时间顺序。`FeishuPayload` 单测验证告警版本字段及汇总窗口的 UTC 起止时间。GCC 报告中对应的跨行构造和流写入仍有计数缺口。
@@ -182,6 +186,8 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `integration.history.progress` 的 `HistoryIntegration.ExpiredTaskCannotWriteOrOverwriteContinuationOnTheSameReply` 通过真实 MySQL 验证续租和更新当前回复的结果，对应 `History.cc` 中两个跨行 SQL 参数表达式。
 - `integration.notify.chat` 的 `ChatNotification.QueuedLeaseLostBeforeFirstProgress` 在请求排队期间使租约过期，确认首次保存进度失败时客户端收到 SSE 错误、收到租约丢失告警、过期请求没有调用模型，其他排队请求正常完成。
 - `ChatGenerationResult` 验证四种 `FinishReason` 和十五种 `ai::ErrorCode`。`FinishName` 和 `ModelErrorSummary` 的 `switch` 均列全当前枚举成员，函数末尾的回退仅处理枚举范围以外的值。
+- `ConnectionPool` 用例验证借用、复用、超时、销毁过期连接及创建失败后归还名额。`Pool::Acquire` 在同一把锁内等到有空闲连接或有创建名额，再决定当前操作。发现过期连接会重试，借到空闲连接会返回或重试，其余路径已取得创建名额。
+- `MySqlArgumentsDeathTest.ReportsLibraryInitializationFailureAndAllowsARetry` 验证 MySQL 客户端库初始化失败能报告明确错误，下一次构造会重新尝试初始化并进入连接配置校验。
 - `SendStartupFailure` 和 `MakeChannel` 对同一份只读配置使用相同的 `Enabled()` 条件。配置启用后，`MakeChannel` 返回一个通道或抛异常，空通道返回只在未启用配置时发生。
 - Redis 会话续期、列表读取和设备撤销的命令错误已有 `integration.notify.infra`。其余运行时失败和可独立测试业务分支仍需逐项核对。
 - #101 的逐行和可达业务分支验收尚未完成。

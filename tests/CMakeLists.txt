@@ -15,7 +15,8 @@ target_link_options(chat_unit_tests PRIVATE
   "LINKER:--wrap=curl_global_init" "LINKER:--wrap=curl_url" "LINKER:--wrap=curl_url_get"
   "LINKER:--wrap=curl_multi_add_handle" "LINKER:--wrap=curl_multi_perform"
   "LINKER:--wrap=curl_multi_poll" "LINKER:--wrap=EVP_EncodeBlock" "LINKER:--wrap=connect"
-  "LINKER:--wrap=getaddrinfo" "LINKER:--wrap=freeaddrinfo" "LINKER:--wrap=llhttp_execute")
+  "LINKER:--wrap=getaddrinfo" "LINKER:--wrap=freeaddrinfo" "LINKER:--wrap=llhttp_execute"
+  "LINKER:--wrap=mysql_server_init")
 gtest_discover_tests(chat_unit_tests
   DISCOVERY_MODE POST_BUILD
   TEST_PREFIX unit.

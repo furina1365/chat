@@ -123,6 +123,7 @@ TEST(ChatCompletionsProtocol, PreservesRefusalAndRequiresTheFinishReasonBeforeDo
   EXPECT_EQ(early.failure->code, ErrorCode::InvalidResponse);
   EXPECT_THROW(Protocol::Event(client, "[]", early), std::invalid_argument);
   EXPECT_THROW(Protocol::Event(client, R"({"choices":[{"delta":{"tool_calls":[]}}]})", early), std::domain_error);
+  EXPECT_THROW(Protocol::Event(client, R"({"choices":[{"delta":{"function_call":{}}}]})", early), std::domain_error);
   EXPECT_THROW(Protocol::Event(client, R"({"choices":[{"finish_reason":"function_call"}]})", early), std::domain_error);
   EXPECT_THROW(Protocol::Body(client, R"({"choices":[{"finish_reason":"function_call"}]})", early), std::domain_error);
 }
@@ -202,6 +203,8 @@ TEST(MessagesProtocol, TracksPartialCacheUsageAndAppliesTheFinalStreamSnapshot)
     state, "message_start"));
   EXPECT_EQ(state.response.usage.ConfirmedTokens(), 15U);
   EXPECT_TRUE(state.response.usage.Missing());
+  EXPECT_TRUE(Protocol::Event(client, R"({"delta":{},"usage":[]})", state, "message_delta"));
+  EXPECT_EQ(state.response.usage.ConfirmedTokens(), 15U);
   EXPECT_TRUE(Protocol::Event(client, R"({"type":"content_block_start","content_block":{"type":"thinking","thinking":"why"}})", state));
   EXPECT_TRUE(Protocol::Event(client, R"({"type":"content_block_start","content_block":{"type":"text","text":"a"}})", state));
   EXPECT_TRUE(Protocol::Event(client, R"({"type":"content_block_delta","delta":{"type":"text_delta","text":"b"}})", state));
@@ -313,6 +316,16 @@ TEST(ResponsesProtocol, PreservesStreamRefusalAndReadsUsageBeforeTerminalErrors)
   ASSERT_TRUE(failed.failure);
   EXPECT_EQ(failed.failure->code, ErrorCode::Upstream);
   EXPECT_EQ(failed.response.usage.ConfirmedTokens(), 27U);
+  for (const auto *body : {"{}", R"({"response":[]})"})
+  {
+    SCOPED_TRACE(body);
+    ModelResponseState incomplete(1024, nullptr, nullptr);
+    EXPECT_FALSE(Protocol::Event(client, body, incomplete, "response.failed"));
+    ASSERT_TRUE(incomplete.failure);
+    EXPECT_EQ(incomplete.failure->code, ErrorCode::Upstream);
+    EXPECT_TRUE(incomplete.response.usage.Missing());
+    EXPECT_EQ(incomplete.response.usage.ConfirmedTokens(), 0u);
+  }
 }
 
 TEST(ResponsesProtocol, ReportsInvalidStatusesAndUnsupportedToolOutput)

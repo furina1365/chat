@@ -392,7 +392,7 @@ python3 -m tests.support.integration_coverage \
   "$build" "$build/unit-coverage.json" "$build/integration-evidence" -j 4
 ```
 
-复跑时为本次报告指定新的输出目录。用 `--match '^integration\.net\.'` 可以只核对网络入口。
+复跑时为本次报告指定新的输出目录。编译器的 `.gcno` 须与本轮运行生成的 `.gcda` 对应，报告生成期间要保留同一构建。用 `--match '^integration\.net\.'` 可以只核对网络入口。
 
 ### 测试数据库
 

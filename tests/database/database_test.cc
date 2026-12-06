@@ -9,9 +9,25 @@
 #include <hiredis/hiredis.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <utility>
+
+namespace
+{
+thread_local bool fail_mysql_library_init = false;
+}
+
+extern "C" int __real_mysql_server_init(int argc, char **argv, char **groups);
+
+extern "C" int __wrap_mysql_server_init(int argc, char **argv, char **groups)
+{
+  if (std::exchange(fail_mysql_library_init, false))
+    return 1;
+  return __real_mysql_server_init(argc, argv, groups);
+}
 
 namespace
 {
@@ -81,6 +97,35 @@ TEST(MySqlArguments, ReportsAnInvalidClientTimeoutAsUnavailable)
     EXPECT_EQ(error.native_code, 0u);
     EXPECT_EQ(error.message, "MySQL 连接不可用");
   }
+}
+
+TEST(MySqlArgumentsDeathTest, ReportsLibraryInitializationFailureAndAllowsARetry)
+{
+  EXPECT_EXIT({
+    db::MySqlConfig config;
+    config.connect_timeout = -1s;
+    fail_mysql_library_init = true;
+    try
+    {
+      const db::MySql mysql(config);
+      std::exit(1);
+    }
+    catch (const std::runtime_error &error)
+    {
+      if (fail_mysql_library_init || std::string_view(error.what()) != "Failed to initialize the MySQL client")
+        std::exit(2);
+    }
+    try
+    {
+      const db::MySql mysql(config);
+    }
+    catch (const db::Error &error)
+    {
+      // Initialization succeeded this time and SOCI reached connection option validation.
+      std::exit(error.code == ErrorCode::Unavailable && error.native_code == 0 ? 0 : 3);
+    }
+    std::exit(4);
+  }, ::testing::ExitedWithCode(0), "");
 }
 
 TEST(MySqlErrors, DistinguishesTransportFailuresFromFailedStatements)
