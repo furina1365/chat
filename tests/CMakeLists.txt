@@ -36,6 +36,7 @@ endfunction()
 
 chat_python_test(database.isolation "database" 210 tests.database.regression_databases)
 chat_python_test(release.docker "release" 60 tests.release.docker_release -v)
+chat_python_test(release.deploy "release" 60 tests.release.deploy_release -v)
 
 chat_test_executable(chat_sse_idle_tests net/sse_idle_integration_test.cc)
 chat_python_test(integration.net.sse_idle "integration;net" 160 tests.net.sse_idle_fixture

@@ -1,0 +1,150 @@
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      allow_new_migrations:
+        required: false
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to deploy (e.g. v0.1.6)'
+        required: true
+        type: string
+      allow_new_migrations:
+        description: 'Allow deploying when release adds or modifies SQL migrations'
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.tag }} to production
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate deploy tag
+        env:
+          TARGET_TAG: ${{ inputs.tag }}
+        run: |
+          python3 scripts/release-bundle.py tags --tag "${TARGET_TAG}"
+
+      - name: Download and verify release bundle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for attempt in 1 2 3; do
+            if gh release download "${TARGET_TAG}" \
+              --pattern "chat-deploy-${TARGET_TAG}.tar.gz" \
+              --pattern "SHA256SUMS.txt" \
+              --dir dist \
+              --clobber; then
+              break
+            fi
+            if [ "${attempt}" -eq 3 ]; then
+              echo "Failed to download release assets for ${TARGET_TAG}" >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+      - name: Deploy release bundle via SSH
+        env:
+          TARGET_TAG: ${{ inputs.tag }}
+          ALLOW_NEW_MIGRATIONS: ${{ inputs.allow_new_migrations }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_DIR: ${{ secrets.DEPLOY_DIR }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for var in DEPLOY_HOST DEPLOY_USER DEPLOY_DIR DEPLOY_SSH_KEY DEPLOY_SSH_KNOWN_HOSTS; do
+            if [ -z "${!var:-}" ]; then
+              echo "Missing required secret: ${var}" >&2
+              exit 1
+            fi
+          done
+          deploy_port="${DEPLOY_PORT:-22}"
+          if [[ ! "${deploy_port}" =~ ^[0-9]+$ ]]; then
+            echo "Invalid DEPLOY_PORT" >&2
+            exit 1
+          fi
+
+          ssh_dir="$(mktemp -d)"
+          chmod 700 "${ssh_dir}"
+          printf '%s\n' "${DEPLOY_SSH_KEY}" > "${ssh_dir}/id_ed25519"
+          chmod 600 "${ssh_dir}/id_ed25519"
+          printf '%s\n' "${DEPLOY_SSH_KNOWN_HOSTS}" > "${ssh_dir}/known_hosts"
+          chmod 644 "${ssh_dir}/known_hosts"
+
+          ssh_opts=(
+            -i "${ssh_dir}/id_ed25519"
+            -p "${deploy_port}"
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="${ssh_dir}/known_hosts"
+            -o ConnectTimeout=15
+            -o ServerAliveInterval=15
+            -o ServerAliveCountMax=4
+          )
+          scp_opts=(
+            -i "${ssh_dir}/id_ed25519"
+            -P "${deploy_port}"
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="${ssh_dir}/known_hosts"
+            -o ConnectTimeout=15
+          )
+
+          remote_dir=""
+          cleanup() {
+            if [ -n "${remote_dir:-}" ]; then
+              ssh "${ssh_opts[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" "rm -rf -- $(printf '%q' "${remote_dir}")" || true
+            fi
+            rm -rf -- "${ssh_dir}"
+          }
+          trap cleanup EXIT
+
+          remote_dir="$(ssh "${ssh_opts[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" 'mktemp -d /tmp/chat-deploy.XXXXXX')"
+          if [ -z "${remote_dir}" ]; then
+            echo "Failed to create remote staging directory" >&2
+            exit 1
+          fi
+
+          scp "${scp_opts[@]}" \
+            "dist/chat-deploy-${TARGET_TAG}.tar.gz" \
+            "dist/SHA256SUMS.txt" \
+            "scripts/deploy.py" \
+            "${DEPLOY_USER}@${DEPLOY_HOST}:${remote_dir}/"
+
+          migration_flag=""
+          if [ "${ALLOW_NEW_MIGRATIONS}" = "true" ]; then
+            migration_flag="--allow-new-migrations"
+          fi
+
+          ssh "${ssh_opts[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "python3 $(printf '%q' "${remote_dir}/deploy.py") --deploy-dir $(printf '%q' "${DEPLOY_DIR}") --archive $(printf '%q' "${remote_dir}/chat-deploy-${TARGET_TAG}.tar.gz") --checksums $(printf '%q' "${remote_dir}/SHA256SUMS.txt") --tag $(printf '%q' "${TARGET_TAG}") ${migration_flag}"

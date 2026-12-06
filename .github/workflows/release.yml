@@ -196,6 +196,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    outputs:
+      prerelease: ${{ steps.tags.outputs.prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -261,3 +263,14 @@ jobs:
           gh "${args[@]}" \
             "dist/chat-deploy-${GITHUB_REF_NAME}.tar.gz" \
             "dist/SHA256SUMS.txt"
+
+  deploy:
+    name: Deploy to production
+    needs: create-release
+    if: needs.create-release.outputs.prerelease != 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets: inherit
