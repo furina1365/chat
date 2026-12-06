@@ -162,6 +162,7 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `ModelClientTest.ReportsTransportFailureWhenCurlCannotAdvanceOrPollTheTransfer` 分别在 libcurl 推进传输和等待事件时注入失败，确认调用返回传输错误并保留未发出上游请求的状态。
 - `AuthSession.SendsHashedReplacementKeysAndExplicitRecoveryFlag` 校验 `Session.cc` 中 Redis 参数的 TTL 和恢复标志。`AuthResults.PreservesApplicationErrorsAndTranslatesDependencyOutcomes` 与 `HistoryResults.PreservesDependencyMetadataUnlessTheFailureIsAConflict` 断言两类错误包装的消息与元数据，覆盖报告把部分聚合初始化行留作未命中。
 - `QuotaLedger.UsesBothScopeKeysAndSerializesChecksReadsAndSettlements` 逐项验证 `Ledger::Arguments` 返回的命令、两级键和额度。`ApiOutput.UsesStringIdentifiersAndPreservesOnlyPublicMetadata` 验证消息的 `error`、`interrupted` 和 `truncated` 字段。两组代码的跨行初始化在 GCC 报告中仍有逐行计数缺口。
+- `integration.core.api` 的 `AccountHttp.RevokesOnlyTheRequestedAccountAndDevices` 验证设备列表中的创建、最近活动和到期时间顺序。`FeishuPayload` 单测验证告警版本字段及汇总窗口的 UTC 起止时间。GCC 报告中对应的跨行构造和流写入仍有计数缺口。
 - `integration.history.progress` 的 `HistoryIntegration.ExpiredTaskCannotWriteOrOverwriteContinuationOnTheSameReply` 通过真实 MySQL 验证续租和更新当前回复的结果，对应 `History.cc` 中两个跨行 SQL 参数表达式。
 - `SendStartupFailure` 和 `MakeChannel` 对同一份只读配置使用相同的 `Enabled()` 条件。配置启用后，`MakeChannel` 返回一个通道或抛异常，空通道返回只在未启用配置时发生。
 - Redis 会话续期、列表读取和设备撤销的命令错误已有 `integration.notify.infra`。其余运行时失败和可独立测试业务分支仍需逐项核对。

@@ -554,7 +554,11 @@ TEST(AccountHttp, RevokesOnlyTheRequestedAccountAndDevices)
     {
       listed.insert(item.at("id"));
       EXPECT_EQ(item.at("current"), item.at("id") == current_id);
-      EXPECT_TRUE(item.at("last_active_at").is_number_integer());
+      ASSERT_TRUE(item.at("created_at").is_number_integer());
+      ASSERT_TRUE(item.at("last_active_at").is_number_integer());
+      ASSERT_TRUE(item.at("expires_at").is_number_integer());
+      EXPECT_LE(item.at("created_at").get<std::int64_t>(), item.at("last_active_at").get<std::int64_t>());
+      EXPECT_LT(item.at("last_active_at").get<std::int64_t>(), item.at("expires_at").get<std::int64_t>());
       EXPECT_FALSE(item.contains("token"));
     }
     cursor = result.at("next_cursor").get<std::string>();

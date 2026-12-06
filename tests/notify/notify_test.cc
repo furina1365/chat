@@ -162,6 +162,7 @@ TEST(FeishuPayload, SelectsTheSummaryColorAndReportsOverflow)
   const auto color = [&] { return card().at("header").at("template"); };
   const auto lines = [&] { return card().at("elements").at(0).at("content").get<std::string>(); };
   EXPECT_EQ(color(), "green");
+  EXPECT_NE(lines().find("**统计窗口 (UTC)**: 2024-02-29T14:10:10Z ~ 2024-02-29T14:20:10Z"), std::string::npos);
   EXPECT_NE(lines().find("未发生影响用户体验的服务异常"), std::string::npos);
   summary.dropped_count = 3;
   EXPECT_EQ(color(), "orange");
