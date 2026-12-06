@@ -109,16 +109,26 @@ class Fixture:
         return self.launch(expect_error="invalid_config" in options or "legacy" in options)
 
     def launch(self, *, expect_error=False):
-        if self.native_config is not None:
-            self.native_config.write_text(json.dumps(self.config), encoding="utf-8")
-        env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(self.siteverify.server_port)}
-        port, child, self.log = self.process.enter_context(http.server_process(self.server, self.config, env=env))
-        if expect_error:
-            result = child.wait(timeout=5)
-            self.log.seek(0)
-            return {"status": result, "output": self.log.read()}
-        registration.chat_ready(port, child)
-        return port
+        with socket.socket() as reservation:
+            # The server sets both options before binding. Keep other test fixtures from taking its port.
+            reservation.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            reservation.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            reservation.bind((HOST, 0))
+            self.config["server"]["port"] = reservation.getsockname()[1]
+            if self.native_config is not None:
+                self.native_config.write_text(json.dumps(self.config), encoding="utf-8")
+            env = {**os.environ, "CHAT_TEST_SITEVERIFY_PORT": str(self.siteverify.server_port)}
+            port, child, self.log = self.process.enter_context(http.server_process(self.server, self.config, env=env))
+            if expect_error:
+                result = child.wait(timeout=5)
+                self.log.seek(0)
+                return {"status": result, "output": self.log.read()}
+            try:
+                registration.chat_ready(port, child)
+            except Exception as error:
+                self.log.seek(0)
+                raise RuntimeError(f"{error}\n{self.log.read()}") from error
+            return port
 
     def restart(self, options):
         self.process.close()
