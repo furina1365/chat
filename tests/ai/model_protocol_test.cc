@@ -131,10 +131,15 @@ TEST(ChatCompletionsProtocol, PreservesRefusalAndRequiresTheFinishReasonBeforeDo
 TEST(ChatCompletionsProtocol, FailsUpstreamErrorsAndForwardsCancellationFromEitherSink)
 {
   const ChatCompletionsClient client(Config(Api::OpenAICompletions), "");
-  ModelResponseState upstream(1024, nullptr, nullptr);
-  EXPECT_FALSE(Protocol::Event(client, "{}", upstream, "response.failed"));
-  ASSERT_TRUE(upstream.failure);
-  EXPECT_EQ(upstream.failure->code, ErrorCode::Upstream);
+  for (const auto &[body, kind] : {std::pair{"{}", "response.failed"}, std::pair{"{}", "error"},
+                                 std::pair{R"({"error":{}})", "message"}})
+  {
+    SCOPED_TRACE(kind);
+    ModelResponseState upstream(1024, nullptr, nullptr);
+    EXPECT_FALSE(Protocol::Event(client, body, upstream, kind));
+    ASSERT_TRUE(upstream.failure);
+    EXPECT_EQ(upstream.failure->code, ErrorCode::Upstream);
+  }
   const TextSink cancel = [](const auto &) { return false; };
   for (const auto *delta : {
       R"({"choices":[{"delta":{"content":"body"}}]})",
@@ -160,6 +165,27 @@ TEST(ChatCompletionsProtocol, FailsUpstreamErrorsAndForwardsCancellationFromEith
   EXPECT_EQ(complete.response.reply, "answer");
   EXPECT_EQ(complete.response.reasoning, "thought");
   EXPECT_EQ(complete.response.finish_reason, FinishReason::Stop);
+}
+
+TEST(ChatCompletionsProtocol, KeepsUsageAndIgnoresUnusableOptionalMessageFields)
+{
+  const ChatCompletionsClient client(Config(Api::OpenAICompletions), "");
+  ModelResponseState stream(1024, nullptr, nullptr);
+  EXPECT_TRUE(Protocol::Event(client, R"({"choices":{},"usage":{"total_tokens":7}})", stream));
+  EXPECT_TRUE(stream.response.reply.empty());
+  EXPECT_EQ(stream.response.usage.ConfirmedTokens(), 7u);
+  EXPECT_TRUE(Protocol::Event(client, R"({"choices":[{"delta":{"content":"kept","refusal":null},"finish_reason":"stop"}]})",
+                              stream));
+  EXPECT_EQ(stream.response.reply, "kept");
+  EXPECT_EQ(stream.response.finish_reason, FinishReason::Stop);
+  EXPECT_THROW(Protocol::Event(client, R"({"choices":[{"finish_reason":"tool_calls"}]})", stream), std::domain_error);
+
+  ModelResponseState json(1024, nullptr, nullptr);
+  Protocol::Body(client, R"({"choices":[{"finish_reason":"stop","message":{"content":null,
+    "reasoning_content":null,"refusal":null}}]})", json);
+  EXPECT_TRUE(json.response.reply.empty());
+  EXPECT_TRUE(json.response.reasoning.empty());
+  EXPECT_EQ(json.response.finish_reason, FinishReason::Stop);
 }
 
 TEST(MessagesProtocol, JoinsLeadingSystemPromptsAndRejectsUnsupportedRoles)
@@ -233,6 +259,8 @@ TEST(MessagesProtocol, RejectsMalformedToolAndPrematureTerminalEvents)
   EXPECT_THROW(Protocol::Event(client, "[]", early), std::invalid_argument);
   EXPECT_THROW(Protocol::Event(client, R"({"content_block":{"type":"server_tool_use"}})", early, "content_block_start"),
                std::domain_error);
+  EXPECT_THROW(Protocol::Event(client, R"({"content_block":{"type":"tool_use"}})", early, "content_block_start"),
+               std::domain_error);
   EXPECT_THROW(Protocol::Event(client, R"({"delta":{"stop_reason":"tool_use"}})", early, "message_delta"),
                std::domain_error);
   EXPECT_THROW(Protocol::Body(client, R"({"content":{}})", early), std::invalid_argument);
@@ -253,10 +281,11 @@ TEST(MessagesProtocol, ParsesBodyPartsAndRejectsAToolStopReason)
 {
   const MessagesClient client(Config(Api::AnthropicMessages), "");
   ModelResponseState state(1024, nullptr, nullptr);
-  Protocol::Body(client, R"({"content":[{"type":"text","text":"a"},{"type":"thinking","thinking":"thought"},
+  Protocol::Body(client, R"({"content":[{"type":"text","text":"a"},{"type":"output_text","text":"A"},
+    {"type":"thinking","thinking":"thought"},
     {"type":"refusal","refusal":"b"}],"stop_reason":"refusal"})", state);
   EXPECT_FALSE(state.failure);
-  EXPECT_EQ(state.response.reply, "ab");
+  EXPECT_EQ(state.response.reply, "aAb");
   EXPECT_EQ(state.response.reasoning, "thought");
   EXPECT_EQ(state.response.finish_reason, FinishReason::Refusal);
   EXPECT_THROW(Protocol::Body(client, R"({"content":[],"stop_reason":"tool_use"})", state), std::domain_error);
@@ -310,6 +339,7 @@ TEST(ResponsesProtocol, PreservesStreamRefusalAndReadsUsageBeforeTerminalErrors)
   EXPECT_EQ(complete.response.reply, "declined");
   EXPECT_EQ(complete.response.reasoning, "why");
   EXPECT_EQ(complete.response.finish_reason, FinishReason::Refusal);
+  EXPECT_THROW(Protocol::Event(client, "[]", complete), std::invalid_argument);
 
   ModelResponseState failed(1024, nullptr, nullptr);
   EXPECT_FALSE(Protocol::Event(client, R"({"response":{"usage":{"total_tokens":27}}})", failed, "response.failed"));
@@ -349,6 +379,8 @@ TEST(ResponsesProtocol, ReportsInvalidStatusesAndUnsupportedToolOutput)
   EXPECT_THROW(Protocol::Body(client, R"({"output":{}})", invalid), std::invalid_argument);
   EXPECT_THROW(Protocol::Body(client, R"({"output":[{"type":"function_call"}]})", invalid), std::domain_error);
   EXPECT_THROW(Protocol::Body(client, R"({"output":[{"type":"message","content":[{"type":"function_call"}]}]})", invalid),
+               std::domain_error);
+  EXPECT_THROW(Protocol::Body(client, R"({"output":[{"type":"message","content":[{"type":"tool_use"}]}]})", invalid),
                std::domain_error);
   EXPECT_THROW(Protocol::Event(client, R"({"item":{"type":"function_call"}})", invalid, "response.output_item.added"),
                std::domain_error);
