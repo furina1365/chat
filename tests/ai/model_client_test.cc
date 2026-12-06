@@ -132,11 +132,11 @@ TEST(ModelClientTest, RejectsContinuationWhenCurlCannotAssembleTheFinalAddress)
   EXPECT_EQ(std::get<Error>(result).message, "消息格式无效。");
 }
 
-TEST(ModelClientTest, ReportsTransportFailureWhenCurlCannotAdvanceOrPollTheTransfer)
+TEST(ModelClientTest, ReportsTransportFailureWhenCurlCannotRegisterOrRunTheTransfer)
 {
   using chat::test::CurlMultiCall;
   const ChatCompletionsClient client(LocalConfig(Api::OpenAICompletions), "test-key");
-  for (auto operation : {CurlMultiCall::Perform, CurlMultiCall::Poll})
+  for (auto operation : {CurlMultiCall::AddHandle, CurlMultiCall::Perform, CurlMultiCall::Poll})
   {
     SCOPED_TRACE(static_cast<int>(operation));
     chat::test::CurlCallFault fault(operation);

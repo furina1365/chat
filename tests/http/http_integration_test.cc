@@ -1,4 +1,9 @@
 #include "../support/streaming_http_client.hpp"
+#include "http/Http.hpp"
+#include "net/EventLoop.hpp"
+#include "net/Runtime.hpp"
+#include "net/TcpConnection.hpp"
+#include "net/src/common/Socket.hpp"
 
 #include <gtest/gtest.h>
 
@@ -136,6 +141,44 @@ TEST(HttpServer, TruncatedRegistrationDoesNotCreateAnAccount)
   const auto retried = Request(registration(body.size()));
   ASSERT_EQ(retried.status, 201) << retried.body;
   EXPECT_EQ(retried.Json().at("user").at("username"), "truncated_registration");
+}
+
+TEST(HttpConnection, CancelsAStreamWhenItsEventLoopRejectsTheWakeup)
+{
+  EventLoop loop;
+  ASSERT_TRUE(loop.Init());
+  int descriptors[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, descriptors), 0);
+  Socket client(descriptors[0]), server(descriptors[1]);
+  constexpr std::string_view request = "GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n";
+  ASSERT_EQ(send(client.fd(), request.data(), request.size(), MSG_NOSIGNAL), static_cast<ssize_t>(request.size()));
+  std::shared_ptr<HttpResponse> stream;
+  unsigned cancellations = 0;
+  const HttpHandler handler = [&](const HttpRequest &, const auto &response) {
+    stream = response;
+    stream->SetCancelHandler([&] { ++cancellations; });
+    stream->StartStream();
+  };
+  auto connection = http::detail::MakeConnection(&loop, server.Release(), handler);
+  loop.SetShutdownCallback([&] { connection->Stop(); });
+
+  bool cancelled_before_close = false;
+  loop.SetEveryLoopCallback([&] {
+    if (!stream)
+      return;
+    EXPECT_FALSE(stream->cancelToken()->load());
+    loop.Quit();
+    EXPECT_TRUE(stream->SendEvent("delta", "pending wakeup"));
+    cancelled_before_close = stream->cancelToken()->load();
+  });
+  loop.timerQueue().AddTimer(NowMs() + 2000, [&] { loop.Quit(); });
+  loop.Loop();
+  loop.Shutdown();
+
+  ASSERT_NE(stream, nullptr);
+  EXPECT_TRUE(cancelled_before_close);
+  EXPECT_EQ(cancellations, 1u);
+  EXPECT_TRUE(connection->CanDestroy());
 }
 
 std::size_t OpenDescriptors(const std::filesystem::path &process)

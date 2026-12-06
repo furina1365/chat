@@ -6,6 +6,14 @@
 
 using HttpHandler = std::function<void(const HttpRequest &, const std::shared_ptr<HttpResponse> &)>;
 
+class EventLoop;
+class TcpConnection;
+
+namespace http::detail
+{
+std::unique_ptr<TcpConnection> MakeConnection(EventLoop *loop, int fd, const HttpHandler &handler);
+}
+
 // handler 在连接所属 IO 线程调用；异步任务可持有 response，跨线程返回结果。
 class HttpServer
 {

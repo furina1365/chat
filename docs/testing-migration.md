@@ -135,13 +135,13 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
 | ServerConfig | 274/274 (100.0%) | 529/542 (97.6%) | 274/274 (100.0%) | 529/542 (97.6%) |
-| ai | 762/900 (84.7%) | 1347/1688 (79.8%) | 762/900 (84.7%) | 1347/1688 (79.8%) |
+| ai | 762/900 (84.7%) | 1348/1688 (79.9%) | 762/900 (84.7%) | 1348/1688 (79.9%) |
 | auth | 230/806 (28.5%) | 437/1843 (23.7%) | 230/814 (28.3%) | 437/1858 (23.5%) |
 | common | 59/60 (98.3%) | 54/61 (88.5%) | 59/60 (98.3%) | 54/61 (88.5%) |
 | core | 858/1490 (57.6%) | 1133/3098 (36.6%) | 858/1490 (57.6%) | 1133/3098 (36.6%) |
 | db | 190/393 (48.3%) | 226/477 (47.4%) | 190/393 (48.3%) | 226/477 (47.4%) |
 | history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/496 (21.4%) | 237/1121 (21.1%) |
-| http | 243/413 (58.8%) | 211/443 (47.6%) | 243/413 (58.8%) | 211/443 (47.6%) |
+| http | 243/415 (58.6%) | 211/444 (47.5%) | 243/415 (58.6%) | 211/444 (47.5%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
 | net | 486/856 (56.8%) | 313/580 (54.0%) | 486/824 (59.0%) | 313/632 (49.5%) |
 | notify | 452/519 (87.1%) | 571/720 (79.3%) | 452/519 (87.1%) | 571/720 (79.3%) |
@@ -155,16 +155,20 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
 - `HttpConnection::Drain` 在写入前把本次字节数限制为发送缓冲剩余空间，`Buffer::append` 使用同一容量条件判断是否拒绝写入。`HttpKeepAlive.ResumesThePipelineWhenOneResponseExactlyFillsTheSendBuffer` 执行满缓冲暂停分支，并验证发送缓冲降至低水位后继续应答。
+- `integration.http.response_cancel` 使用真实套接字和事件循环验证 SSE 唤醒被退出中的循环拒绝时，响应立即取消并只通知业务一次。
+- 两个网络后端关闭连接时同步调用 `HttpConnection::OnClose`，取消该连接的心跳。`TimerQueue.CancelsCallbacksAlreadyDueAndDefersNewCallbacksToTheNextRun` 验证同一轮中已经到期的回调仍然可以取消。已关闭连接的心跳回调仍包含在 GCC 的原始分支统计中。
 - `TcpServerBase::Dispatch` 在所有工作线程和连接容器准备完毕后才可能运行。它从 `LoopThreadPool::GetNextIndex` 取得索引，正常运行和退出期间工作线程列表大小保持不变。`TcpServerIntegration.RunsItsMainLoopAndDispatchesConnectionsOnAWorker` 验证实际交接，启动失败用例覆盖未能准备工作线程时的退出路径。
 - Proactor 的 `Receive` 每次提交时按输入缓冲的剩余容量限制读入字节数。HTTP 业务只消费已有输入，未完成读操作的返回值受提交长度约束。输入满载、延迟消费及恢复读取由 `ConnectionLifecycle.ResumesReadingAfterTheInputBufferFills` 验证。
 - `InetAddress::GetIp` 只在识别到 IPv4 或 IPv6 时调用 `inet_ntop`，并提供 `INET6_ADDRSTRLEN` 字节的缓冲区。合法地址因此满足该调用的地址族和缓冲区要求，两个失败返回仍计入原始覆盖率。[Linux 手册 inet_ntop(3)](https://man7.org/linux/man-pages/man3/inet_ntop.3.html)
 - `ServerConfigTest.RejectsAWebhookWhenCurlCannotReadItsSchemeOrHost` 和 `ModelManagerTest.RejectsAnUpstreamWhenCurlCannotReadItsScheme` 将 libcurl 读取 URL 字段的失败限定在单测程序中，检查配置诊断及后续有效配置能否正常加载。`ModelClientTest.RejectsContinuationWhenCurlCannotAssembleTheFinalAddress` 验证续写地址组装失败在发起上游请求前结束。
-- `ModelClientTest.ReportsTransportFailureWhenCurlCannotAdvanceOrPollTheTransfer` 分别在 libcurl 推进传输和等待事件时注入失败，确认调用返回传输错误并保留未发出上游请求的状态。
+- `ModelClientTest.ReportsTransportFailureWhenCurlCannotRegisterOrRunTheTransfer` 分别在 libcurl 注册传输、推进传输和等待事件时注入失败，确认调用返回传输错误并保留未发出上游请求的状态。
 - `AuthSession.SendsHashedReplacementKeysAndExplicitRecoveryFlag` 校验 `Session.cc` 中 Redis 参数的 TTL 和恢复标志。`AuthResults.PreservesApplicationErrorsAndTranslatesDependencyOutcomes` 与 `HistoryResults.PreservesDependencyMetadataUnlessTheFailureIsAConflict` 断言两类错误包装的消息与元数据，覆盖报告把部分聚合初始化行留作未命中。
 - `QuotaLedger.UsesBothScopeKeysAndSerializesChecksReadsAndSettlements` 逐项验证 `Ledger::Arguments` 返回的命令、两级键和额度。`ApiOutput.UsesStringIdentifiersAndPreservesOnlyPublicMetadata` 验证消息的 `error`、`interrupted` 和 `truncated` 字段。两组代码的跨行初始化在 GCC 报告中仍有逐行计数缺口。
 - `integration.core.api` 的 `AccountHttp.RevokesOnlyTheRequestedAccountAndDevices` 验证设备列表中的创建、最近活动和到期时间顺序。`FeishuPayload` 单测验证告警版本字段及汇总窗口的 UTC 起止时间。GCC 报告中对应的跨行构造和流写入仍有计数缺口。
 - `ChatHttp.RejectsChatActionAndFieldBoundariesBeforeGeneration` 逐项验证续写拒绝覆盖供应商、模型和思考强度，停止接口区分非法请求标识与合法但不存在的任务。两种模型协议的用量单测验证无效的缓存或思考计数、缺少消息对象及只提供一小时缓存计数时保留已确认用量。
 - `integration.history.progress` 的 `HistoryIntegration.ExpiredTaskCannotWriteOrOverwriteContinuationOnTheSameReply` 通过真实 MySQL 验证续租和更新当前回复的结果，对应 `History.cc` 中两个跨行 SQL 参数表达式。
+- `integration.notify.chat` 的 `ChatNotification.QueuedLeaseLostBeforeFirstProgress` 在请求排队期间使租约过期，确认首次保存进度失败时客户端收到 SSE 错误、收到租约丢失告警、过期请求没有调用模型，其他排队请求正常完成。
+- `ChatGenerationResult` 验证四种 `FinishReason` 和十五种 `ai::ErrorCode`。`FinishName` 和 `ModelErrorSummary` 的 `switch` 均列全当前枚举成员，函数末尾的回退仅处理枚举范围以外的值。
 - `SendStartupFailure` 和 `MakeChannel` 对同一份只读配置使用相同的 `Enabled()` 条件。配置启用后，`MakeChannel` 返回一个通道或抛异常，空通道返回只在未启用配置时发生。
 - Redis 会话续期、列表读取和设备撤销的命令错误已有 `integration.notify.infra`。其余运行时失败和可独立测试业务分支仍需逐项核对。
 - #101 的逐行和可达业务分支验收尚未完成。

@@ -167,6 +167,17 @@ protected:
     Control("/fixture/restrict-message-update", {{"conversation_id", std::stoull(conversation)}, {"rule", rule}});
   }
 
+  static void AwaitRenewal(const std::string &conversation)
+  {
+    const auto parameters = Json{{"conversation_id", std::stoull(conversation)}};
+    const auto read_deadline = [&] {
+      return Control("/fixture/lease-deadline", parameters, 200).at("deadline").get<std::uint64_t>();
+    };
+    auto deadline = read_deadline();
+    ASSERT_GT(deadline, 0u);
+    Await("queued generation lease to renew", [&] { return read_deadline() > deadline; });
+  }
+
   ChatClient chat = ChatClient::FromEnvironment();
 
 private:
@@ -319,6 +330,51 @@ TEST_F(ChatNotification, GenerationLeaseLost)
   Contains(markdown, "model=deepseek/deepseek-flash");
   Contains(markdown, "route=POST /api/chat");
   Location(markdown, "backend/core/src/ChatRoutes.cc");
+  EXPECT_TRUE(Requests(warning_path).empty());
+  Privacy();
+}
+
+TEST_F(ChatNotification, QueuedLeaseLostBeforeFirstProgress)
+{
+  const auto running = chat.Conversation("hold-model-worker");
+  const auto stale = chat.Conversation("expire-queued-lease");
+  const auto witness = chat.Conversation("observe-renewal");
+  const auto running_prompt = UniquePrompt("hold-model-worker");
+  const auto stale_prompt = UniquePrompt("expire-queued-lease");
+  const auto witness_prompt = UniquePrompt("observe-renewal");
+  Arm(running_prompt, Json::array({Json::object()}));
+  Arm(stale_prompt, Json::array({{{"immediate", true}}}));
+  Arm(witness_prompt, Json::array({{{"immediate", true}}}));
+
+  auto worker = std::async(std::launch::async, [&] {
+    return chat.Submit("/api/chat", Body(running, running_prompt, false));
+  });
+  AwaitGate(running_prompt, "started");
+  auto expired = chat.Stream(Body(stale, stale_prompt, true), 15);
+  ASSERT_EQ(expired.NextFrame(), (SseFrame{{"comment", "connected"}}));
+  auto healthy = chat.Stream(Body(witness, witness_prompt, true), 15);
+  ASSERT_EQ(healthy.NextFrame(), (SseFrame{{"comment", "connected"}}));
+  Control("/fixture/expire-lease", {{"conversation_id", std::stoull(stale)}});
+
+  // Allow a full renewal interval after the first observed renewal, even if
+  // the stale lease had just been renewed when the fixture expired it.
+  AwaitRenewal(witness);
+  AwaitRenewal(witness);
+  Release(running_prompt);
+  EXPECT_EQ(worker.get().status, 200);
+
+  const auto events = expired.Collect();
+  ASSERT_EQ(EventNames(events), (std::vector<std::string>{"error"}));
+  EXPECT_EQ(Last(events).second.at("code"), "history_unavailable");
+  EXPECT_FALSE(GateState(stale_prompt).at("started").get<bool>());
+  EXPECT_EQ(EventNames(healthy.Collect()), (std::vector<std::string>{"meta", "delta", "done"}));
+
+  AwaitAlerts(critical_path, 1);
+  const auto alerts = Requests(critical_path);
+  ASSERT_EQ(alerts.size(), 1u);
+  const auto markdown = Markdown(alerts.front());
+  Contains(markdown, "chat / generation_lease_lost");
+  Contains(markdown, "model=deepseek/deepseek-flash");
   EXPECT_TRUE(Requests(warning_path).empty());
   Privacy();
 }

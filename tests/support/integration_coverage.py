@@ -1,4 +1,4 @@
-"""Associate lines missed by unit tests with individual CTest integration runs."""
+"""Associate lines and compiler branches missed by unit tests with CTest integration runs."""
 
 import argparse
 from collections import defaultdict
@@ -34,7 +34,7 @@ def run_case(build, directory, name):
         return subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
 
 
-def read_case_lines(build, directory):
+def read_case_files(build, directory):
     profiles = directory / "profiles" / build.relative_to(build.anchor)
     found = False
     for profile in profiles.rglob("*.gcda"):
@@ -44,7 +44,7 @@ def read_case_lines(build, directory):
         profile.with_suffix(".gcno").symlink_to(graph)
         found = True
     if not found:
-        return set()
+        return []
     report = directory / "coverage.json"
     command = ["gcovr", "--root", ROOT, "--filter", "backend/",
                "--exclude", "backend/(llhttp|nlohmann)/.*", "--exclude-throw-branches",
@@ -53,8 +53,7 @@ def read_case_lines(build, directory):
                "--json", report, profiles]
     with (directory / "gcovr.log").open("w", encoding="utf-8") as log:
         subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
-    files = json.loads(report.read_text(encoding="utf-8"))["files"]
-    return {(path, line["line_number"]) for path, lines in project_files(files) for line in lines if line["count"] > 0}
+    return json.loads(report.read_text(encoding="utf-8"))["files"]
 
 
 def write_evidence(destination, unit_files, evidence):
@@ -72,6 +71,32 @@ def write_evidence(destination, unit_files, evidence):
                 mapped += bool(cases)
                 uncovered += not cases
     return mapped, uncovered
+
+
+def branch_layout(line):
+    return tuple((branch.get("blockno"), branch["fallthrough"], branch["throw"])
+                 for branch in line["branches"])
+
+
+def write_branch_evidence(destination, unit_branches, branch_cases, matched_lines):
+    with destination.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+        writer.writerow(("file", "line", "branch_index", "block", "fallthrough", "status", "candidate_integration_cases"))
+        for location, line in sorted(unit_branches.items()):
+            layout = branch_layout(line)
+            ambiguous = any(block is None for block, _, _ in layout) or len(set(layout)) != len(layout)
+            for index, branch in enumerate(line["branches"]):
+                if branch["count"] > 0:
+                    continue
+                cases = sorted(branch_cases.get((location, index), ()))
+                if ambiguous:
+                    status = "ambiguous_layout"
+                    cases = []
+                elif location not in matched_lines:
+                    status = "unmatched_layout"
+                else:
+                    status = "candidate_hit" if cases else "unobserved"
+                writer.writerow((*location, index, branch.get("blockno"), branch["fallthrough"], status, ",".join(cases)))
 
 
 def main():
@@ -112,15 +137,35 @@ def main():
     print(f"Passed integration cases: {len(names)}", flush=True)
 
     evidence = defaultdict(set)
+    unit_branches = {(path, line["line_number"]): line
+                     for path, lines in project_files(unit_files) for line in lines
+                     if any(branch["count"] == 0 for branch in line["branches"])}
+    branch_cases = defaultdict(set)
+    matched_lines = set()
     # Convert one case at a time and give gcov its own directory for intermediate files.
     for name, directory in directories.items():
-        for location in read_case_lines(build, directory):
-            evidence[location].add(name)
+        for path, lines in project_files(read_case_files(build, directory)):
+            for line in lines:
+                location = (path, line["line_number"])
+                if line["count"] > 0:
+                    evidence[location].add(name)
+                unit_line = unit_branches.get(location)
+                if unit_line is None or line.get("gcovr/md5") != unit_line.get("gcovr/md5"):
+                    continue
+                if branch_layout(line) != branch_layout(unit_line):
+                    continue
+                matched_lines.add(location)
+                for index, branch in enumerate(line["branches"]):
+                    if branch["count"] > 0:
+                        branch_cases[location, index].add(name)
 
     destination = output / "uncovered-with-integration-evidence.tsv"
     mapped, uncovered = write_evidence(destination, unit_files, evidence)
     print(f"Unit-missed lines observed in integration: {mapped}; unobserved by both: {uncovered}")
     print(destination)
+    branch_destination = output / "branch-integration-candidates.tsv"
+    write_branch_evidence(branch_destination, unit_branches, branch_cases, matched_lines)
+    print(branch_destination)
     return 0
 
 

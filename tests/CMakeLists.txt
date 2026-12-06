@@ -12,7 +12,8 @@ file(GLOB_RECURSE CHAT_UNIT_SOURCES CONFIGURE_DEPENDS "*_test.cc")
 list(FILTER CHAT_UNIT_SOURCES EXCLUDE REGEX "_integration_test\\.cc$")
 chat_test_executable(chat_unit_tests ${CHAT_UNIT_SOURCES} support/curl_call_fault.cc)
 target_link_options(chat_unit_tests PRIVATE
-  "LINKER:--wrap=curl_global_init" "LINKER:--wrap=curl_url_get" "LINKER:--wrap=curl_multi_perform"
+  "LINKER:--wrap=curl_global_init" "LINKER:--wrap=curl_url_get"
+  "LINKER:--wrap=curl_multi_add_handle" "LINKER:--wrap=curl_multi_perform"
   "LINKER:--wrap=curl_multi_poll" "LINKER:--wrap=EVP_EncodeBlock")
 gtest_discover_tests(chat_unit_tests
   DISCOVERY_MODE POST_BUILD
@@ -142,6 +143,8 @@ chat_test_executable(chat_http_tests
   http/http_integration_test.cc http/keepalive_integration_test.cc http/sse_framing_integration_test.cc)
 chat_python_test(integration.http.transport "integration;http" 150 tests.support.run_with_server
   --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_http_tests>" --gtest_filter=HttpServer.*)
+chat_python_test(integration.http.response_cancel "integration;http" 15 tests.support.gtest
+  "$<TARGET_FILE:chat_http_tests>" --gtest_filter=HttpConnection.CancelsAStreamWhenItsEventLoopRejectsTheWakeup)
 chat_python_test(integration.http.sse_framing "integration;http" 30 tests.support.gtest
   "$<TARGET_FILE:chat_http_tests>" --gtest_filter=SseHttpFraming.*)
 chat_python_test(integration.http.keepalive "integration;http" 120 tests.http.keepalive_fixture

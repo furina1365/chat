@@ -372,7 +372,7 @@ class FixtureControl(BaseHTTPRequestHandler):
                     self.send_json({"started": gate.started.is_set(), "finished": gate.released.is_set()})
                     return
                 gate.release.set()
-            elif self.path in ("/fixture/expire-lease", "/fixture/restrict-message-update"):
+            elif self.path in ("/fixture/expire-lease", "/fixture/lease-deadline", "/fixture/restrict-message-update"):
                 conversation = payload["conversation_id"]
                 if type(conversation) is not int or not 0 < conversation < 2**64:
                     raise ValueError("invalid conversation ID")
@@ -381,6 +381,13 @@ class FixtureControl(BaseHTTPRequestHandler):
                         "UPDATE conversations SET generation_deadline = 1 "
                         f"WHERE id = {conversation};"
                     )
+                elif self.path == "/fixture/lease-deadline":
+                    deadline = self.server.databases.mysql(
+                        "SELECT COALESCE(generation_deadline, 0) FROM conversations "
+                        f"WHERE id = {conversation};"
+                    )
+                    self.send_json({"deadline": int(deadline)})
+                    return
                 else:
                     rule = MESSAGE_UPDATE_RULES[payload["rule"]]
                     self.server.databases.mysql(
@@ -428,6 +435,8 @@ SCENARIOS = {
     "UpstreamFailures": {},
     "ModelQueueFull": {"worker_threads": 1, "model_queue_size": 1},
     "GenerationLeaseLost": {"worker_threads": 2, "generation_lease_ms": 1500},
+    "QueuedLeaseLostBeforeFirstProgress": {"worker_threads": 1, "model_queue_size": 2,
+                                          "generation_lease_ms": 1500},
     "InitialProgressSaveFailed": {"generation_lease_ms": 10000},
     "MidstreamProgressSaveFailed": {"generation_lease_ms": 10000},
     "ProgressAndCompletionSaveFailed": {"generation_lease_ms": 10000},

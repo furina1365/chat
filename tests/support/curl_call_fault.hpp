@@ -6,7 +6,7 @@
 
 namespace chat::test
 {
-enum class CurlMultiCall { Perform, Poll };
+enum class CurlMultiCall { AddHandle, Perform, Poll };
 
 // The empty alternative selects curl_global_init, and a URL part selects curl_url_get.
 class CurlCallFault

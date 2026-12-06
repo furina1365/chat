@@ -231,6 +231,11 @@ private:
        close_after_reply_ = false, half_close_probed_ = false;
 };
 
+std::unique_ptr<TcpConnection> http::detail::MakeConnection(EventLoop *loop, int fd, const HttpHandler &handler)
+{
+  return std::make_unique<HttpConnection>(loop, fd, handler);
+}
+
 struct HttpServer::Impl
 {
   ServerConfig config;
@@ -241,7 +246,7 @@ struct HttpServer::Impl
       : config(config), handler(std::move(handler)),
         server(InetAddress(config.port, config.host), [this](EventLoop *loop, int fd)
         {
-          return std::make_unique<HttpConnection>(loop, fd, this->handler);
+          return http::detail::MakeConnection(loop, fd, this->handler);
         }) {}
 };
 

@@ -383,6 +383,8 @@ done
 
 用同一覆盖构建的单测报告生成逐行清单。脚本在各自的目录保存每个集成用例的 CTest 日志和覆盖数据，再依次转换覆盖报告。输出中的 `integration_cases` 列记录执行过该行的 CTest 名称。
 
+`branch-integration-candidates.tsv` 为单测未命中的 GCC 分支列出布局一致的候选集成用例，并标出布局不匹配、分支标识重复及未观察到执行的记录。结合源码和用例断言核对分支是否对应可达业务行为。
+
 ```bash
 build=build-coverage-proactor
 cmake --build "$build" --parallel 4

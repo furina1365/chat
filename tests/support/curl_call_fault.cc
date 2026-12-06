@@ -2,6 +2,7 @@
 
 extern "C" CURLcode __real_curl_global_init(long flags);
 extern "C" CURLUcode __real_curl_url_get(const CURLU *url, CURLUPart part, char **content, unsigned int flags);
+extern "C" CURLMcode __real_curl_multi_add_handle(CURLM *multi, CURL *easy);
 extern "C" CURLMcode __real_curl_multi_perform(CURLM *multi, int *running);
 extern "C" CURLMcode __real_curl_multi_poll(CURLM *multi, struct curl_waitfd extra_fds[],
                                            unsigned int extra_nfds, int timeout_ms, int *numfds);
@@ -18,6 +19,13 @@ extern "C" CURLUcode __wrap_curl_url_get(const CURLU *url, CURLUPart part, char 
   if (chat::test::CurlCallFault::Consume(part))
     return CURLUE_OUT_OF_MEMORY;
   return __real_curl_url_get(url, part, content, flags);
+}
+
+extern "C" CURLMcode __wrap_curl_multi_add_handle(CURLM *multi, CURL *easy)
+{
+  if (chat::test::CurlCallFault::Consume(chat::test::CurlMultiCall::AddHandle))
+    return CURLM_OUT_OF_MEMORY;
+  return __real_curl_multi_add_handle(multi, easy);
 }
 
 extern "C" CURLMcode __wrap_curl_multi_perform(CURLM *multi, int *running)
