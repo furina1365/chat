@@ -87,7 +87,7 @@ TEST(NotifyDeliveryTest, DistinguishesHttpAndApplicationDeliveryErrors)
       {{R"([])"}, false},
       {{"malformed"}, false},
       {{std::string(4096, 'x')}, false},
-      {{R"({"code":0})" + std::string(20 * 1024, ' ')}, true},
+      {{R"({"code":0})" + std::string(48 * 1024, ' ')}, true},
       {{R"({"message":")" + std::string(20 * 1024, 'x') + R"(","code":0})"}, false},
   };
   for (const auto &sample : cases)

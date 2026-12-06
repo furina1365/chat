@@ -150,14 +150,14 @@
 
 [集成用例覆盖归属命令](testing.md#集成用例覆盖归属)逐项运行 Proactor 集成入口，为单测未命中的源码行列出命中的集成用例，并汇总两类测试均未命中的行。
 
-在 `d2e5051` 逐例运行 88 个 Proactor 集成入口。在后续单测加入基类的默认用量行为验证后，2506 条单测未命中行仍关联到集成入口。余下 44 条源码行记录中，28 条有行为断言，15 条有源码前置约束，1 条在替代编译配置单独验证。分支报告仍需对照源码和断言逐项核对。
+在 `42e4761` 逐例运行 93 个 Proactor 集成入口，2454 条单测未命中行关联到集成入口。余下 44 条源码行记录中，28 条有行为断言，15 条有源码前置约束，1 条在替代编译配置单独验证。
 
-在 `58aa389` 上用 GCC 15.2 的条件覆盖记录 Proactor 每个集成入口的源码条件。90 个入口均通过，其中命中 2001 个单测未记录的条件结果。该报告记录逻辑表达式各子条件的独立结果，也计入异常处理和不同模板实例。业务分支验收仍按可观察行为及对应的测试断言核对。
+同一快照使用 GCC 15.2 的条件覆盖记录 Proactor 每个集成入口的源码条件，命中 2019 个单测未记录的条件结果。编译器还记录逻辑表达式的独立子条件、异常处理和模板实例。下表和后续说明记录业务分支的行为证据及源码前置约束。
 
 | 对应条件 | 回归证据 |
 | --- | --- |
 | 账户密码哈希变更后再次使用旧验证状态 | `integration.core.api` 验证旧状态返回 403。同一账号用新密码验证后允许继续操作。 |
-| 准入前取消，和模型工作线程读额度时断开 | `integration.core.api` 的 `ChatHttp.RecordsInterruptionWhenTheClientCancelsAtEitherQuotaCheck` 检查历史中断及活动状态清理。 |
+| 准入读额度时断开、模型队列拒绝时断开、模型工作线程读额度时断开 | `integration.core.api` 的 `ChatHttp.RecordsInterruptionWhenTheClientCancelsDuringAdmissionOrWhileCheckingWorkerQuota` 检查历史中断及活动状态清理。 |
 | Chat Completions 只提供缓存命中或未命中计数。Responses 只提供一种输出明细 | `ChatCompletionsProtocol.UsesEitherStandaloneCacheCounter` 和 `ResponsesProtocol.UsesRecognizedOutputDetailsWithoutAParentCount` 验证各自的用量下限。 |
 | SSE 收到显式错误或没有正文的失败事件 | `MessagesProtocol.RejectsMalformedToolAndPrematureTerminalEvents` 与 `ResponsesProtocol.MapsExplicitErrorEventsToAnUpstreamFailure` 验证错误分类，前者同时核对用量。 |
 | 选择 500 条消息的回复链，或者在同一链尾多一轮时重新选择 | `integration.history.progress` 的 `HistoryIntegration.SelectingAReplyRejectsAnOverlongBranchWithoutChangingTheCurrentTip` 验证 500 条可读取，过长时当前回复保持不变。 |
@@ -170,7 +170,7 @@
 | Redis 保存验证码失败且 SMTP 正常 | `integration.notify.infra` 核对账号注册与登录会话有效，邮件标记为发送失败，既没有邮件也没有 SMTP 告警。恢复 Redis 命令权限后，正常发送验证码。 |
 | 历史查询请求标识时旧生成租约到期 | `integration.history.progress` 保留旧回复的正文和思考内容，将旧回复标记为中断，只让新回复保有活动状态。旧任务无法续租。 |
 
-### 剩余核对
+### 行覆盖和业务分支证据
 
 - `FrontendTest.ServesOnlyRecognizedAssetsAndNumericConversationPaths` 逐项验证静态资源表中的 URL、响应类型和内容。GCC 将部分静态初始化的计数归到构造表达式，表内多行仍显示未命中。
 - `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
@@ -178,6 +178,9 @@
 - `ModelClient::Perform` 在新建的 libcurl multi 对象内注册一个请求，完成时只读取一次消息。当前 libcurl 的完成消息类型为 `CURLMSG_DONE`。`ModelClientTest.ReportsTransportFailureWhenCurlCannotRegisterOrRunTheTransfer` 验证注册、推进和等待失败，`ModelClientTest.ReportsTransportFailureWhenCurlHasNoCompletionMessage` 验证没有收到完成消息时返回传输错误。[libcurl 消息说明](https://curl.se/libcurl/c/curl_multi_info_read.html)
 - 服务入口 `RunChatServer` 创建通知服务后将其地址传给鉴权和聊天路由。关闭告警通道由通知服务配置控制，空指针防护属于独立调用方可选择的配置。禁用通道的行为由 `NotificationServiceTest.RunsWithoutAWorkerWhenAllChannelsAreDisabled` 验证。
 - `CheckQuota` 的全站额度拒绝使用 `QuotaRejection` 默认的请求方法和路径，Redis 不可用时向 `MakeQuotaUnavailable` 传入相同的固定路由。Redis 驱动在构造错误时附上源位置。配额告警和脱敏由 `integration.notify.infra` 及 `ChatQuota` 单测验证。
+- `ApiHttp.RejectsAnUnavailableWorkerAndReportsTheRouteWithoutItsQuery` 显式拒绝任务并验证 HTTP 503。模型队列拒绝时的 HTTP 与 SSE 行为由 `integration.notify.chat` 验证。队列条件与回调定义位于同一行，原始计数仍包含回调生成的控制流。
+- `ChatRoutes` 的新任务准入回调只在额度拒绝或凭证检查失败时拒绝。收到 `AdmissionRejected` 后先处理凭证错误，此时若能继续执行，拒绝原因就是额度。租约句柄在创建成功后才会保存，异常清理在句柄存在时停止续租。
+- `integration.net.disconnect`、`integration.history.generation_lease`、`integration.auth.credential` 和 `integration.notify.chat` 覆盖客户端断开、主动停止、租约丢失、任务恢复和连接关闭后取消发送。输出回调检测中断后停止交付，HTTP 唤醒回调在响应或连接仍存在时继续发送。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
 - `HttpParser.RejectsARequestWhenTheBodyParserReturnsAnUnexpectedError` 验证解析库在正文阶段报告错误时返回 HTTP 400，重置后仍可正常解析后续请求。
 - HTTP 解析器只接受固定长度正文。llhttp 在标记头完成或消息完成的回调中收到 `HPE_PAUSED`，分别对应 `headers_done_` 和 `complete_` 已设置。遇到 EOF 时，未完成的固定长度正文不能靠 EOF 补齐，`HttpParser.DistinguishesAnIncompleteHeaderFromAnIncompleteBodyOnEof` 分别验证两种截断。
@@ -187,6 +190,7 @@
 - 两个网络后端关闭连接时同步调用 `HttpConnection::OnClose`，取消该连接的心跳。`TimerQueue.CancelsCallbacksAlreadyDueAndDefersNewCallbacksToTheNextRun` 验证同一轮中已经到期的回调仍然可以取消。已关闭连接的心跳回调仍包含在 GCC 的原始分支统计中。
 - 心跳触发后，两个后端的 `ContinueHandling` 都会处理当前响应。仍在发送的 SSE 由 `Drain` 预约下一次心跳，已完成或已关闭的响应退出心跳循环。`SseIdle.DownstreamHeartbeatKeepsSilentStreamOpen` 验证这条循环。
 - `TcpServerBase::Dispatch` 在所有工作线程和连接容器准备完毕后才可能运行。它从 `LoopThreadPool::GetNextIndex` 取得索引，正常运行和退出期间工作线程列表大小保持不变。`TcpServerIntegration.RunsItsMainLoopAndDispatchesConnectionsOnAWorker` 验证实际交接，启动失败用例覆盖未能准备工作线程时的退出路径。
+- `LoopThreadPool` 只保存构造成功的线程，停止时全部等待并清空。`UringLoop` 在线程进入运行前建立通知用 eventfd，关闭时先停止和清空操作再释放描述符。`Acceptor` 的重投和停止在同一事件循环串行执行，关闭时取消定时器及未完成的接入。接入完成后的对端地址用于描述连接，服务器的连接工厂以描述符接管。对应行为见 `LoopThreads`、`TcpServerIntegration` 和 `AcceptorIntegration`。
 - `TcpServerIntegration` 验证工作线程达到连接上限时拒绝新连接、已有连接继续收发，以及 Proactor 提交首次接入失败时释放监听器和工作线程，随后服务可以重新启动。服务清理时在连接容器销毁前执行尚未运行的工作循环的退出回调。
 - Proactor 的 `Receive` 每次提交时按输入缓冲的剩余容量限制读入字节数。HTTP 业务只消费已有输入，未完成读操作的返回值受提交长度约束。输入满载、延迟消费及恢复读取由 `ConnectionLifecycle.ResumesReadingAfterTheInputBufferFills` 验证。
 - `AcceptorIntegration.RetriesAcceptWhenDataOperationsReachCapacity` 让 Proactor 处理首条连接时占满数据操作配额，验证接入器推迟重试，并在容量恢复后处理另一条正在等待的连接。
@@ -213,13 +217,14 @@
 - `integration.notify.chat` 的 `ChatNotification.QueuedLeaseLostBeforeFirstProgress` 在请求排队期间使租约过期，确认首次保存进度失败时客户端收到 SSE 错误、收到租约丢失告警、过期请求没有调用模型，其他排队请求正常完成。
 - `ChatGenerationResult` 验证四种 `FinishReason` 和十五种 `ai::ErrorCode`。`FinishName` 和 `ModelErrorSummary` 的 `switch` 均列全当前枚举成员，函数末尾的回退仅处理枚举范围以外的值。
 - `ConnectionPool` 用例验证借用、复用、超时、销毁过期连接及创建失败后归还名额。`Pool::Acquire` 在同一把锁内等到有空闲连接或有创建名额，再决定当前操作。发现过期连接会重试，借到空闲连接会返回或重试，其余路径已取得创建名额。
+- `LeaseRenewer::Track` 持有续租器的共享所有权，析构开始之前该对象仍可注册任务。`LeaseRenewer` 用例检查取消、停止和退出。配额补写的退出唤醒由 `QuotaLedger` 与 `integration.notify.infra` 验证。
 - `MySqlArgumentsDeathTest.ReportsLibraryInitializationFailureAndAllowsARetry` 验证 MySQL 客户端库初始化失败能报告明确错误，下一次构造会重新尝试初始化并进入连接配置校验。
 - `ChatWorkers.SkipsCancelledJobsOnBothTheNormalAndDisconnectWorkers` 固定关停与取队列任务交错时的取消状态，验证普通工作线程和断线清理线程均跳过已取消的任务，继续执行下一项。
 - `HistoryIntegration.ConversationsAndMessagesArePaginatedAndOnlyVisibleToTheirOwner` 验证禁止续租用户消息并允许续租同一轮的助手回复。`StorageIntegration.MySqlBindsValuesAndReportsSqlErrorsWithoutChangingData` 验证没有结果集的 SQL 返回空行集合，随后仍可读取同一连接的会话变量。
 - `StorageIntegration.MySqlDiscardsTheConnectionWhenRollbackFails` 验证失效租约拒绝读写和开始新事务，提交返回结果未知。归还失效租约后，连接池发放不同的可用连接。
-- `HistoryIntegration` 验证沿父消息回溯时拒绝环，并验证已扣次的续写再次回滚后仍保留扣次记录。`ChatHttp.RecordsInterruptionWhenTheClientCancelsAtEitherQuotaCheck` 验证准入前取消，以及模型工作线程读额度遇到 Redis 错误时客户端同时断开，两者均保存中断状态。
+- `HistoryIntegration` 验证沿父消息回溯时拒绝环，并验证已扣次的续写再次回滚后仍保留扣次记录。回复版本查询只选取当前回复链里传入的消息 ID，结果对应链内已有的消息。
 - `integration.core.api` 验证账户密码哈希发生变化时旧验证证明失效。`integration.auth.admin_accounts` 验证移除管理密码后已有管理会话无法调用管理操作。`integration.auth.email` 验证已绑定邮箱收到密码修改通知，旧会话失效。`Siteverify.DistinguishesAUsedChallengeFromAnUnexpectedRedisReply` 验证 Redis 核销的成功、已使用和无效回复。
 - `SendStartupFailure` 和 `MakeChannel` 对同一份只读配置使用相同的 `Enabled()` 条件。配置启用后，`MakeChannel` 返回一个通道或抛异常，空通道返回只在未启用配置时发生。
 - `Service::ProcessEvent` 检查冷却表达到上限后才选择最早记录，此时表至少有一项，`std::min_element` 返回表内位置。回收已到期以及冷却表满时淘汰记录由 `NotificationServiceTest.ReclaimsExpiredAndFullCooldownTables` 验证。
-- Redis 会话续期、列表读取和设备撤销的命令错误已有 `integration.notify.infra`。其余运行时失败和可独立测试业务分支仍需逐项核对。
-- #101 的逐行和可达业务分支验收尚未完成。
+- 通知工作线程只在配置汇总通道后进入汇总发送。回包大小、无效回包及取消由 `NotifyDeliveryTest` 验证。UTC 时间格式由 `NotificationTypesTest` 验证，固定数字格式写入本地缓冲，失败时的默认值属于格式化库防护。
+- Redis 会话续期、列表读取和设备撤销的命令错误由 `integration.notify.infra` 验证。SMTP 告警只接受有 SMTP 来源的发送错误，Redis 邮件验证码故障用例核对无 SMTP 告警的分支。

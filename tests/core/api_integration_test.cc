@@ -236,7 +236,7 @@ TEST(ChatHttp, RecordsFailedGenerationAndReportsAnUnexpectedResponseWakeError)
   EXPECT_EQ(event.http_status, 500);
 }
 
-TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsAtEitherQuotaCheck)
+TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsDuringAdmissionOrWhileCheckingWorkerQuota)
 {
   const auto config = FixtureConfig();
   db::MySql mysql(config.mysql);
@@ -250,16 +250,18 @@ TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsAtEitherQuotaCheck)
   const auto registration = Register(user, "chat_cancel_at_quota");
   ASSERT_EQ(registration.status, 201) << registration.body;
   const auto cookie = registration.Header("Set-Cookie");
-  for (bool during_worker : {false, true})
+  enum class CancelAt { AdmissionQuota, WorkerSubmission, WorkerQuota };
+  for (const auto stage : {CancelAt::AdmissionQuota, CancelAt::WorkerSubmission, CancelAt::WorkerQuota})
   {
-    SCOPED_TRACE(during_worker);
+    SCOPED_TRACE(static_cast<int>(stage));
+    const bool during_worker = stage == CancelAt::WorkerQuota;
     const auto response = std::make_shared<HttpResponse>();
     HttpResponseTestPeer::SetWake(*response);
     bool scheduled = false;
     unsigned reads = 0;
     const auto quota = quota::LedgerTestPeer::Create([&](const auto &args) {
       ++reads;
-      if (!during_worker || scheduled)
+      if (stage == CancelAt::AdmissionQuota || scheduled)
         HttpResponseTestPeer::Cancel(*response);
       if (scheduled)
         throw db::Error{db::ErrorCode::Unavailable, "quota fixture lost Redis"};
@@ -270,10 +272,15 @@ TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsAtEitherQuotaCheck)
     chat::RegisterChatRoutes(router, auth, history, models, quota,
         [](auto run) { run(); return true; },
         [&](auto run, auto authorize, const auto &stream_response, bool stream) {
-          EXPECT_TRUE(during_worker);
+          EXPECT_NE(stage, CancelAt::AdmissionQuota);
           EXPECT_FALSE(authorize);
           EXPECT_TRUE(stream);
           scheduled = true;
+          if (stage == CancelAt::WorkerSubmission)
+          {
+            HttpResponseTestPeer::Cancel(*stream_response);
+            return false;
+          }
           stream_response->StartStream();
           run();
           return true;
@@ -288,7 +295,7 @@ TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsAtEitherQuotaCheck)
             {{"x-chat-request", "1"}, {"content-type", "application/json"},
              {"cookie", cookie.substr(0, cookie.find(';'))}}}, response);
 
-    EXPECT_EQ(scheduled, during_worker);
+    EXPECT_EQ(scheduled, stage != CancelAt::AdmissionQuota);
     EXPECT_EQ(reads, during_worker ? 2u : 1u);
     EXPECT_TRUE(response->cancelToken()->load());
     const auto wire = HttpResponseTestPeer::Output(*response);
