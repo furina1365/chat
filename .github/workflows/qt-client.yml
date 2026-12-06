@@ -1,0 +1,64 @@
+name: Qt client
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to package
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Qt client (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt build and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake dpkg-dev file g++ make qt6-base-dev qt6-webengine-dev
+
+      - name: Build Qt client
+        run: |
+          cmake -S qt-client -B build-qt -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-qt --parallel 4
+
+      - name: Smoke test the client executable
+        run: QT_QPA_PLATFORM=offscreen ./build-qt/chat-qt --help
+
+      - name: Package Qt client
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(dpkg --print-architecture)" = "$PACKAGE_ARCH"
+          tag="${RELEASE_TAG:-v0.0.0}"
+          version="${tag#v}"
+          # Debian sorts versions with a tilde suffix before the corresponding stable version.
+          cpack --config build-qt/CPackConfig.cmake -G DEB -B dist/qt \
+            -D "CPACK_DEBIAN_PACKAGE_VERSION=${version//-/\~}" \
+            -D "CPACK_DEBIAN_FILE_NAME=chat-qt-${tag}-linux-${PACKAGE_ARCH}.deb"
+
+      - name: Upload Qt client package
+        if: inputs.tag != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: qt-client-${{ matrix.arch }}
+          path: dist/qt/chat-qt-${{ inputs.tag }}-linux-${{ matrix.arch }}.deb
+          if-no-files-found: error
+          overwrite: true

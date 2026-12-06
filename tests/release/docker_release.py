@@ -519,8 +519,13 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
         self.assertRegex(build_job, r"(?m)^\s+contents:\s*read\s*$")
         self.assertRegex(build_job, r"(?m)^\s+packages:\s*write\s*$")
 
+        qt_job = _extract_job_block(text, "build-qt")
+        self.assertIn("uses: ./.github/workflows/qt-client.yml", qt_job)
+        self.assertIn("tag: ${{ github.ref_name }}", qt_job)
+        self.assertRegex(qt_job, r"(?m)^\s+contents:\s*read\s*$")
+
         manifest_job = _extract_job_block(text, "publish-manifest")
-        self.assertRegex(manifest_job, r"(?m)^\s+needs:\s*build-and-smoke\s*$")
+        self.assertIn("needs: [build-and-smoke, build-qt]", manifest_job)
         self.assertRegex(manifest_job, r"(?m)^\s+runs-on:\s*ubuntu-24\.04\s*$")
         self.assertRegex(manifest_job, r"(?m)^\s+contents:\s*read\s*$")
         self.assertRegex(manifest_job, r"(?m)^\s+packages:\s*write\s*$")
@@ -615,6 +620,11 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
         self.assertIn("GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}", release_job)
         self.assertIn("dist/chat-deploy-${GITHUB_REF_NAME}.tar.gz", release_job)
         self.assertIn("dist/SHA256SUMS.txt", release_job)
+        self.assertIn("actions/download-artifact@v4", release_job)
+        self.assertIn("pattern: qt-client-*", release_job)
+        self.assertIn("for arch in amd64 arm64", release_job)
+        self.assertIn("dist/qt/chat-qt-${GITHUB_REF_NAME}-linux-${arch}.deb", release_job)
+        self.assertIn('"${qt_packages[@]}"', release_job)
 
     def test_workflow_yaml_syntax_and_no_run_expression_injection(self):
         text = self._read_workflow()
@@ -644,7 +654,7 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
             self.assertIsInstance(triggers, dict)
             self.assertIn("v*", triggers["push"]["tags"])
             jobs = parsed["jobs"]
-            self.assertEqual(list(jobs.keys()), ["build-and-smoke", "publish-manifest", "create-release", "deploy"])
+            self.assertEqual(list(jobs.keys()), ["build-and-smoke", "build-qt", "publish-manifest", "create-release", "deploy"])
             self.assertEqual(jobs["build-and-smoke"]["permissions"], {"contents": "read", "packages": "write"})
             self.assertEqual(jobs["publish-manifest"]["permissions"], {"contents": "read", "packages": "write"})
             self.assertEqual(jobs["create-release"]["permissions"], {"contents": "write"})

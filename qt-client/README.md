@@ -4,6 +4,16 @@
 
 ![Chat Qt 桌面客户端中的对话、公式和代码块](../docs/assets/chat-qt-desktop.png)
 
+## 从 Release 安装
+
+每次推送版本标签，GitHub Actions 会构建 Ubuntu 24.04 的 `amd64` 和 `arm64` 安装包，并和服务端部署包一起上传。下载与系统架构匹配的 `.deb`，在下载目录运行下面的命令，将 `vX.Y.Z` 换成实际版本。[GitHub Releases](https://github.com/furina1365/chat/releases)
+
+```bash
+sudo apt install ./chat-qt-vX.Y.Z-linux-$(dpkg --print-architecture).deb
+```
+
+安装后可从应用菜单打开 **Chat Qt**，也可以在终端运行 `chat-qt`。发往 `master` 的 PR 会在同样的两种架构上自动编译客户端并检查打包。
+
 ## 构建与运行
 
 需要 C++17 编译器、CMake 3.23+ 和 Qt 6.2+ 的 Widgets、Network、WebEngine Widgets 模块。在 Ubuntu 上可用 `sudo apt install qt6-base-dev qt6-webengine-dev` 安装 Qt 开发包。
