@@ -419,6 +419,51 @@ TEST(AcceptorDeathTest, AcceptsAWaitingPeerAfterDescriptorCapacityReturns)
   }, ::testing::ExitedWithCode(0), "");
 }
 
+TEST(AcceptorIntegration, RetriesAcceptWhenDataOperationsReachCapacity)
+{
+  const auto listener = Socket::CreateListen(InetAddress(0, "127.0.0.1"));
+  ASSERT_GE(listener.fd(), 0);
+  sockaddr_in local{};
+  socklen_t length = sizeof(local);
+  ASSERT_EQ(getsockname(listener.fd(), reinterpret_cast<sockaddr *>(&local), &length), 0);
+  const InetAddress endpoint(local);
+  const auto first = Socket::CreateConnect(endpoint);
+  const auto waiting = Socket::CreateConnect(endpoint);
+  ASSERT_GE(first.fd(), 0);
+  ASSERT_GE(waiting.fd(), 0);
+
+  int descriptors[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, descriptors), 0);
+  const Socket pending(descriptors[0]), trigger(descriptors[1]);
+  net::proactor::Acceptor acceptor;
+  net::proactor::UringLoop loop;
+  ASSERT_TRUE(loop.Init());
+  loop.SetShutdownCallback([&] { acceptor.Stop(); });
+  std::size_t accepted = 0;
+  ASSERT_TRUE(acceptor.Init(&loop, listener.fd(), [&](int fd, const InetAddress &peer) {
+    const Socket connection(fd);
+    EXPECT_EQ(peer.GetIp(), "127.0.0.1");
+    if (++accepted == 1)
+    {
+      // The wakeup is the sole outstanding operation after accepting the first peer.
+      EXPECT_TRUE(FillDataOperations(loop.ring(), pending.fd(), 1, false));
+      EXPECT_EQ(send(trigger.fd(), "x", 1, MSG_NOSIGNAL), 1);
+    }
+    else
+      loop.Quit();
+  }));
+
+  const auto deadline = NowMs() + 2000;
+  while (!accepted && NowMs() < deadline)
+    loop.ring().Wait(50);
+  EXPECT_EQ(accepted, 1u);
+  EXPECT_TRUE(loop.timerQueue().NextDeadline());
+
+  loop.timerQueue().AddTimer(NowMs() + 3000, [&] { loop.Quit(); });
+  loop.Loop();
+  EXPECT_EQ(accepted, 2u);
+}
+
 TEST(UringFaultDeathTest, ReportsKernelFailuresForSubmissionAndWaiting)
 {
   EXPECT_EXIT({
@@ -490,6 +535,30 @@ TEST(UringCapacity, ReservesRoomForCancellationWhenTheIoLimitIsReached)
   EXPECT_TRUE(ring.empty());
   EXPECT_EQ(cancelled, 1u);
   EXPECT_EQ(completed, kDataOperations);
+}
+
+TEST(UringCapacity, CancelsEveryPendingPollAtTheDataLimit)
+{
+  int descriptors[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, descriptors), 0);
+  const Socket receiver(descriptors[0]), quiet_peer(descriptors[1]);
+  net::proactor::Uring ring;
+  ASSERT_TRUE(ring.Init());
+  std::size_t cancelled = 0;
+  for (std::size_t i = 0; i < kDataOperations; ++i)
+  {
+    const auto operation = ring.Submit([&](io_uring_sqe *entry, net::proactor::Operation &) {
+      io_uring_prep_poll_add(entry, receiver.fd(), POLLIN);
+    }, [&](int result, net::proactor::Operation &) {
+      EXPECT_EQ(result, -ECANCELED);
+      ++cancelled;
+    });
+    ASSERT_NE(operation, 0u) << i;
+  }
+
+  ASSERT_NO_THROW(ring.CancelAll());
+  EXPECT_TRUE(ring.empty());
+  EXPECT_EQ(cancelled, kDataOperations);
 }
 #endif
 } // namespace
