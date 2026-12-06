@@ -109,9 +109,17 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  build-qt:
+    name: Build Qt client packages
+    permissions:
+      contents: read
+    uses: ./.github/workflows/qt-client.yml
+    with:
+      tag: ${{ github.ref_name }}
+
   publish-manifest:
     name: Publish multi-arch manifest
-    needs: build-and-smoke
+    needs: [build-and-smoke, build-qt]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -211,6 +219,13 @@ jobs:
         run: |
           python3 scripts/release-bundle.py package --tag "${GITHUB_REF_NAME}" --output-dir dist
 
+      - name: Download Qt client packages
+        uses: actions/download-artifact@v7
+        with:
+          path: dist/qt
+          pattern: qt-client-*
+          merge-multiple: true
+
       - name: Generate release notes header
         run: |
           python3 - <<'PY'
@@ -238,6 +253,14 @@ jobs:
           - **Host MySQL & Redis (`compose.yaml`, default):** Copy `config.json.example` to `config.json` (ensure UID `10001` read access, e.g. `chmod 644 config.json`), import `backend/db/schema.sql` for new installs, then run `docker compose up -d`.
           - **Standalone stack (`compose.standalone.yaml`):** Copy `.env.standalone.example` to `.env` and `config.standalone.json.example` to `config.json`, adjust credentials and model settings, then run `docker compose -f compose.standalone.yaml up -d` (binds `127.0.0.1:53411` without exposing MySQL/Redis host ports).
 
+          ## Chat Qt Desktop Client
+
+          Install the Ubuntu 24.04 package for your architecture (`amd64` or `arm64`):
+
+          ```bash
+          sudo apt install ./chat-qt-{tag}-linux-$(dpkg --print-architecture).deb
+          ```
+
           ## Upgrade & Database Migrations
 
           Before upgrading an existing instance, stop the `server` container, back up your database, review and apply any new SQL migrations under `backend/db/migrations/`, and then pull and start the new image.
@@ -260,9 +283,19 @@ jobs:
           if [ "${IS_PRERELEASE}" = "true" ]; then
             args+=(--prerelease)
           fi
+          qt_packages=()
+          for arch in amd64 arm64; do
+            package="dist/qt/chat-qt-${GITHUB_REF_NAME}-linux-${arch}.deb"
+            if [ ! -s "$package" ]; then
+              echo "Missing Qt client package: $package" >&2
+              exit 1
+            fi
+            qt_packages+=("$package")
+          done
           gh "${args[@]}" \
             "dist/chat-deploy-${GITHUB_REF_NAME}.tar.gz" \
-            "dist/SHA256SUMS.txt"
+            "dist/SHA256SUMS.txt" \
+            "${qt_packages[@]}"
 
   deploy:
     name: Deploy to production
