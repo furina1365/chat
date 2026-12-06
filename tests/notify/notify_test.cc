@@ -155,6 +155,23 @@ TEST(FeishuPayload, FormatsAlertMetadataAndBoundsInlineText)
   const auto fallback = card.at("elements").at(0).at("content").get<std::string>();
   EXPECT_NE(fallback.find("`unknown` (`unknown`)"), fallback.npos);
   EXPECT_NE(fallback.find("Service error occurred"), fallback.npos);
+
+  defaults.event.location.function = "";
+  defaults.event.http_method = "POST";
+  defaults.event.provider = "provider-only";
+  const auto metadata = [&] {
+    return detail::BuildAlertCardPayload(defaults).at("card").at("elements").at(0).at("content").get<std::string>();
+  };
+  const auto method_and_provider = metadata();
+  EXPECT_NE(method_and_provider.find("`unknown` (`unknown`)"), method_and_provider.npos);
+  EXPECT_NE(method_and_provider.find("`route=POST` | `model=provider-only`"), method_and_provider.npos);
+  defaults.event.http_method.clear();
+  defaults.event.http_path = "/api/chat?fixture=secret";
+  defaults.event.provider.clear();
+  defaults.event.model = "model-only";
+  const auto path_and_model = metadata();
+  EXPECT_NE(path_and_model.find("`route=/api/chat` | `model=model-only`"), path_and_model.npos);
+  EXPECT_EQ(path_and_model.find("fixture=secret"), path_and_model.npos);
 }
 
 TEST(FeishuPayload, SelectsTheSummaryColorAndReportsOverflow)
@@ -184,6 +201,8 @@ TEST(FeishuPayload, SelectsTheSummaryColorAndReportsOverflow)
   EXPECT_NE(lines().find("其余 2 项合计 5 次"), std::string::npos);
   summary.overflow_truncated = true;
   EXPECT_NE(lines().find("其余至少 3 项合计 5 次"), std::string::npos);
+  summary.other_entries_count = 0;
+  EXPECT_NE(lines().find("其余至少 1 项合计 5 次"), std::string::npos);
 }
 
 TEST(FeishuPayload, SignsWithTheTimestampAndAcceptsBothResponseCodeFields)
