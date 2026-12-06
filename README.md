@@ -11,8 +11,9 @@
 [![Docker](https://img.shields.io/badge/Deploy-Docker%20%7C%20Binary-2496ED?logo=docker&logoColor=white)](docs/deployment.md)
 [![GitHub Releases](https://img.shields.io/github/v/release/furina1365/chat?label=Release&logo=github)](https://github.com/furina1365/chat/releases)
 [![GHCR](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](https://github.com/users/furina1365/packages?repo_name=chat)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-[核心特性](#核心特性) · [界面预览](#界面预览) · [架构概览](#架构概览) · [快速开始](#快速开始) · [模型协议](#支持的模型协议) · [文档导航](#文档导航) · [Releases](https://github.com/furina1365/chat/releases)
+[核心特性](#核心特性) · [界面预览](#界面预览) · [架构概览](#架构概览) · [快速开始](#快速开始) · [模型协议](#支持的模型协议) · [文档导航](#文档导航) · [Releases](https://github.com/furina1365/chat/releases) · [License](LICENSE)
 
 </div>
 
@@ -341,3 +342,9 @@ ctest --test-dir build-proactor -L '^integration$' --output-on-failure
 | 数据存储 | [SOCI 4.1.4](https://github.com/SOCI/soci)、[redis-plus-plus 1.3.15](https://github.com/sewenew/redis-plus-plus)、[hiredis 1.3.0](https://github.com/redis/hiredis) | MySQL 事务/参数绑定与 Redis 连接池 |
 | 上游与基础 | libcurl、OpenSSL、[nlohmann/json 3.12.0](https://github.com/nlohmann/json)、[fmt 11.2.0](https://github.com/fmtlib/fmt) | 模型流式调用、Turnstile、SMTP、Webhook、scrypt 与 JSON 解析 |
 | 前端渲染 | TypeScript 7、esbuild、[markdown-it](https://github.com/markdown-it/markdown-it)、[KaTeX](https://katex.org/)、[highlight.js](https://highlightjs.org/)、[DOMPurify](https://github.com/cure53/DOMPurify) | 严格类型前端、富文本公式渲染与 XSS 防护 |
+
+---
+
+## 许可证
+
+本项目基于 [MIT License](LICENSE) 开源。

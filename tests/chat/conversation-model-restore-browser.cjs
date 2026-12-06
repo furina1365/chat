@@ -7,6 +7,7 @@ const password = process.env.CHAT_PASSWORD;
 
 async function login(page) {
   await page.goto(url);
+  await page.locator('#landing-login').click();
   await page.locator('#auth-identifier:visible').waitFor();
   await page.locator('#auth-identifier').fill(username);
   await page.locator('#auth-password').fill(password);

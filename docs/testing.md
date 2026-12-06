@@ -353,6 +353,8 @@ NODE_PATH=/tmp/chat-browser-deps/node_modules \
   ctest --test-dir build-reactor -L '^browser$' --output-on-failure
 ```
 
+`browser.landing_page` 验证首页、演示和登录入口。`browser.conversation_rename` 验证列表与顶栏的行内改名及保存。`browser.scroll_top_anchor` 验证桌面与手机上的新消息滚动位置。`browser.thinking_toggle` 验证流式回复和轮询期间的思考展开状态。
+
 要验证 Nginx 重写 Host、HTTPS Cookie 和浏览器跨源预检，同一次配置加入 `-DCHAT_TEST_NGINX="$(command -v nginx)"`。用 `-R '^browser\.proxy_origin$'` 可单独运行。测试在独立目录和回环端口启动 Nginx。
 
 ### 单测覆盖率

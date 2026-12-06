@@ -133,7 +133,39 @@ export interface ReasoningView {
   title: HTMLSpanElement;
   content: HTMLDivElement;
   text: string;
+  messageId?: string;
 }
+
+export interface StreamView {
+  article: HTMLElement;
+  content: HTMLDivElement;
+  text: string;
+  reasoning?: ReasoningView;
+}
+
+export type MessageView =
+  | {
+    role: 'user';
+    article: HTMLElement;
+    message: Message;
+    bodyText?: string;
+  }
+  | {
+    role: 'assistant';
+    article: HTMLElement;
+    message: Message;
+    content: HTMLDivElement;
+    bodyText?: string;
+    note?: HTMLParagraphElement;
+    reasoning?: ReasoningView;
+    actions: HTMLDivElement;
+    copy: HTMLButtonElement;
+    regenerate: HTMLButtonElement;
+    showRegenerateLabel?: boolean;
+    continueButton?: HTMLButtonElement;
+    versionsKey?: string;
+    versionsElement?: HTMLElement | null;
+  };
 
 export interface TokenUsage {
   confirmed_tokens: number;

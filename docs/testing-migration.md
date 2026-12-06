@@ -18,6 +18,10 @@
 | `test-continue-reply.py` | `integration.chat.continue_reply` |
 | `test-stream-size-limits.py`、`stream-size-limits-browser.cjs` | `integration.chat.stream_limits`、`browser.stream_limits` |
 | `test-conversation-model-restore.py`、`conversation-model-restore-browser.cjs` | `integration.chat.model_restore`、`browser.model_restore` |
+| `test-landing-page.py`、`landing-page-browser.cjs` | `browser.landing_page` |
+| `test-conversation-rename.py`、`conversation-rename-browser.cjs` | `browser.conversation_rename` |
+| `test-scroll-top-anchor.py`、`scroll-top-anchor-browser.cjs` | `browser.scroll_top_anchor` |
+| `test-thinking-toggle.py`、`thinking-toggle-browser.cjs` | `browser.thinking_toggle` |
 | `test-context-length-exceeded.py` | `integration.ai.context_limit` |
 | `test-thinking-effort.py` | `integration.ai.thinking_effort` |
 | `test-personal-token-quota.py` | `integration.quota.personal` |

@@ -194,6 +194,11 @@ if(CHAT_TEST_CHROMIUM)
     --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}")
   chat_python_test(browser.chat_rendering "browser;chat" 120 tests.chat.browser_rendering
     --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}")
+  foreach(browser_case landing-page conversation-rename scroll-top-anchor thinking-toggle)
+    string(REPLACE "-" "_" test_name "${browser_case}")
+    chat_python_test("browser.${test_name}" "browser;chat" 120 tests.chat.browser_ux
+      --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}" "${browser_case}")
+  endforeach()
   if(CHAT_TEST_NGINX)
     chat_python_test(browser.proxy_origin "browser;http" 120 tests.http.proxy_origin
       --server "$<TARGET_FILE:server>" --chromium "${CHAT_TEST_CHROMIUM}" --nginx "${CHAT_TEST_NGINX}")

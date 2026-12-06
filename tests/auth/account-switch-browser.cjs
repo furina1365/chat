@@ -13,6 +13,7 @@ function account(page, username) {
 async function loginForm(context) {
   const page = await context.newPage();
   await page.goto(url);
+  await page.locator('#landing-login').click();
   await page.locator('#auth-identifier:visible').waitFor();
   await page.waitForLoadState('networkidle');
   return page;

@@ -47,18 +47,23 @@
     applyTheme(theme);
     return theme;
   }
-  function bindThemeToggle(button) {
+  function bindThemeToggle(...buttons) {
     let theme = initTheme();
-    syncToggleLabel(button, theme);
-    button.addEventListener("click", () => {
-      theme = theme === "dark" ? "light" : "dark";
-      applyTheme(theme, true);
-      syncToggleLabel(button, theme);
-      try {
-        localStorage.setItem(THEME_KEY, theme);
-      } catch {
-      }
-    });
+    const syncAll = () => {
+      for (const button of buttons) syncToggleLabel(button, theme);
+    };
+    syncAll();
+    for (const button of buttons) {
+      button.addEventListener("click", () => {
+        theme = theme === "dark" ? "light" : "dark";
+        applyTheme(theme, true);
+        syncAll();
+        try {
+          localStorage.setItem(THEME_KEY, theme);
+        } catch {
+        }
+      });
+    }
   }
 
   // src/turnstile.ts
@@ -133,7 +138,11 @@
   var drafts = /* @__PURE__ */ new Map();
   var draftStoragePrefix = "chat:draft:";
   var messageViews = /* @__PURE__ */ new WeakMap();
-  var reasoningViews = /* @__PURE__ */ new WeakMap();
+  var conversationMessageViews = /* @__PURE__ */ new WeakMap();
+  var streamViews = /* @__PURE__ */ new WeakMap();
+  var turnViews = /* @__PURE__ */ new WeakMap();
+  var activeTurnByConversation = /* @__PURE__ */ new Map();
+  var expandedReasoning = /* @__PURE__ */ new WeakMap();
   var conversations = [];
   var activeId = null;
   var historyError = "";
@@ -354,6 +363,8 @@
     const closed = authConfig?.registration_enabled === false;
     $("#auth-switch").hidden = authMode === "login" && closed;
     $("#auth-registration-closed").hidden = authMode !== "login" || !closed;
+    $("#landing-cta").textContent = closed ? "\u767B\u5F55\u4F7F\u7528" : "\u521B\u5EFA\u8D26\u53F7";
+    $("#landing-cta-note").hidden = !closed;
   }
   function loadAuthConfig(refresh = false) {
     if (authConfig && !refresh && !authConfigRequest) return Promise.resolve(authConfig);
@@ -570,7 +581,10 @@
     notices.clear();
     selectingBranches.clear();
     conversationErrors.clear();
+    activeTurnByConversation.clear();
     conversationLoad = null;
+    renamingTarget = null;
+    renameSaving = false;
     creatingConversation = null;
     createError = "";
     conversations = [];
@@ -590,12 +604,12 @@
     emailVerifiedUntil = 0;
     shell.hidden = true;
     $("#auth-screen").hidden = false;
-    setAuthMode("login", message);
+    openAuthModal("login", message);
     render();
   }
   async function startSession({ user, session_id }) {
     recoverSession = false;
-    clearAuthChallenge();
+    closeAuthModal();
     clearChatVerification();
     if (currentSessionId !== session_id) drafts.clear();
     clearStoredDrafts(session_id);
@@ -873,7 +887,30 @@
     });
     if ((mode === "login" || mode === "register") && mode === authMode && !currentUser) void mountAuthChallenge(mode);
   });
+  var authDialog = $("#auth-dialog");
+  function openAuthModal(mode, message = "") {
+    const closed = authConfig?.registration_enabled === false;
+    const resolved = mode === "register" && closed ? "login" : mode;
+    setAuthMode(resolved, message);
+    if (!authDialog.open) authDialog.showModal();
+    const focusId = resolved === "register" ? "#auth-username" : resolved === "forgot" || resolved === "reset" ? "#auth-email" : "#auth-identifier";
+    document.querySelector(focusId)?.focus();
+  }
+  function closeAuthModal() {
+    clearAuthChallenge();
+    if (authDialog.open) authDialog.close();
+  }
   $("#auth-switch").addEventListener("click", () => setAuthMode(authMode === "login" ? "register" : "login"));
+  $("#landing-login").addEventListener("click", () => openAuthModal("login"));
+  $("#landing-cta").addEventListener("click", () => openAuthModal(authConfig?.registration_enabled === false ? "login" : "register"));
+  $("#auth-close").addEventListener("click", closeAuthModal);
+  authDialog.addEventListener("click", (event) => {
+    if (event.target === authDialog) closeAuthModal();
+  });
+  authDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeAuthModal();
+  });
   $("#auth-screen").addEventListener("click", (event) => {
     if (event.target?.closest("#auth-turnstile-retry") && (authMode === "login" || authMode === "register")) {
       void mountAuthChallenge(authMode);
@@ -1054,6 +1091,7 @@
   }
   function openAccount(view = "home") {
     if (!currentUser || $("#account-page").dataset.busy) return;
+    renamingTarget = null;
     closeAccountMenu();
     updateAccountUser(currentUser);
     closeSidebar();
@@ -1073,12 +1111,18 @@
   }
   $("#account-menu").addEventListener("beforetoggle", (event) => {
     if (event.newState !== "open") return;
-    const rect = $("#open-account").getBoundingClientRect();
+    const trigger = $("#open-account");
+    const rect = trigger.getBoundingClientRect();
+    const footer = trigger.closest(".sidebar-account")?.getBoundingClientRect();
+    const topEdge = footer ? Math.min(rect.top, footer.top) : rect.top;
     const menu = $("#account-menu");
-    menu.style.left = `${Math.max(8, rect.left)}px`;
-    menu.style.bottom = `${innerHeight - rect.top + 8}px`;
-    menu.style.width = `${Math.min(280, innerWidth - 16)}px`;
-    menu.style.maxHeight = `${Math.max(100, rect.top - 16)}px`;
+    const width = Math.min(rect.width, innerWidth - 16);
+    const left = Math.min(Math.max(8, rect.left), innerWidth - width - 8);
+    menu.style.left = `${left}px`;
+    menu.style.bottom = `${innerHeight - topEdge + 6}px`;
+    menu.style.width = `${width}px`;
+    menu.style.maxHeight = `${Math.max(100, topEdge - 16)}px`;
+    void refreshTokenUsage();
   });
   $("#account-menu").addEventListener("toggle", () => {
     $("#open-account").setAttribute("aria-expanded", String($("#account-menu").matches(":popover-open")));
@@ -1213,19 +1257,134 @@
     });
   });
   $("#more-history").addEventListener("click", () => loadHistory(true));
-  $("#rename-conversation").addEventListener("click", async () => {
-    const conversation = currentConversation();
-    if (!conversation) return;
-    const title = window.prompt("\u5BF9\u8BDD\u6807\u9898", conversation.title)?.trim();
-    if (!title) return;
+  var renameForm = $("#rename-form");
+  var renameInput = $("#rename-input");
+  var conversationTitleEl = $("#conversation-title");
+  var titleEncoder = new TextEncoder();
+  var sidebarRenameForm = document.createElement("form");
+  sidebarRenameForm.className = "sidebar-rename-form";
+  var sidebarRenameInput = document.createElement("input");
+  sidebarRenameInput.className = "sidebar-rename-input";
+  sidebarRenameInput.name = "title";
+  sidebarRenameInput.type = "text";
+  sidebarRenameInput.maxLength = 256;
+  sidebarRenameInput.autocomplete = "off";
+  sidebarRenameInput.setAttribute("aria-label", "\u5BF9\u8BDD\u6807\u9898");
+  sidebarRenameForm.append(sidebarRenameInput);
+  var renamingTarget = null;
+  var renameSaving = false;
+  var sidebarRowViews = /* @__PURE__ */ new WeakMap();
+  function renameEditorControls(source) {
+    return source === "topbar" ? { form: renameForm, input: renameInput } : { form: sidebarRenameForm, input: sidebarRenameInput };
+  }
+  function syncRenameUi(conversation = currentConversation()) {
+    const renamable = Boolean(conversation?.loaded);
+    const topbarEditing = Boolean(renamable && renamingTarget?.source === "topbar" && renamingTarget.id === conversation.id);
+    conversationTitleEl.hidden = topbarEditing;
+    conversationTitleEl.dataset.renamable = String(renamable);
+    conversationTitleEl.title = renamable ? "\u53CC\u51FB\u91CD\u547D\u540D\u5BF9\u8BDD" : "";
+    renameForm.hidden = !topbarEditing;
+    for (const controls of [renameEditorControls("topbar"), renameEditorControls("sidebar")]) {
+      controls.input.disabled = renameSaving;
+    }
+  }
+  function startRename(target, source) {
+    if (!target || renameSaving) return;
+    if (source === "topbar" && !target.loaded) return;
+    renamingTarget = { id: target.id, source };
+    const { input } = renameEditorControls(source);
+    input.value = target.title;
+    formError = "";
+    render();
+    input.focus({ preventScroll: true });
+    input.select();
+  }
+  function cancelRename(restoreFocus = false) {
+    if (!renamingTarget || renameSaving) return;
+    const previous = renamingTarget;
+    renamingTarget = null;
+    formError = "";
+    render();
+    if (restoreFocus && previous.source === "sidebar") {
+      const conversation = conversations.find((item) => item.id === previous.id);
+      const view = conversation ? sidebarRowViews.get(conversation) : void 0;
+      view?.renameButton.focus({ preventScroll: true });
+    }
+  }
+  async function submitRename(source, trigger = "submit") {
+    if (renameSaving || renamingTarget?.source !== source) return;
+    const target = conversations.find((item) => item.id === renamingTarget.id);
+    if (!target) {
+      cancelRename(false);
+      return;
+    }
+    const { form, input } = renameEditorControls(source);
+    const title = input.value.trim();
+    if (!title) {
+      if (trigger === "blur") {
+        cancelRename(false);
+        return;
+      }
+      formError = "\u8BF7\u8F93\u5165\u5BF9\u8BDD\u6807\u9898\u3002";
+      updateComposer();
+      input.focus({ preventScroll: true });
+      return;
+    }
+    if (titleEncoder.encode(title).byteLength > 256) {
+      formError = "\u5BF9\u8BDD\u6807\u9898\u987B\u4E3A 1\u2013256 \u5B57\u8282\u3002";
+      updateComposer();
+      input.focus({ preventScroll: true });
+      return;
+    }
+    if (title === target.title) {
+      cancelRename(trigger === "submit" && source === "sidebar");
+      return;
+    }
+    const epoch = authEpoch;
+    renameSaving = true;
+    formError = "";
+    syncRenameUi();
+    updateComposer();
     try {
-      await api("/api/conversation/rename", { conversation_id: conversation.id, title });
-      conversation.title = title;
+      await api("/api/conversation/rename", { conversation_id: target.id, title });
+      if (epoch !== authEpoch || !conversations.includes(target)) return;
+      target.title = title;
+      if (renamingTarget?.id === target.id && renamingTarget.source === source) {
+        renamingTarget = null;
+      }
       render();
+      if (trigger === "submit" && source === "sidebar") {
+        sidebarRowViews.get(target)?.renameButton.focus({ preventScroll: true });
+      }
     } catch (error) {
+      if (epoch !== authEpoch || !conversations.includes(target)) return;
       formError = errorMessage(error);
       updateComposer();
+    } finally {
+      renameSaving = false;
+      if (epoch === authEpoch) {
+        syncRenameUi(currentConversation());
+        if (renamingTarget?.source === source && !form.hidden && form.isConnected) {
+          input.focus({ preventScroll: true });
+          input.select();
+        }
+      }
     }
+  }
+  conversationTitleEl.addEventListener("dblclick", () => startRename(currentConversation(), "topbar"));
+  renameForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitRename("topbar", "submit");
+  });
+  sidebarRenameForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitRename("sidebar", "submit");
+  });
+  renameInput.addEventListener("blur", () => {
+    void submitRename("topbar", "blur");
+  });
+  sidebarRenameInput.addEventListener("blur", () => {
+    void submitRename("sidebar", "blur");
   });
   function currentConversation() {
     return conversations.find((item) => item.id === activeId);
@@ -1260,9 +1419,11 @@
     notices.delete(id);
     writeDraft(id, "");
     conversationErrors.delete(id);
+    activeTurnByConversation.delete(id);
     clearTimeout(polling.get(id));
     polling.delete(id);
     conversations = conversations.filter((conversation) => conversation.id !== id);
+    if (renamingTarget?.id === id) renamingTarget = null;
     if (activeId === id) {
       activeId = null;
       conversationLoad = null;
@@ -1276,6 +1437,10 @@
   async function switchConversation(id, replace = false) {
     if (!$("#account-page").hidden) closeAccount(false);
     if (!activeId || currentConversation()?.loaded) writeDraft(activeId, prompt.value);
+    if (activeId && activeId !== id && !pending.has(activeId)) {
+      activeTurnByConversation.delete(activeId);
+    }
+    if (activeId !== id) renamingTarget = null;
     activeId = id;
     const load = id && !pending.has(id) ? { id } : null;
     conversationLoad = load;
@@ -1283,9 +1448,10 @@
     prompt.value = drafts.get(id) ?? "";
     updateConversationUrl(id, replace);
     closeSidebar();
+    const hadLoadedMessages = Boolean(currentConversation()?.messages.length);
     render();
     resizePrompt();
-    scrollToEnd();
+    alignConversationView(id);
     if (load) {
       const conversation = currentConversation();
       try {
@@ -1311,9 +1477,9 @@
       }
       if (conversationLoad !== load) return;
       conversationLoad = null;
-      const follow = isNearEnd();
+      const follow = !hadLoadedMessages || isNearEnd();
       render();
-      if (follow) scrollToEnd();
+      if (follow) alignConversationView(id);
     }
     if (!prompt.disabled && (document.activeElement === document.body || document.activeElement === prompt)) {
       prompt.focus({ preventScroll: true });
@@ -1329,60 +1495,123 @@
     switchConversation(null);
   }
   function renderList() {
-    list.replaceChildren();
+    const rows = [];
     for (const conversation of conversations) {
-      const row = document.createElement("div");
-      row.className = `conversation-item${conversation.id === activeId ? " active" : ""}`;
-      const link = document.createElement("button");
-      link.className = "conversation-link";
-      link.textContent = conversation.title;
-      link.title = conversation.title;
-      if (conversation.id === activeId) link.setAttribute("aria-current", "page");
-      link.addEventListener("click", () => switchConversation(conversation.id));
-      const remove = document.createElement("button");
-      remove.className = "icon-button delete-conversation";
-      remove.setAttribute("aria-label", `\u5220\u9664\u5BF9\u8BDD\uFF1A${conversation.title}`);
-      remove.title = "\u5220\u9664\u5BF9\u8BDD";
-      remove.append(icon("trash"));
-      remove.addEventListener("click", async () => {
-        try {
-          await api("/api/conversation/delete", { conversation_id: conversation.id });
-        } catch (error) {
-          formError = errorMessage(error);
-          updateComposer();
-          return;
-        }
-        forgetConversation(conversation.id);
-      });
-      row.append(link, remove);
-      list.append(row);
+      let view = sidebarRowViews.get(conversation);
+      if (!view) {
+        const row = document.createElement("div");
+        const link = document.createElement("button");
+        link.className = "conversation-link";
+        link.addEventListener("click", () => switchConversation(conversation.id));
+        const actions = document.createElement("div");
+        actions.className = "conversation-actions";
+        const renameButton = document.createElement("button");
+        renameButton.type = "button";
+        renameButton.className = "icon-button rename-conversation-item";
+        renameButton.title = "\u91CD\u547D\u540D";
+        renameButton.append(icon("edit"));
+        renameButton.addEventListener("click", () => startRename(conversation, "sidebar"));
+        const removeButton = document.createElement("button");
+        removeButton.type = "button";
+        removeButton.className = "icon-button delete-conversation";
+        removeButton.title = "\u5220\u9664\u5BF9\u8BDD";
+        removeButton.append(icon("trash"));
+        removeButton.addEventListener("click", async () => {
+          try {
+            await api("/api/conversation/delete", { conversation_id: conversation.id });
+          } catch (error) {
+            formError = errorMessage(error);
+            updateComposer();
+            return;
+          }
+          forgetConversation(conversation.id);
+        });
+        actions.append(renameButton, removeButton);
+        view = { row, link, actions, renameButton, removeButton };
+        sidebarRowViews.set(conversation, view);
+      }
+      view.row.className = `conversation-item${conversation.id === activeId ? " active" : ""}`;
+      view.link.textContent = conversation.title;
+      view.link.title = conversation.title;
+      if (conversation.id === activeId) view.link.setAttribute("aria-current", "page");
+      else view.link.removeAttribute("aria-current");
+      view.renameButton.setAttribute("aria-label", `\u91CD\u547D\u540D\u5BF9\u8BDD\uFF1A${conversation.title}`);
+      view.removeButton.setAttribute("aria-label", `\u5220\u9664\u5BF9\u8BDD\uFF1A${conversation.title}`);
+      const editingRow = renamingTarget?.source === "sidebar" && renamingTarget.id === conversation.id;
+      syncChildren(view.row, editingRow ? [sidebarRenameForm] : [view.link, view.actions]);
+      rows.push(view.row);
     }
+    syncChildren(list, rows);
     $("#history-empty").hidden = conversations.length > 0;
   }
   function renderContent(parent, text) {
     if (window.ChatMarkdown) window.ChatMarkdown.renderInto(parent, text);
     else parent.textContent = text;
   }
-  function reasoningBlock(owner, text, state) {
-    let view = reasoningViews.get(owner);
-    if (!view) {
-      const details = document.createElement("details");
-      details.className = "thinking";
-      const summary = document.createElement("summary");
-      const title = document.createElement("span");
-      title.className = "thinking-title";
-      summary.append(title, icon("chevron-down"));
-      const content = document.createElement("div");
-      content.className = "message-content thinking-content";
-      details.append(summary, content);
-      view = { details, title, content, text: "" };
-      reasoningViews.set(owner, view);
+  function setReasoningExpanded(conversation, messageId, open) {
+    if (!conversation || !messageId) return;
+    let expanded = expandedReasoning.get(conversation);
+    if (open) {
+      if (!expanded) {
+        expanded = /* @__PURE__ */ new Set();
+        expandedReasoning.set(conversation, expanded);
+      }
+      expanded.add(messageId);
+    } else {
+      expanded?.delete(messageId);
     }
-    view.details.dataset.state = state;
-    view.title.textContent = state === "thinking" ? "\u6B63\u5728\u601D\u8003\u2026" : state === "interrupted" ? "\u601D\u8003\u5DF2\u4E2D\u65AD" : "\u601D\u8003\u8FC7\u7A0B";
+  }
+  function isReasoningExpanded(conversation, messageId) {
+    return Boolean(conversation && messageId && expandedReasoning.get(conversation)?.has(messageId));
+  }
+  function syncChildren(parent, desired) {
+    const keep = new Set(desired);
+    for (const child of Array.from(parent.children)) {
+      if (!keep.has(child)) child.remove();
+    }
+    let next = parent.firstElementChild;
+    for (const child of desired) {
+      if (child !== next) parent.insertBefore(child, next);
+      next = child.nextElementSibling;
+    }
+  }
+  function createReasoningView(conversation, messageId) {
+    const details = document.createElement("details");
+    details.className = "thinking";
+    if (isReasoningExpanded(conversation, messageId)) details.open = true;
+    const summary = document.createElement("summary");
+    const title = document.createElement("span");
+    title.className = "thinking-title";
+    summary.append(title, icon("chevron-down"));
+    const content = document.createElement("div");
+    content.className = "message-content thinking-content";
+    details.append(summary, content);
+    const view = { details, title, content, text: "", messageId };
+    details.addEventListener("toggle", () => {
+      setReasoningExpanded(conversation, view.messageId, details.open);
+      if (details.open && details.dataset.state === "thinking") scrollToEnd(content);
+    });
+    return view;
+  }
+  function syncReasoningView(view, text, state, conversation, messageId) {
+    if (messageId && view.messageId !== messageId) {
+      view.messageId = messageId;
+      if (view.details.open) setReasoningExpanded(conversation, messageId, true);
+      else if (isReasoningExpanded(conversation, messageId)) view.details.open = true;
+    }
+    if (view.details.dataset.state !== state) view.details.dataset.state = state;
+    const heading = state === "thinking" ? "\u6B63\u5728\u601D\u8003\u2026" : state === "interrupted" ? "\u601D\u8003\u5DF2\u4E2D\u65AD" : "\u601D\u8003\u8FC7\u7A0B";
+    if (view.title.textContent !== heading) view.title.textContent = heading;
     if (view.text !== text) {
+      const follow = state === "thinking" && view.details.open && isNearEnd(view.content, 40);
       renderContent(view.content, text);
       view.text = text;
+      if (follow) {
+        if (view.content.isConnected) scrollToEnd(view.content);
+        else requestAnimationFrame(() => {
+          if (view.details.open && view.details.dataset.state === "thinking") scrollToEnd(view.content);
+        });
+      }
     }
     return view.details;
   }
@@ -1468,149 +1697,278 @@
     article.className = `message ${message.role}`;
     if (message.id) article.dataset.messageId = message.id;
     article.setAttribute("aria-label", message.role === "user" ? "\u4F60" : "AI \u7684\u56DE\u590D");
-    if (message.role === "user") article.textContent = message.content;
-    else {
-      const hasBody = Boolean(message.content.trim());
-      const showRefusal = !hasBody && message.state === "completed" && message.finish_reason === "refusal";
-      const content = document.createElement("div");
-      content.className = "message-content";
-      renderContent(content, showRefusal ? "\u6A21\u578B\u62D2\u7EDD\u56DE\u7B54\u6B64\u95EE\u9898\u3002" : message.content);
-      const actions = document.createElement("div");
-      actions.className = "message-actions";
-      const copy = document.createElement("button");
-      copy.className = "icon-button";
-      copy.title = "\u590D\u5236\u56DE\u590D";
-      copy.setAttribute("aria-label", "\u590D\u5236\u56DE\u590D");
-      copy.append(icon("copy"));
-      copy.hidden = !hasBody;
-      copy.addEventListener("click", async () => {
-        try {
-          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(message.content);
-          else {
-            const field = document.createElement("textarea");
-            field.value = message.content;
-            field.style.position = "fixed";
-            field.style.opacity = "0";
-            document.body.append(field);
-            field.select();
-            const copied = document.execCommand("copy");
-            field.remove();
-            if (!copied) throw new Error("copy failed");
-          }
-          copy.title = "\u5DF2\u590D\u5236";
-          copy.setAttribute("aria-label", "\u5DF2\u590D\u5236");
-        } catch {
-          copy.title = "\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u9009\u62E9\u6587\u5B57\u590D\u5236";
-          copy.setAttribute("aria-label", copy.title);
+    if (message.role === "user") return { role: "user", article, message };
+    const content = document.createElement("div");
+    content.className = "message-content";
+    const actions = document.createElement("div");
+    actions.className = "message-actions";
+    const copy = document.createElement("button");
+    copy.className = "icon-button";
+    copy.title = "\u590D\u5236\u56DE\u590D";
+    copy.setAttribute("aria-label", "\u590D\u5236\u56DE\u590D");
+    copy.append(icon("copy"));
+    const regenerate = document.createElement("button");
+    regenerate.className = "regenerate-button";
+    const view = {
+      role: "assistant",
+      article,
+      message,
+      content,
+      actions,
+      copy,
+      regenerate
+    };
+    copy.addEventListener("click", async () => {
+      try {
+        const text = view.message.content;
+        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+        else {
+          const field = document.createElement("textarea");
+          field.value = text;
+          field.style.position = "fixed";
+          field.style.opacity = "0";
+          document.body.append(field);
+          field.select();
+          const copied = document.execCommand("copy");
+          field.remove();
+          if (!copied) throw new Error("copy failed");
         }
-      });
-      actions.append(copy);
-      const regenerate = document.createElement("button");
-      regenerate.className = "regenerate-button";
-      const showRegenerateLabel = !hasBody && !message.continue_from && (message.state === "failed" || message.state === "interrupted");
-      regenerate.title = showRegenerateLabel ? "\u91CD\u65B0\u751F\u6210" : "\u91CD\u65B0\u751F\u6210\u8FD9\u6761\u56DE\u590D";
-      regenerate.setAttribute("aria-label", regenerate.title);
-      regenerate.append(icon("retry"));
-      if (showRegenerateLabel) {
-        regenerate.classList.add("regenerate-labeled");
-        regenerate.append("\u91CD\u65B0\u751F\u6210");
+        copy.title = "\u5DF2\u590D\u5236";
+        copy.setAttribute("aria-label", "\u5DF2\u590D\u5236");
+      } catch {
+        copy.title = "\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u9009\u62E9\u6587\u5B57\u590D\u5236";
+        copy.setAttribute("aria-label", copy.title);
       }
-      regenerate.addEventListener("click", () => regenerateReply(conversation));
-      if (message.continue_from) {
+    });
+    regenerate.addEventListener("click", () => regenerateReply(conversation));
+    return view;
+  }
+  function syncAssistantMessage(conversation, view, message) {
+    const hasBody = Boolean(message.content.trim());
+    const showRefusal = !hasBody && message.state === "completed" && message.finish_reason === "refusal";
+    const bodyText = showRefusal ? "\u6A21\u578B\u62D2\u7EDD\u56DE\u7B54\u6B64\u95EE\u9898\u3002" : hasBody ? message.content : "";
+    const interrupted = message.state !== "generating" && message.interrupted;
+    view.copy.hidden = !hasBody;
+    const showRegenerateLabel = !hasBody && !message.continue_from && (message.state === "failed" || message.state === "interrupted");
+    if (view.showRegenerateLabel !== showRegenerateLabel) {
+      view.showRegenerateLabel = showRegenerateLabel;
+      const title = showRegenerateLabel ? "\u91CD\u65B0\u751F\u6210" : "\u91CD\u65B0\u751F\u6210\u8FD9\u6761\u56DE\u590D";
+      view.regenerate.title = title;
+      view.regenerate.setAttribute("aria-label", title);
+      view.regenerate.classList.toggle("regenerate-labeled", showRegenerateLabel);
+      view.regenerate.replaceChildren(icon("retry"), ...showRegenerateLabel ? ["\u91CD\u65B0\u751F\u6210"] : []);
+    }
+    if (message.continue_from) {
+      if (!view.continueButton) {
         const continueButton = document.createElement("button");
         continueButton.type = "button";
         continueButton.className = "continue-button";
         continueButton.textContent = "\u7EE7\u7EED\u751F\u6210";
-        continueButton.addEventListener("click", () => continueReply(conversation, message));
-        actions.append(continueButton);
+        continueButton.addEventListener("click", () => continueReply(conversation, view.message));
+        view.continueButton = continueButton;
       }
-      actions.append(regenerate);
-      const versions = replyVersionPicker(conversation, message);
-      if (versions) actions.append(versions);
-      const interrupted = message.state !== "generating" && message.interrupted;
-      if (message.reasoning?.trim()) {
-        const state = message.state === "generating" && !hasBody ? "thinking" : interrupted && !hasBody ? "interrupted" : "done";
-        article.append(reasoningBlock(message, message.reasoning, state));
+    } else {
+      view.continueButton = void 0;
+    }
+    const versionsKey = JSON.stringify(message.versions ?? null);
+    if (view.versionsKey !== versionsKey) {
+      view.versionsKey = versionsKey;
+      view.versionsElement = replyVersionPicker(conversation, message);
+    }
+    const actionChildren = [view.copy];
+    if (view.continueButton) actionChildren.push(view.continueButton);
+    actionChildren.push(view.regenerate);
+    if (view.versionsElement) actionChildren.push(view.versionsElement);
+    syncChildren(view.actions, actionChildren);
+    const parts = [];
+    if (message.reasoning?.trim()) {
+      const state = message.state === "generating" && !hasBody ? "thinking" : interrupted && !hasBody ? "interrupted" : "done";
+      view.reasoning ?? (view.reasoning = createReasoningView(conversation, message.id));
+      parts.push(syncReasoningView(view.reasoning, message.reasoning, state, conversation, message.id));
+    }
+    if (hasBody || showRefusal) {
+      if (view.bodyText !== bodyText) {
+        renderContent(view.content, bodyText);
+        view.bodyText = bodyText;
       }
-      if (hasBody || showRefusal) article.append(content);
-      if (message.error || message.truncated || interrupted) {
+      parts.push(view.content);
+    }
+    const noteText = message.error || (interrupted ? message.state ? "\u751F\u6210\u5DF2\u4E2D\u65AD\uFF0C\u4EE5\u4E0A\u662F\u5DF2\u6536\u5230\u7684\u5185\u5BB9\u3002" : "\u63A5\u6536\u5DF2\u4E2D\u65AD\uFF0C\u4EE5\u4E0A\u662F\u5DF2\u6536\u5230\u7684\u5185\u5BB9\u3002" : message.truncated ? "\u56DE\u590D\u8FBE\u5230\u957F\u5EA6\u9650\u5236\u3002" : "");
+    if (noteText) {
+      if (!view.note) {
         const note = document.createElement("p");
         note.className = "truncated-note";
-        note.textContent = message.error || (interrupted ? message.state ? "\u751F\u6210\u5DF2\u4E2D\u65AD\uFF0C\u4EE5\u4E0A\u662F\u5DF2\u6536\u5230\u7684\u5185\u5BB9\u3002" : "\u63A5\u6536\u5DF2\u4E2D\u65AD\uFF0C\u4EE5\u4E0A\u662F\u5DF2\u6536\u5230\u7684\u5185\u5BB9\u3002" : "\u56DE\u590D\u8FBE\u5230\u957F\u5EA6\u9650\u5236\u3002");
-        article.append(note);
+        view.note = note;
       }
-      article.append(actions);
+      if (view.note.textContent !== noteText) view.note.textContent = noteText;
+      parts.push(view.note);
     }
-    return article;
+    parts.push(view.actions);
+    syncChildren(view.article, parts);
   }
-  function renderMessages() {
+  function syncMessageView(conversation, message) {
+    let cache = message.id ? conversationMessageViews.get(conversation) : void 0;
+    if (message.id && !cache) {
+      cache = /* @__PURE__ */ new Map();
+      conversationMessageViews.set(conversation, cache);
+    }
+    let view = message.id ? cache.get(message.id) : messageViews.get(message);
+    if (!view || view.role !== message.role) {
+      view = createMessageView(conversation, message);
+      if (message.id) cache.set(message.id, view);
+      else messageViews.set(message, view);
+    }
+    view.message = message;
+    if (message.id && view.article.dataset.messageId !== message.id) {
+      view.article.dataset.messageId = message.id;
+    }
+    if (view.role === "user") {
+      if (view.bodyText !== message.content) {
+        view.article.textContent = message.content;
+        view.bodyText = message.content;
+      }
+      return view;
+    }
+    syncAssistantMessage(conversation, view, message);
+    return view;
+  }
+  function buildStreamElement() {
     const conversation = currentConversation();
-    const articles = [];
-    if (conversation) {
-      const busy = conversationBusy(conversation);
-      const last = conversation.messages.at(-1);
-      const continueId = pending.get(conversation.id)?.continueId;
-      for (const message of conversation.messages) {
-        if (continueId && message.id === continueId) continue;
-        let article = messageViews.get(message);
-        if (!article) {
-          article = createMessageView(conversation, message);
-          messageViews.set(message, article);
-        }
-        if (message.role === "assistant") {
-          const regenerate = article.querySelector(".regenerate-button");
-          regenerate.hidden = message !== last;
-          regenerate.disabled = busy;
-          const continuation = article.querySelector(".continue-button");
-          if (continuation) {
-            continuation.hidden = message !== last;
-            continuation.disabled = busy;
-          }
-          if (message.versions && message.versions.total > 1) {
-            article.querySelector(".reply-version-previous").disabled = busy || !message.versions.previous_id;
-            article.querySelector(".reply-version-next").disabled = busy || !message.versions.next_id;
-          }
-        }
-        articles.push(article);
-      }
-    }
-    const visible = new Set(articles);
-    for (const child of Array.from(messagesElement.children)) {
-      if (child instanceof HTMLElement && child !== streamElement && !visible.has(child)) child.remove();
-    }
-    let next = messagesElement.firstElementChild;
-    for (const article of articles) {
-      if (article !== next) messagesElement.insertBefore(article, next);
-      next = article.nextElementSibling;
-    }
-    renderPendingReply();
-  }
-  function renderPendingReply() {
-    streamElement?.remove();
-    streamElement = null;
     const flight = pending.get(activeId);
     const hasBody = Boolean(flight?.text.trim());
     const hasReasoning = Boolean(flight?.reasoning.trim());
     if (flight && (hasBody || hasReasoning || flight.continueId)) {
-      const article = document.createElement("article");
-      article.className = "message assistant streaming";
-      if (flight.continueId) article.dataset.messageId = flight.continueId;
-      article.setAttribute("aria-label", "AI \u6B63\u5728\u56DE\u590D");
-      const content = document.createElement("div");
-      content.className = "message-content";
-      renderContent(content, flight.text);
-      if (hasReasoning) article.append(reasoningBlock(flight, flight.reasoning, hasBody ? "done" : "thinking"));
-      if (hasBody) article.append(content);
-      streamElement = article;
-    } else if (flight) {
-      const waiting = document.createElement("div");
-      waiting.className = "pending";
-      const dot = document.createElement("span");
-      dot.className = "pending-dot";
-      waiting.append(dot, document.createTextNode(!flight.assistantId && !flight.regenerate ? "\u6B63\u5728\u53D1\u9001\u5E76\u7B49\u5F85\u56DE\u590D\u2026" : "\u6B63\u5728\u7B49\u5F85\u56DE\u590D\u2026"));
-      streamElement = waiting;
+      let view = streamViews.get(flight);
+      if (!view) {
+        const article = document.createElement("article");
+        article.className = "message assistant streaming";
+        if (flight.continueId) article.dataset.messageId = flight.continueId;
+        article.setAttribute("aria-label", "AI \u6B63\u5728\u56DE\u590D");
+        const content = document.createElement("div");
+        content.className = "message-content";
+        view = { article, content, text: "" };
+        streamViews.set(flight, view);
+      }
+      const parts = [];
+      const messageId = flight.assistantId ?? flight.continueId;
+      if (hasReasoning) {
+        view.reasoning ?? (view.reasoning = createReasoningView(conversation, messageId));
+        parts.push(syncReasoningView(view.reasoning, flight.reasoning, hasBody ? "done" : "thinking", conversation, messageId));
+      }
+      if (hasBody) {
+        if (view.text !== flight.text) {
+          renderContent(view.content, flight.text);
+          view.text = flight.text;
+        }
+        parts.push(view.content);
+      }
+      syncChildren(view.article, parts);
+      if (streamElement !== view.article) {
+        const previous = streamElement;
+        streamElement = view.article;
+        if (previous?.parentElement) previous.replaceWith(streamElement);
+      }
+      return streamElement;
     }
-    if (streamElement) messagesElement.append(streamElement);
+    if (flight) {
+      if (!streamElement?.classList.contains("pending")) {
+        const previous = streamElement;
+        const waiting = document.createElement("div");
+        waiting.className = "pending";
+        const dot = document.createElement("span");
+        dot.className = "pending-dot";
+        waiting.append(dot, document.createTextNode(!flight.assistantId && !flight.regenerate ? "\u6B63\u5728\u53D1\u9001\u5E76\u7B49\u5F85\u56DE\u590D\u2026" : "\u6B63\u5728\u7B49\u5F85\u56DE\u590D\u2026"));
+        streamElement = waiting;
+        if (previous?.parentElement) previous.replaceWith(streamElement);
+      }
+      return streamElement;
+    }
+    streamElement?.remove();
+    streamElement = null;
+    return null;
+  }
+  function renderMessages() {
+    syncTurnMinHeight();
+    const conversation = currentConversation();
+    const anchor = conversation ? activeTurnByConversation.get(conversation.id) : void 0;
+    const flight = conversation ? pending.get(conversation.id) : void 0;
+    const currentStream = buildStreamElement();
+    const turns = [];
+    if (conversation) {
+      const busy = conversationBusy(conversation);
+      const last = conversation.messages.at(-1);
+      const hiddenMessageId = flight?.continueId ?? (flight?.finished ? flight.assistantId : void 0);
+      for (const message of conversation.messages) {
+        if (hiddenMessageId && message.id === hiddenMessageId) continue;
+        const view = syncMessageView(conversation, message);
+        if (view.role === "assistant") {
+          view.regenerate.hidden = message !== last;
+          view.regenerate.disabled = busy;
+          if (view.continueButton) {
+            view.continueButton.hidden = message !== last;
+            view.continueButton.disabled = busy;
+          }
+          if (message.versions && message.versions.total > 1) {
+            view.article.querySelector(".reply-version-previous").disabled = busy || !message.versions.previous_id;
+            view.article.querySelector(".reply-version-next").disabled = busy || !message.versions.next_id;
+          }
+        }
+        if (message.role === "user" || !turns.length) {
+          turns.push({ owner: view, userId: message.role === "user" ? message.id : void 0, articles: [view.article] });
+        } else {
+          turns[turns.length - 1].articles.push(view.article);
+        }
+      }
+    }
+    const hasPendingTurn = Boolean(flight && anchor && anchor.requestId === flight.requestId && !anchor.userMessageId);
+    const attachStreamToLastTurn = Boolean(currentStream && !hasPendingTurn && turns.length);
+    const turnElements = [];
+    for (let index = 0; index < turns.length; ++index) {
+      const turn = turns[index];
+      let turnEl = turn.owner ? turnViews.get(turn.owner) : void 0;
+      if (!turnEl) {
+        if (anchor?.element && anchor.userMessageId && anchor.userMessageId === turn.userId) {
+          turnEl = anchor.element;
+        } else {
+          turnEl = document.createElement("div");
+          turnEl.className = "chat-turn";
+        }
+        if (turn.owner) turnViews.set(turn.owner, turnEl);
+      }
+      const active = Boolean(anchor?.userMessageId && turn.userId && anchor.userMessageId === turn.userId);
+      turnEl.classList.toggle("active-turn", active);
+      if (active && anchor) anchor.element = turnEl;
+      const children = attachStreamToLastTurn && index === turns.length - 1 && currentStream ? [...turn.articles, currentStream] : turn.articles;
+      syncChildren(turnEl, children);
+      turnElements.push(turnEl);
+    }
+    if (hasPendingTurn && anchor) {
+      let pendingTurnEl = anchor.element;
+      if (!pendingTurnEl || turnElements.includes(pendingTurnEl)) {
+        pendingTurnEl = document.createElement("div");
+        pendingTurnEl.className = "chat-turn active-turn";
+        anchor.element = pendingTurnEl;
+      } else {
+        pendingTurnEl.classList.add("active-turn");
+      }
+      syncChildren(pendingTurnEl, currentStream ? [currentStream] : []);
+      turnElements.push(pendingTurnEl);
+    } else if (currentStream && !attachStreamToLastTurn) {
+      const fallbackTurn = document.createElement("div");
+      fallbackTurn.className = "chat-turn";
+      fallbackTurn.append(currentStream);
+      turnElements.push(fallbackTurn);
+    }
+    syncChildren(messagesElement, turnElements);
+  }
+  function renderPendingReply() {
+    const nextStream = buildStreamElement();
+    if (!nextStream) return;
+    const lastTurn = messagesElement.lastElementChild;
+    const target = lastTurn instanceof HTMLElement && lastTurn.classList.contains("chat-turn") ? lastTurn : messagesElement;
+    if (nextStream.parentElement !== target || target.lastElementChild !== nextStream) {
+      target.append(nextStream);
+    }
   }
   function updateComposer() {
     const conversation = currentConversation();
@@ -1656,9 +2014,15 @@
   function render() {
     const conversation = currentConversation();
     const title = conversation?.title || (activeId === null ? "\u65B0\u5BF9\u8BDD" : "\u5BF9\u8BDD");
+    if (renamingTarget && !conversations.some((item) => item.id === renamingTarget.id)) {
+      renamingTarget = null;
+    }
+    if (renamingTarget?.source === "topbar" && renamingTarget.id !== conversation?.id) {
+      renamingTarget = null;
+    }
     workspace.classList.toggle("empty", activeId === null);
-    $("#conversation-title").textContent = title;
-    $("#rename-conversation").hidden = !conversation?.loaded;
+    conversationTitleEl.textContent = title;
+    syncRenameUi(conversation);
     document.title = `Chat \xB7 ${title}`;
     syncModelSelect();
     renderList();
@@ -1669,18 +2033,54 @@
     prompt.style.height = "auto";
     prompt.style.height = `${Math.min(prompt.scrollHeight, 220)}px`;
   }
-  function scrollToEnd() {
-    scrollArea.scrollTo({ top: scrollArea.scrollHeight, behavior: "instant" });
+  function syncTurnMinHeight() {
+    const style = getComputedStyle(messagesElement);
+    const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    const minHeight = Math.max(0, Math.floor(scrollArea.clientHeight - padY));
+    messagesElement.style.setProperty("--chat-turn-min-height", `${minHeight}px`);
   }
-  function isNearEnd() {
-    return scrollArea.scrollHeight - scrollArea.scrollTop - scrollArea.clientHeight < 120;
+  function scrollTurnToTop(turnEl, behavior = "smooth") {
+    if (!turnEl || !turnEl.isConnected) return;
+    const paddingTop = parseFloat(getComputedStyle(messagesElement).paddingTop) || 0;
+    const offset = turnEl.getBoundingClientRect().top - scrollArea.getBoundingClientRect().top - paddingTop;
+    if (Math.abs(offset) < 1) return;
+    scrollArea.scrollTo({ top: scrollArea.scrollTop + offset, behavior });
+  }
+  function alignConversationView(id) {
+    if (!id) return;
+    const conversation = currentConversation();
+    const anchor = activeTurnByConversation.get(id);
+    if (anchor?.element) {
+      scrollTurnToTop(anchor.element, "instant");
+      return;
+    }
+    if (conversation && isGenerating(conversation)) {
+      const lastUser = [...conversation.messages].reverse().find((message) => message.role === "user" && message.id);
+      if (lastUser?.id) {
+        activeTurnByConversation.set(id, { userMessageId: lastUser.id, scrolled: true });
+        renderMessages();
+        const updated = activeTurnByConversation.get(id);
+        if (updated?.element) {
+          scrollTurnToTop(updated.element, "instant");
+          return;
+        }
+      }
+    }
+    scrollToEnd();
+  }
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => syncTurnMinHeight()).observe(scrollArea);
+  }
+  function scrollToEnd(target = scrollArea) {
+    target.scrollTo({ top: target.scrollHeight, behavior: "instant" });
+  }
+  function isNearEnd(target = scrollArea, threshold = 120) {
+    return target.scrollHeight - target.scrollTop - target.clientHeight < threshold;
   }
   function renderReplyProgress() {
-    const follow = isNearEnd();
     syncModelSelect();
     renderMessages();
     updateComposer();
-    if (follow) scrollToEnd();
   }
   function modelKey(model) {
     return JSON.stringify([model.provider, model.model]);
@@ -1958,10 +2358,8 @@
     if (activeId !== id || streamFrame !== null) return;
     streamFrame = requestAnimationFrame(() => {
       streamFrame = null;
-      const follow = isNearEnd();
       renderPendingReply();
       updateComposer();
-      if (follow) scrollToEnd();
     });
   }
   function validateChatContext(messages) {
@@ -2113,9 +2511,25 @@
       conversation.model = request.model.model;
       conversation.reasoningEffort = request.reasoningEffort;
     }
+    if ("content" in request) {
+      const lastMessage = conversation.messages.at(-1);
+      if (retry && lastMessage?.role === "user" && lastMessage.id) {
+        activeTurnByConversation.set(id, { userMessageId: lastMessage.id, requestId: request.requestId });
+      } else if (!retry || !activeTurnByConversation.has(id)) {
+        activeTurnByConversation.set(id, { requestId: request.requestId });
+      }
+    } else if ("questionId" in request) {
+      activeTurnByConversation.set(id, { userMessageId: request.questionId });
+    }
     if (activeId === id) {
       render();
-      scrollToEnd();
+      if ("content" in request || "questionId" in request) {
+        const anchor = activeTurnByConversation.get(id);
+        if (anchor?.element && !anchor.scrolled) {
+          anchor.scrolled = true;
+          scrollTurnToTop(anchor.element, "smooth");
+        }
+      }
     } else renderList();
     let savedFlightError = "";
     let quotaError = "";
@@ -2142,6 +2556,10 @@
           }
           if ("content" in request) {
             clearConfirmedSend(id, request);
+            const anchor = activeTurnByConversation.get(id);
+            if (anchor && anchor.requestId === flight.requestId && !anchor.userMessageId) {
+              anchor.userMessageId = data.user_message_id;
+            }
             if (!retry && !conversation.messages.some((message) => message.id === data.user_message_id)) {
               conversation.messages.push({ id: data.user_message_id, role: "user", state: "completed", content: request.content });
             }
@@ -2234,6 +2652,10 @@
       }
       if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
       if (pending.get(id) === flight) pending.delete(id);
+      const activeAnchor = activeTurnByConversation.get(id);
+      if (activeAnchor?.requestId === request.requestId && !flight.assistantId && !activeAnchor.userMessageId) {
+        activeTurnByConversation.delete(id);
+      }
       if (continuing && pendingReplyActions.get(id) === request) {
         if (flight.finished || refreshed && !isGenerating(conversation) && !matchingPendingReplyAction(conversation)) {
           pendingReplyActions.delete(id);
@@ -2409,8 +2831,11 @@
   });
   $("#sidebar-overlay").addEventListener("click", closeSidebar);
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    if ($("#account-menu").matches(":popover-open")) {
+    if (event.key !== "Escape" || event.isComposing) return;
+    if (renamingTarget) {
+      event.preventDefault();
+      cancelRename(true);
+    } else if ($("#account-menu").matches(":popover-open")) {
       event.preventDefault();
       closeAccountMenu();
       $("#open-account").focus();
@@ -2421,7 +2846,140 @@
     closeSidebar();
     resizePrompt();
   });
-  bindThemeToggle($("#theme-toggle"));
+  var DEMO_SCENES = {
+    reasoning: {
+      model: "deepseek / deepseek-flash \xB7 High",
+      question: "\u63A8\u5BFC\u7B49\u6BD4\u6570\u5217\u524D n \u9879\u548C\u5E76\u7ED9\u51FA TypeScript \u5B9E\u73B0",
+      versions: [
+        {
+          reasoningOpen: false,
+          reasoning: "\u8BBE\u516C\u6BD4\u4E3A $q$\uFF0C\u8BB0 $S_n = \\sum_{k=0}^{n-1} a_1 q^k$\u3002\u5C06 $S_n$ \u4E0E $q S_n$ \u9519\u4F4D\u76F8\u51CF\u5F97 $(1 - q) S_n = a_1 (1 - q^n)$\uFF0C\u53E6\u5355\u72EC\u5904\u7406 $q = 1$ \u7684\u60C5\u51B5\u3002",
+          body: "\u5F53 $q \\neq 1$ \u65F6\uFF1A\n\n$$S_n = a_1 \\frac{1 - q^n}{1 - q}$$\n\n```ts\nfunction geo(a: number, q: number, n: number) {\n  if (q === 1) return a * n;\n  return (a * (1 - q ** n)) / (1 - q);\n}\n```"
+        }
+      ]
+    },
+    versions: {
+      model: "openai / gpt-5 \xB7 \u7EED\u5199 & \u591A\u7248\u672C",
+      question: "\u5982\u4F55\u4FDD\u8BC1\u957F\u56DE\u590D\u5728\u7F51\u7EDC\u6296\u52A8\u65F6\u4E0D\u4E22\u5931\uFF1F",
+      versions: [
+        {
+          reasoning: "\u4ECE\u524D\u7AEF\u5E42\u7B49\u4E0E\u670D\u52A1\u7AEF\u6301\u4E45\u5316\u4E24\u4E2A\u5C42\u6B21\u5F52\u7EB3\u6838\u5FC3\u673A\u5236\uFF0C\u7A81\u51FA\u6062\u590D\u5165\u53E3\u3002",
+          body: "**\u7CBE\u7B80\u6982\u89C8**\n\n1. \u5BA2\u6237\u7AEF\u643A\u5E26\u56FA\u5B9A `request_id` \u91CD\u8BD5\uFF0C\u907F\u514D\u91CD\u590D\u751F\u6210\u3002\n2. \u670D\u52A1\u7AEF\u5B9A\u671F\u843D\u5E93\u8FDB\u5EA6\u5FEB\u7167\u5E76\u7EED\u671F\u751F\u6210\u79DF\u7EA6\u3002\n3. \u65AD\u6D41\u540E\u53EF\u901A\u8FC7\u5386\u53F2\u6062\u590D\u5DF2\u8F93\u51FA\u5185\u5BB9\uFF0C\u6216\u4ECE\u539F\u56DE\u590D\u7EE7\u7EED\u751F\u6210\u3002"
+        },
+        {
+          reasoningOpen: false,
+          reasoning: "\u5BF9\u6BD4\u5E38\u89C4\u65E0\u72B6\u6001 SSE \u4EE3\u7406\uFF1A\u4EC5\u9760\u6D4F\u89C8\u5668\u7F13\u5B58\u4F1A\u5728\u5237\u65B0\u6216\u5207\u6362\u8BBE\u5907\u65F6\u5931\u6548\uFF0C\u9700\u8981\u7ED3\u5408\u6570\u636E\u5E93\u72B6\u6001\u673A\u4E0E `continue_from` \u4FEE\u8BA2\u53F7\u9632\u51B2\u7A81\u3002",
+          continued: true,
+          body: "**\u4E09\u5C42\u53EF\u9760\u6027\u4FDD\u969C**\n\n- **\u8BF7\u6C42\u5E42\u7B49**\uFF1A\u4EE5 `request_id` \u53BB\u91CD\uFF0C\u8FDE\u63A5\u65AD\u5F00\u540E\u53EF\u7528\u539F\u8BF7\u6C42\u5B89\u5168\u91CD\u8FDE\u56DE\u653E\u3002\n- **\u5B9A\u65F6\u8FDB\u5EA6\u843D\u5E93**\uFF1A\u751F\u6210\u671F\u95F4\u6301\u7EED\u4FDD\u5B58\u8FDB\u5EA6\u5FEB\u7167\uFF0C\u5237\u65B0\u6216\u6362\u8BBE\u5907\u4ECD\u53EF\u540C\u6B65\u3002\n- **\u539F\u56DE\u590D\u7EED\u5199\u4E0E\u5206\u652F**\uFF1A\u4FDD\u7559\u601D\u8003\u8FC7\u7A0B\u4E0E\u5DF2\u6536\u5230\u7684\u6B63\u6587\uFF0C\u652F\u6301\u65AD\u6D41\u7EED\u5199\u6216\u591A\u7248\u672C\u5207\u6362\u5BF9\u6BD4\u3002"
+        }
+      ]
+    }
+  };
+  function initLandingDemo() {
+    const thread = $("#landing-demo-thread");
+    const modelPill = $("#landing-demo-model");
+    const tabs = [...document.querySelectorAll(".demo-tab")];
+    const sidebarItems = [...document.querySelectorAll(".demo-sidebar-item[data-demo-scene]")];
+    let sceneId = "reasoning";
+    let versionIndex = 0;
+    function renderDemo() {
+      const scene = DEMO_SCENES[sceneId];
+      const version = scene.versions[versionIndex] ?? scene.versions[0];
+      for (const tab of tabs) {
+        tab.setAttribute("aria-selected", String(tab.dataset.demoScene === sceneId));
+      }
+      for (const item of sidebarItems) {
+        item.setAttribute("aria-current", String(item.dataset.demoScene === sceneId));
+      }
+      modelPill.textContent = scene.model;
+      const user = document.createElement("div");
+      user.className = "demo-user";
+      user.textContent = scene.question;
+      const assistant = document.createElement("div");
+      assistant.className = "demo-assistant";
+      if (version.reasoning) {
+        const details = document.createElement("details");
+        details.className = "thinking";
+        details.dataset.state = "done";
+        if (version.reasoningOpen) details.open = true;
+        const summary = document.createElement("summary");
+        const title = document.createElement("span");
+        title.className = "thinking-title";
+        title.textContent = "\u601D\u8003\u8FC7\u7A0B";
+        summary.append(title, icon("chevron-down"));
+        const reasoningBody = document.createElement("div");
+        reasoningBody.className = "message-content thinking-content";
+        renderContent(reasoningBody, version.reasoning);
+        details.append(summary, reasoningBody);
+        assistant.append(details);
+      }
+      const body = document.createElement("div");
+      body.className = "message-content";
+      renderContent(body, version.body);
+      assistant.append(body);
+      if (scene.versions.length > 1 || version.continued) {
+        const actions = document.createElement("div");
+        actions.className = "demo-actions";
+        if (version.continued) {
+          const badge = document.createElement("span");
+          badge.className = "demo-continue-badge";
+          badge.textContent = "\u5DF2\u4ECE\u4E2D\u65AD\u5904\u7EED\u5199\u5B8C\u6210";
+          actions.append(badge);
+        }
+        if (scene.versions.length > 1) {
+          const picker = document.createElement("div");
+          picker.className = "reply-versions";
+          picker.setAttribute("role", "group");
+          picker.setAttribute("aria-label", "\u6F14\u793A\u56DE\u590D\u7248\u672C");
+          const prev = document.createElement("button");
+          prev.type = "button";
+          prev.className = "icon-button demo-version-previous";
+          prev.title = "\u4E0A\u4E00\u7248\u793A\u4F8B";
+          prev.setAttribute("aria-label", "\u4E0A\u4E00\u7248\u793A\u4F8B");
+          prev.disabled = versionIndex <= 0;
+          prev.append(icon("chevron-down"));
+          prev.addEventListener("click", () => {
+            if (versionIndex > 0) {
+              --versionIndex;
+              renderDemo();
+            }
+          });
+          const count = document.createElement("span");
+          count.className = "demo-version-count reply-version-count";
+          count.textContent = `${versionIndex + 1}/${scene.versions.length}`;
+          const next = document.createElement("button");
+          next.type = "button";
+          next.className = "icon-button demo-version-next";
+          next.title = "\u4E0B\u4E00\u7248\u793A\u4F8B";
+          next.setAttribute("aria-label", "\u4E0B\u4E00\u7248\u793A\u4F8B");
+          next.disabled = versionIndex >= scene.versions.length - 1;
+          next.append(icon("chevron-down"));
+          next.addEventListener("click", () => {
+            if (versionIndex < scene.versions.length - 1) {
+              ++versionIndex;
+              renderDemo();
+            }
+          });
+          picker.append(prev, count, next);
+          actions.append(picker);
+        }
+        assistant.append(actions);
+      }
+      thread.replaceChildren(user, assistant);
+    }
+    for (const control of [...tabs, ...sidebarItems]) {
+      control.addEventListener("click", () => {
+        const nextScene = control.dataset.demoScene;
+        if (nextScene !== "reasoning" && nextScene !== "versions") return;
+        sceneId = nextScene;
+        versionIndex = DEMO_SCENES[sceneId].versions.length - 1;
+        renderDemo();
+      });
+    }
+    renderDemo();
+  }
+  bindThemeToggle($("#theme-toggle"), $("#auth-theme-toggle"));
+  initLandingDemo();
   closeSidebar();
   render();
   resizePrompt();
@@ -2431,6 +2989,9 @@
     if (currentUser) return;
     if (errorCode(error) === "unauthenticated") clearStoredDrafts();
     $("#auth-screen").hidden = false;
-    setAuthMode("login", errorCode(error) === "unauthenticated" ? "" : errorMessage(error) || "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\u3002");
+    updateRegistrationAvailability();
+    if (errorCode(error) !== "unauthenticated") {
+      openAuthModal("login", errorMessage(error) || "\u65E0\u6CD5\u8FDE\u63A5\u670D\u52A1\u3002");
+    }
   });
 })();
