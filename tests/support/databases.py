@@ -325,7 +325,7 @@ def docker_databases(stack):
 
 
 def start_databases(stack, *, redis_acl=False):
-    mode = os.environ.get("CHAT_TEST_DATABASES", "auto")
+    mode = os.environ.get("CHAT_TEST_DATABASES", "local")
     if mode not in ("auto", "local", "docker"):
         raise SystemExit("CHAT_TEST_DATABASES must be auto, local or docker")
 

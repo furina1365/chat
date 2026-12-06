@@ -394,7 +394,7 @@ python3 -m tests.support.integration_coverage \
 
 ### 测试数据库
 
-回归脚本默认先检查回环地址上的 MySQL 8 和 Redis。已有 APT 服务时，安装 MySQL 客户端，并在 MySQL 中一次性创建专用回归账号：
+回归脚本默认使用本机模式，检查回环地址上的 MySQL 8 和 Redis。已有 APT 服务时，安装 MySQL 客户端，并在 MySQL 中一次性创建专用回归账号：
 
 ```bash
 sudo apt install mysql-client
@@ -408,7 +408,7 @@ GRANT ALL ON `chatregression%`.* TO 'chat_regression'@'127.0.0.1';
 
 通过 `CHAT_TEST_MYSQL_PASSWORD` 提供测试密码。MySQL 和 Redis 默认使用端口 3306 和 6379，可分别通过 `CHAT_TEST_MYSQL_PORT` 和 `CHAT_TEST_REDIS_PORT` 覆盖。Redis 使用逻辑库 0。启用认证时设置 `CHAT_TEST_REDIS_PASSWORD`，使用命名 ACL 用户时同时设置 `CHAT_TEST_REDIS_USERNAME`。注册和登录 Turnstile 的故障用例需要 Redis `ACL SETUSER` 和 `ACL DELUSER` 权限，用于临时修改本轮专用用户的权限。
 
-本机服务不可用时，脚本在 Docker 中启动一组专用 MySQL 8.4 和 Redis 8.0 容器，端口绑定到回环地址。后续脚本复用同一组容器和端口。每轮导入自己的 MySQL 测试库，用独有前缀写入 Redis，并在退出时清理本轮数据。可设置 `CHAT_TEST_DATABASES=local` 或 `CHAT_TEST_DATABASES=docker` 单独验证某种依赖来源。
+本机连接或认证失败时，默认直接报告错误。显式设置 `CHAT_TEST_DATABASES=auto` 可以在本机服务不可用时回退到 Docker，设置 `CHAT_TEST_DATABASES=docker` 则直接使用 Docker。容器绑定回环地址，后续用例复用容器和端口。每轮导入自己的 MySQL 测试库，用独有前缀写入 Redis，并在退出时清理本轮数据。
 
 本机模式下，`integration.db.mysql_idle` 和 `integration.notify.chat_save_failure` 用本机安装的 `mysqld` 启动独立实例。实例监听回环端口，关闭二进制日志，并在用例结束时回收临时数据目录。测试可以修改这台实例的超时或停止它。
 
