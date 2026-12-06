@@ -14,6 +14,12 @@ struct ChatWorkersTestPeer
 {
   static ChatWorkers Start(const ChatWorkers::StartThread &start_thread)
   { return ChatWorkers(2, 1, true, start_thread); }
+
+  static void CancelQueuedJob(ChatWorkers &workers)
+  {
+    std::lock_guard<std::mutex> lock(workers.mutex_);
+    workers.jobs_.front().cancel->store(true);
+  }
 };
 }
 
@@ -138,6 +144,39 @@ TEST(ChatWorkers, MarksStreamSetupFailuresCancelledAndCancelsTrackedTokensOnShut
   EXPECT_EQ(result.wait_for(5s), std::future_status::ready);
   workers.Stop();
   EXPECT_TRUE(tracked->load());
+}
+
+TEST(ChatWorkers, SkipsCancelledJobsOnBothTheNormalAndDisconnectWorkers)
+{
+  for (bool finish_cancelled : {false, true})
+  {
+    SCOPED_TRACE(finish_cancelled);
+    std::promise<void> entered, release, finished;
+    auto started = entered.get_future();
+    auto unblock = release.get_future();
+    auto done = finished.get_future();
+    const auto cancelled = std::make_shared<HttpResponse>();
+    const auto next = std::make_shared<HttpResponse>();
+    ChatWorkers workers(1, 2, finish_cancelled);
+    ASSERT_TRUE(workers.Submit([&] {
+      entered.set_value();
+      EXPECT_EQ(unblock.wait_for(10s), std::future_status::ready);
+    }));
+    ASSERT_EQ(started.wait_for(5s), std::future_status::ready);
+    ASSERT_TRUE(workers.Submit([] { ADD_FAILURE() << "Cancelled work ran"; }, {}, cancelled));
+    // Model the cancellation flag a worker can observe when shutdown races with dequeueing.
+    ChatWorkersTestPeer::CancelQueuedJob(workers);
+    ASSERT_TRUE(workers.Submit([&] { finished.set_value(); }, {}, next));
+    if (finish_cancelled)
+    {
+      HttpResponseTestPeer::Cancel(*cancelled);
+      HttpResponseTestPeer::Cancel(*next);
+      EXPECT_EQ(done.wait_for(5s), std::future_status::ready);
+    }
+    release.set_value();
+    EXPECT_EQ(done.wait_for(5s), std::future_status::ready);
+    workers.Stop();
+  }
 }
 
 TEST(ChatWorkers, WaitsForAllReservedSubmissionsBeforeStopping)

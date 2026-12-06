@@ -63,7 +63,7 @@
 | CHAT-06–08 | `integration.auth.credential`、`integration.chat.continue_reply`、`integration.net.disconnect`；新增 `integration.history.progress` | `integration.chat.model_restore` 验证跨流式与非流式模式重放及上游调用次数 |
 | CHAT-09–10 | `integration.chat.first_output`、`integration.chat.continue_reply`、`browser.model_restore`；新增 `integration.history.progress` | `integration.chat.model_restore` 验证无效消息角色与跨会话消息 |
 | CHAT-11–13 | `integration.net.disconnect`、`integration.chat.continue_reply`、`integration.history.generation_lease`。续写完成后两个实例读取同一轮的消息、正文和终态 | |
-| CHAT-14 | 新增 `integration.history.progress` 验证分页和排序。`browser.conversation_rename` 验证加载重叠的下一页时按 ID 去重 | |
+| CHAT-14 | 新增 `integration.history.progress` 验证分页和排序。`integration.chat.model_restore` 验证消息 HTTP 接口的默认页和 `before` 游标，`browser.conversation_rename` 验证加载重叠的下一页时按 ID 去重 | |
 | CHAT-15–17 | 新增 `integration.core.api` 验证标题、会话 ID、分页、聊天输入及动作互斥，`integration.chat.continue_reply` 验证续写版本，`integration.chat.model_restore` 验证 80000 字节的 UTF-8 正文可以生成，80001 字节被拒绝 | |
 | CHAT-18 | 新增 `integration.chat.model_restore` 验证 240 KiB 用户正文、4 MiB 助手正文和 200 条分支边界，`integration.ai.context_limit` 验证上游上下文错误 | |
 | CHAT-19 | 新增 `integration.history.progress` 直接调 History 验证 2、1、3、终态、租约过期及新任务接管 | |
@@ -130,7 +130,7 @@
 
 ## 单测覆盖记录
 
-GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 262 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+在 `0516f73`，GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 262 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
@@ -157,6 +157,7 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
 - `HttpParser.RejectsARequestWhenTheBodyParserReturnsAnUnexpectedError` 验证解析库在正文阶段报告错误时返回 HTTP 400，重置后仍可正常解析后续请求。
+- HTTP 解析器只接受固定长度正文。llhttp 在标记头完成或消息完成的回调中收到 `HPE_PAUSED`，分别对应 `headers_done_` 和 `complete_` 已设置。遇到 EOF 时，未完成的固定长度正文不能靠 EOF 补齐，`HttpParser.DistinguishesAnIncompleteHeaderFromAnIncompleteBodyOnEof` 分别验证两种截断。
 - `HttpConnection::Drain` 在写入前把本次字节数限制为发送缓冲剩余空间，`Buffer::append` 使用同一容量条件判断是否拒绝写入。`HttpKeepAlive.ResumesThePipelineWhenOneResponseExactlyFillsTheSendBuffer` 执行满缓冲暂停分支，并验证发送缓冲降至低水位后继续应答。
 - `integration.http.response_cancel` 使用真实套接字和事件循环验证 SSE 唤醒被退出中的循环拒绝时，响应立即取消并只通知业务一次；关闭连接后，已经排队的唤醒会被跳过，后续任务仍正常执行。
 - 两个网络后端关闭连接时同步调用 `HttpConnection::OnClose`，取消该连接的心跳。`TimerQueue.CancelsCallbacksAlreadyDueAndDefersNewCallbacksToTheNextRun` 验证同一轮中已经到期的回调仍然可以取消。已关闭连接的心跳回调仍包含在 GCC 的原始分支统计中。
@@ -188,6 +189,8 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `ChatGenerationResult` 验证四种 `FinishReason` 和十五种 `ai::ErrorCode`。`FinishName` 和 `ModelErrorSummary` 的 `switch` 均列全当前枚举成员，函数末尾的回退仅处理枚举范围以外的值。
 - `ConnectionPool` 用例验证借用、复用、超时、销毁过期连接及创建失败后归还名额。`Pool::Acquire` 在同一把锁内等到有空闲连接或有创建名额，再决定当前操作。发现过期连接会重试，借到空闲连接会返回或重试，其余路径已取得创建名额。
 - `MySqlArgumentsDeathTest.ReportsLibraryInitializationFailureAndAllowsARetry` 验证 MySQL 客户端库初始化失败能报告明确错误，下一次构造会重新尝试初始化并进入连接配置校验。
+- `ChatWorkers.SkipsCancelledJobsOnBothTheNormalAndDisconnectWorkers` 固定关停与取队列任务交错时的取消状态，验证普通工作线程和断线清理线程均跳过已取消的任务，继续执行下一项。
+- `HistoryIntegration.ConversationsAndMessagesArePaginatedAndOnlyVisibleToTheirOwner` 验证禁止续租用户消息并允许续租同一轮的助手回复。`StorageIntegration.MySqlBindsValuesAndReportsSqlErrorsWithoutChangingData` 验证没有结果集的 SQL 返回空行集合，随后仍可读取同一连接的会话变量。
 - `SendStartupFailure` 和 `MakeChannel` 对同一份只读配置使用相同的 `Enabled()` 条件。配置启用后，`MakeChannel` 返回一个通道或抛异常，空通道返回只在未启用配置时发生。
 - Redis 会话续期、列表读取和设备撤销的命令错误已有 `integration.notify.infra`。其余运行时失败和可独立测试业务分支仍需逐项核对。
 - #101 的逐行和可达业务分支验收尚未完成。

@@ -208,6 +208,10 @@ TEST_F(HistoryIntegration, ConversationsAndMessagesArePaginatedAndOnlyVisibleToT
 
   const auto turn = Value(history_->BeginTurn(user_, first, "first", "Question", model_));
   const auto generation = Ref(first, turn);
+  auto question = generation;
+  question.message_id = turn.user_message.id;
+  ExpectError(history_->RenewLease(question), ErrorCode::InvalidRequest);
+  Value(history_->RenewLease(generation));
   auto page = Value(history_->ListMessages(user_, first, 1));
   ASSERT_EQ(page.items.size(), 1u);
   EXPECT_EQ(page.items.front().id, generation.message_id);

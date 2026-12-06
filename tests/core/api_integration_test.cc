@@ -490,11 +490,15 @@ TEST(AccountHttp, NormalizesUsernameAndEnforcesRegistrationBoundaries)
   EXPECT_EQ(Register(second, std::string(32, 'n'), std::string(128, 'p')).status, 201);
   ExpectError(Register(second, "short_password", "1234567"), 400, "invalid_request");
   ExpectError(Register(second, "long_password", std::string(129, 'p')), 400, "invalid_request");
-
-  ASSERT_EQ(Register(second, "unicode_password", "  密码😀测试  x").status, 201);
+  const auto unicode = second.Post("/api/auth/register",
+      {{"username", "unicode_password"}, {"password", "  密码😀测试  x"}, {"email", nullptr}});
+  ASSERT_EQ(unicode.status, 201) << unicode.body;
+  EXPECT_EQ(unicode.Json().at("email_delivery"), "not_requested");
   Session login;
   ExpectError(Login(login, "unicode_password", "密码😀测试  x"), 401, "invalid_credentials");
   ExpectError(Login(login, "absent_user"), 401, "invalid_credentials");
+  ExpectError(Login(login, std::string(255, 'x')), 401, "invalid_credentials");
+  ExpectError(Login(login, "unicode_password", std::string(513, 'x')), 401, "invalid_credentials");
   const auto signed_in = Login(login, "UNICODE_PASSWORD", "  密码😀测试  x");
   ASSERT_EQ(signed_in.status, 200) << signed_in.body;
   EXPECT_EQ(signed_in.Json().size(), 2U);
@@ -628,6 +632,7 @@ TEST(AccountHttp, RevokesOnlyTheRequestedAccountAndDevices)
   }
   EXPECT_EQ(cursor, "0");
   EXPECT_EQ(listed, (std::set<json>{current_id, second_id}));
+  ExpectError(owner.Post("/api/auth/sessions/revoke", {{"session_id", "malformed session"}}), 400, "invalid_request");
   ExpectError(owner.Post("/api/auth/sessions/revoke", {{"session_id", unrelated_id}}), 404, "not_found");
   ASSERT_EQ(owner.Post("/api/auth/sessions/revoke", {{"session_id", second_id}}).status, 200);
   ExpectError(owner.Post("/api/auth/sessions/revoke", {{"session_id", second_id}}), 404, "not_found");

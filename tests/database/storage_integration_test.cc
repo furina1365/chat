@@ -111,6 +111,8 @@ TEST_F(StorageIntegration, MySqlBindsValuesAndReportsSqlErrorsWithoutChangingDat
                                                    "decimal_value", "null_value"}));
   ASSERT_EQ(rows.values.size(), 1u);
   EXPECT_EQ(rows.values.front(), (std::vector<std::optional<std::string>>{"?", text, "-7", "4294967296", "1.25", std::nullopt}));
+  EXPECT_TRUE(Value(connection.Query("SET @chat_fixture_no_result = 1")).values.empty());
+  EXPECT_EQ(Value(connection.Query("SELECT @chat_fixture_no_result")).values.at(0).at(0), "1");
   ExpectError(connection.Query("SELECT ?"), ErrorCode::InvalidArgument);
   ExpectError(connection.Query("SELECT '?'", {text}), ErrorCode::InvalidArgument);
   ExpectError(connection.Query("SELECT * FROM unknown_fixture_table"), ErrorCode::Query);

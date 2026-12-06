@@ -127,7 +127,7 @@ TEST(ModelClientTest, RejectsContinuationWhenCurlCannotAssembleTheFinalAddress)
   auto request = Prompt();
   request.prefix = AssistantPrefix{"saved body", ""};
 
-  const CurlCallFault::Call calls[] = {CurlUrlCall::Create, CURLUPART_URL};
+  const CurlCallFault::Call calls[] = {CurlUrlCall::Create, CURLUPART_PATH, CurlUrlCall::SetPath, CURLUPART_URL};
   for (const auto &call : calls)
   {
     CurlCallFault fault(call);

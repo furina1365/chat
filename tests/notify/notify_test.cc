@@ -46,7 +46,9 @@ TEST(NotificationTypesTest, ResolvesLocationsWithoutExposingTheHostPath)
   EXPECT_EQ(NormalizeSourcePath("backend/notify/Types.cc"), "backend/notify/Types.cc");
   EXPECT_EQ(NormalizeSourcePath("C:\\work\\chat\\backend\\main.cc"), "backend/main.cc");
   EXPECT_EQ(NormalizeSourcePath("/checkout/src/feature/test.cc"), "feature/test.cc");
+  EXPECT_EQ(NormalizeSourcePath("/checkout/src/"), "/checkout/src/");
   EXPECT_EQ(NormalizeSourcePath("/unrelated/private/test.cc"), "test.cc");
+  EXPECT_EQ(NormalizeSourcePath("/unrelated/private/"), "/unrelated/private/");
   EXPECT_EQ(NormalizeSourcePath("test.cc"), "test.cc");
   if (!build::SourceRoot().empty())
   {
