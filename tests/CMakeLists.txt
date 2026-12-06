@@ -15,7 +15,7 @@ target_link_options(chat_unit_tests PRIVATE
   "LINKER:--wrap=curl_global_init" "LINKER:--wrap=curl_url_get"
   "LINKER:--wrap=curl_multi_add_handle" "LINKER:--wrap=curl_multi_perform"
   "LINKER:--wrap=curl_multi_poll" "LINKER:--wrap=EVP_EncodeBlock" "LINKER:--wrap=connect"
-  "LINKER:--wrap=getaddrinfo" "LINKER:--wrap=freeaddrinfo")
+  "LINKER:--wrap=getaddrinfo" "LINKER:--wrap=freeaddrinfo" "LINKER:--wrap=llhttp_execute")
 gtest_discover_tests(chat_unit_tests
   DISCOVERY_MODE POST_BUILD
   TEST_PREFIX unit.
@@ -40,6 +40,9 @@ chat_test_executable(chat_disconnect_tests net/disconnect_integration_test.cc)
 chat_python_test(integration.net.disconnect "integration;net" 150 tests.net.disconnect_fixture
   --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_disconnect_tests>")
 chat_test_executable(chat_connection_tests net/connection_integration_test.cc)
+if(NET_BACKEND STREQUAL "proactor")
+  target_link_options(chat_connection_tests PRIVATE "LINKER:--wrap=io_uring_submit")
+endif()
 gtest_discover_tests(chat_connection_tests
   DISCOVERY_MODE POST_BUILD
   TEST_PREFIX integration.net.

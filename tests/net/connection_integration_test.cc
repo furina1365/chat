@@ -3,7 +3,9 @@
 #include "net/Runtime.hpp"
 #include "net/TcpConnection.hpp"
 #include "net/TcpServer.hpp"
+#include "net/src/ServerAcceptor.hpp"
 #include "net/src/common/Socket.hpp"
+#include "net/src/common/TcpServerBase.hpp"
 #include "support/syscall_fault.hpp"
 #if CHAT_NET_PROACTOR
 #include "net/src/Backend.hpp"
@@ -28,7 +30,37 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <thread>
 #include <vector>
+
+#if CHAT_NET_PROACTOR
+namespace
+{
+thread_local unsigned *held_submissions = nullptr;
+
+class HoldSubmissions
+{
+public:
+  explicit HoldSubmissions(unsigned &attempts) : previous_(held_submissions) { held_submissions = &attempts; }
+  ~HoldSubmissions() { held_submissions = previous_; }
+  HoldSubmissions(const HoldSubmissions &) = delete;
+  HoldSubmissions &operator=(const HoldSubmissions &) = delete;
+
+private:
+  unsigned *const previous_;
+};
+}
+
+extern "C" int __real_io_uring_submit(io_uring *ring);
+
+extern "C" int __wrap_io_uring_submit(io_uring *ring)
+{
+  if (!held_submissions)
+    return __real_io_uring_submit(ring);
+  ++*held_submissions;
+  return 0;
+}
+#endif
 
 namespace
 {
@@ -238,20 +270,30 @@ TEST(EventLoopIntegration, DefersOutsideWorkAndExecutesNestedWorkInline)
   EXPECT_FALSE(loop.RunInLoop([&] { ADD_FAILURE() << "The stopped loop accepted work"; }));
 }
 
-TEST(TcpServerIntegration, RunsItsMainLoopAndDispatchesConnectionsOnAWorker)
+class TcpServerIntegration : public testing::Test
 {
-  const Socket reservation(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
-  ASSERT_GE(reservation.fd(), 0);
-  const int reuse = 1;
-  ASSERT_EQ(setsockopt(reservation.fd(), SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)), 0);
-  ASSERT_EQ(setsockopt(reservation.fd(), SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse)), 0);
-  const InetAddress initial(0, "127.0.0.1");
-  ASSERT_EQ(bind(reservation.fd(), initial.GetSockAddrPtr(), initial.GetSockLen()), 0);
-  sockaddr_in local{};
-  socklen_t length = sizeof(local);
-  ASSERT_EQ(getsockname(reservation.fd(), reinterpret_cast<sockaddr *>(&local), &length), 0);
-  const InetAddress endpoint(local);
+protected:
+  void SetUp() override
+  {
+    reservation = Socket(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    ASSERT_GE(reservation.fd(), 0);
+    const int reuse = 1;
+    ASSERT_EQ(setsockopt(reservation.fd(), SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)), 0);
+    ASSERT_EQ(setsockopt(reservation.fd(), SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse)), 0);
+    const InetAddress initial(0, "127.0.0.1");
+    ASSERT_EQ(bind(reservation.fd(), initial.GetSockAddrPtr(), initial.GetSockLen()), 0);
+    sockaddr_in local{};
+    socklen_t length = sizeof(local);
+    ASSERT_EQ(getsockname(reservation.fd(), reinterpret_cast<sockaddr *>(&local), &length), 0);
+    endpoint = InetAddress(local);
+  }
 
+  Socket reservation;
+  InetAddress endpoint;
+};
+
+TEST_F(TcpServerIntegration, RunsItsMainLoopAndDispatchesConnectionsOnAWorker)
+{
   bool dispatched = false;
   TcpServer server(endpoint, [&](EventLoop *worker, int descriptor) -> std::unique_ptr<TcpConnection> {
     const Socket connection(descriptor);
@@ -270,6 +312,31 @@ TEST(TcpServerIntegration, RunsItsMainLoopAndDispatchesConnectionsOnAWorker)
   ASSERT_EQ(poll(&readable, 1, 1000), 1);
   char byte;
   EXPECT_EQ(recv(peer.fd(), &byte, 1, 0), 0);
+}
+
+TEST_F(TcpServerIntegration, MaintainsAnActiveConnectionWhenTheWorkerRejectsAnotherAtCapacity)
+{
+  TcpServerBase<EventLoop, TcpConnection, net::detail::ServerAcceptor, 1> server(
+      endpoint, [](EventLoop *loop, int descriptor) { return std::make_unique<EchoConnection>(loop, descriptor); });
+  ASSERT_TRUE(server.Init(1));
+  const auto first = Socket::CreateConnect(endpoint);
+  const auto second = Socket::CreateConnect(endpoint);
+  ASSERT_GE(first.fd(), 0);
+  ASSERT_GE(second.fd(), 0);
+
+  std::thread run([&] { server.LoopForever(); });
+  pollfd rejected{second.fd(), POLLIN, 0};
+  char echoed = '\0', unexpected = '\0';
+  const auto second_read = poll(&rejected, 1, 2000) == 1 ? recv(second.fd(), &unexpected, 1, MSG_DONTWAIT) : -1;
+  EXPECT_EQ(send(first.fd(), "x", 1, MSG_NOSIGNAL), 1);
+  pollfd accepted{first.fd(), POLLIN, 0};
+  const auto first_read = poll(&accepted, 1, 2000) == 1 ? recv(first.fd(), &echoed, 1, MSG_DONTWAIT) : -1;
+  server.mainLoop().Quit();
+  run.join();
+
+  EXPECT_EQ(second_read, 0);
+  EXPECT_EQ(first_read, 1);
+  EXPECT_EQ(echoed, 'x');
 }
 
 std::ptrdiff_t OpenDescriptorCount()
@@ -353,6 +420,49 @@ bool FillDataOperations(net::proactor::Uring &ring, int descriptor, std::size_t 
     if (!ring.Submit(poll_readable, complete))
       return false;
   return !extra_control || ring.Submit(poll_readable, complete, 0, true) != 0;
+}
+
+TEST_F(TcpServerIntegration, ReleasesTheListenerAndWorkerWhenAcceptCannotBeSubmitted)
+{
+  class SaturatedAcceptor
+  {
+  public:
+    bool Init(EventLoop *loop, int fd, std::function<void(int, const InetAddress &)> callback)
+    {
+      int descriptors[2];
+      if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, descriptors) != 0)
+        throw std::runtime_error("could not create the accept submission fixture");
+      pending_ = Socket(descriptors[0]);
+      peer_ = Socket(descriptors[1]);
+      if (!FillDataOperations(net::detail::Access::Loop(*loop).ring(), pending_.fd(), 1, false))
+        throw std::runtime_error("could not fill the accept submission fixture");
+      return acceptor_.Init(loop, fd, std::move(callback));
+    }
+    void Stop() { acceptor_.Stop(); }
+
+  private:
+    Socket pending_, peer_;
+    net::detail::ServerAcceptor acceptor_;
+  };
+
+  const auto before = OpenDescriptorCount();
+  {
+    TcpServerBase<EventLoop, TcpConnection, SaturatedAcceptor> server(
+        endpoint, [](EventLoop *, int descriptor) -> std::unique_ptr<TcpConnection> {
+          const Socket connection(descriptor);
+          ADD_FAILURE() << "The acceptor should not dispatch a connection";
+          return nullptr;
+        });
+    EXPECT_FALSE(server.Init(1));
+    EXPECT_EQ(server.ioThreadCount(), 1u);
+  }
+  EXPECT_EQ(OpenDescriptorCount(), before);
+
+  TcpServer recovered(endpoint, [](EventLoop *, int descriptor) -> std::unique_ptr<TcpConnection> {
+    const Socket connection(descriptor);
+    return nullptr;
+  });
+  EXPECT_TRUE(recovered.Init(1));
 }
 
 TEST_F(ConnectionLifecycle, RetiresAConnectionWhenNoReceiveCanBeSubmitted)
@@ -559,6 +669,46 @@ TEST(UringCapacity, CancelsEveryPendingPollAtTheDataLimit)
   ASSERT_NO_THROW(ring.CancelAll());
   EXPECT_TRUE(ring.empty());
   EXPECT_EQ(cancelled, kDataOperations);
+}
+
+TEST(UringCapacity, ReportsUnavailableSubmissionSlotsAndRecoversAfterAFlush)
+{
+  int descriptors[2];
+  ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, descriptors), 0);
+  const Socket receiver(descriptors[0]), trigger(descriptors[1]);
+  net::proactor::Uring ring;
+  ASSERT_TRUE(ring.Init());
+  const auto poll_readable = [&](io_uring_sqe *entry, net::proactor::Operation &) {
+    io_uring_prep_poll_add(entry, receiver.fd(), POLLIN);
+  };
+  std::size_t completed = 0;
+  const auto receive = [&](int result, net::proactor::Operation &) {
+    EXPECT_GT(result, 0);
+    EXPECT_NE(result & POLLIN, 0);
+    ++completed;
+  };
+
+  unsigned blocked_flushes = 0;
+  const auto first = ring.Submit(poll_readable, receive);
+  ASSERT_NE(first, 0u);
+  std::size_t submitted = 1;
+  {
+    const HoldSubmissions blocked(blocked_flushes);
+    while (submitted < kDataOperations && ring.Submit(poll_readable, receive))
+      ++submitted;
+    EXPECT_LT(submitted, kDataOperations);
+    EXPECT_EQ(blocked_flushes, 1u);
+    EXPECT_THROW(ring.Cancel(first), std::runtime_error);
+    EXPECT_EQ(blocked_flushes, 2u);
+  }
+
+  ASSERT_NO_THROW(ring.Flush());
+  ASSERT_EQ(send(trigger.fd(), "x", 1, MSG_NOSIGNAL), 1);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!ring.empty() && std::chrono::steady_clock::now() < deadline)
+    ring.Wait(50);
+  EXPECT_TRUE(ring.empty());
+  EXPECT_EQ(completed, submitted);
 }
 #endif
 } // namespace

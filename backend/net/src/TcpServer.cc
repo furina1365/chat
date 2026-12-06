@@ -1,31 +1,8 @@
 #include "net/TcpServer.hpp"
-#include "Backend.hpp"
+#include "ServerAcceptor.hpp"
 #include "common/TcpServerBase.hpp"
-#if CHAT_NET_PROACTOR
-#include "proactor/Acceptor.hpp"
-using BackendAcceptor = net::proactor::Acceptor;
-#else
-#include "reactor/Acceptor.hpp"
-using BackendAcceptor = net::reactor::Acceptor;
-#endif
 
-namespace
-{
-  class ServerAcceptor
-  {
-  public:
-    bool Init(EventLoop *loop, int fd, std::function<void(int, const InetAddress &)> callback)
-    {
-      return acceptor_.Init(&net::detail::Access::Loop(*loop), fd, std::move(callback));
-    }
-    void Stop() { acceptor_.Stop(); }
-
-  private:
-    BackendAcceptor acceptor_;
-  };
-}
-
-struct TcpServer::Impl : TcpServerBase<EventLoop, TcpConnection, ServerAcceptor>
+struct TcpServer::Impl : TcpServerBase<EventLoop, TcpConnection, net::detail::ServerAcceptor>
 {
   using TcpServerBase::TcpServerBase;
 };

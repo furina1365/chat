@@ -130,7 +130,7 @@
 
 ## 单测覆盖记录
 
-GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 260 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
+GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 组，各 261 项。统计采用项目自有后端源码，分母含运行时路径，排除 llhttp、nlohmann 和 gcovr 识别的异常或不可达分支。部分模板和内联函数的编译器计数因构建目标而异。
 
 | 模块 | Reactor 行 | Reactor 分支 | Proactor 行 | Proactor 分支 |
 | --- | ---: | ---: | ---: | ---: |
@@ -141,11 +141,11 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 | core | 858/1490 (57.6%) | 1133/3098 (36.6%) | 858/1490 (57.6%) | 1133/3098 (36.6%) |
 | db | 190/393 (48.3%) | 226/477 (47.4%) | 190/393 (48.3%) | 226/477 (47.4%) |
 | history | 106/496 (21.4%) | 237/1121 (21.1%) | 106/496 (21.4%) | 237/1121 (21.1%) |
-| http | 243/415 (58.6%) | 211/444 (47.5%) | 243/415 (58.6%) | 211/444 (47.5%) |
+| http | 244/415 (58.8%) | 213/444 (48.0%) | 244/415 (58.8%) | 213/444 (48.0%) |
 | main | 0/32 (0.0%) | 0/38 (0.0%) | 0/32 (0.0%) | 0/38 (0.0%) |
-| net | 490/856 (57.2%) | 318/582 (54.6%) | 490/824 (59.5%) | 318/634 (50.2%) |
+| net | 491/857 (57.3%) | 319/584 (54.6%) | 491/825 (59.5%) | 319/636 (50.2%) |
 | notify | 458/519 (88.2%) | 573/720 (79.6%) | 458/519 (88.2%) | 573/720 (79.6%) |
-| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 137/158 (86.7%) |
+| quota | 107/112 (95.5%) | 136/158 (86.1%) | 107/112 (95.5%) | 136/158 (86.1%) |
 
 [集成用例覆盖归属命令](testing.md#集成用例覆盖归属)逐项运行 Proactor 集成入口，为单测未命中的源码行列出命中的集成用例，并汇总两类测试均未命中的行。
 
@@ -154,14 +154,17 @@ GCC 15.2 和 OpenSSL 3 的两套覆盖构建各自串行运行 CTest 的 `unit` 
 - `FrontendTest.ServesOnlyRecognizedAssetsAndNumericConversationPaths` 逐项验证静态资源表中的 URL、响应类型和内容。GCC 将部分静态初始化的计数归到构造表达式，表内多行仍显示未命中。
 - `SseParser::ProcessLine` 中处理 data 行时的容量检查受 `Feed` 中的原始行长度检查约束。行字节数始终大于该字段值加一个换行的计数，缓冲区边界通过 `SseParserTest.EnforcesBufferBoundaryForLineAndPendingFields` 触发前置检查。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
+- `HttpParser.RejectsARequestWhenTheBodyParserReturnsAnUnexpectedError` 验证解析库在正文阶段报告错误时返回 HTTP 400，重置后仍可正常解析后续请求。
 - `HttpConnection::Drain` 在写入前把本次字节数限制为发送缓冲剩余空间，`Buffer::append` 使用同一容量条件判断是否拒绝写入。`HttpKeepAlive.ResumesThePipelineWhenOneResponseExactlyFillsTheSendBuffer` 执行满缓冲暂停分支，并验证发送缓冲降至低水位后继续应答。
 - `integration.http.response_cancel` 使用真实套接字和事件循环验证 SSE 唤醒被退出中的循环拒绝时，响应立即取消并只通知业务一次；关闭连接后，已经排队的唤醒会被跳过，后续任务仍正常执行。
 - 两个网络后端关闭连接时同步调用 `HttpConnection::OnClose`，取消该连接的心跳。`TimerQueue.CancelsCallbacksAlreadyDueAndDefersNewCallbacksToTheNextRun` 验证同一轮中已经到期的回调仍然可以取消。已关闭连接的心跳回调仍包含在 GCC 的原始分支统计中。
 - 心跳触发后，两个后端的 `ContinueHandling` 都会处理当前响应。仍在发送的 SSE 由 `Drain` 预约下一次心跳，已完成或已关闭的响应退出心跳循环。`SseIdle.DownstreamHeartbeatKeepsSilentStreamOpen` 验证这条循环。
 - `TcpServerBase::Dispatch` 在所有工作线程和连接容器准备完毕后才可能运行。它从 `LoopThreadPool::GetNextIndex` 取得索引，正常运行和退出期间工作线程列表大小保持不变。`TcpServerIntegration.RunsItsMainLoopAndDispatchesConnectionsOnAWorker` 验证实际交接，启动失败用例覆盖未能准备工作线程时的退出路径。
+- `TcpServerIntegration` 验证工作线程达到连接上限时拒绝新连接、已有连接继续收发，以及 Proactor 提交首次接入失败时释放监听器和工作线程，随后服务可以重新启动。服务清理时在连接容器销毁前执行尚未运行的工作循环的退出回调。
 - Proactor 的 `Receive` 每次提交时按输入缓冲的剩余容量限制读入字节数。HTTP 业务只消费已有输入，未完成读操作的返回值受提交长度约束。输入满载、延迟消费及恢复读取由 `ConnectionLifecycle.ResumesReadingAfterTheInputBufferFills` 验证。
 - `AcceptorIntegration.RetriesAcceptWhenDataOperationsReachCapacity` 让 Proactor 处理首条连接时占满数据操作配额，验证接入器推迟重试，并在容量恢复后处理另一条正在等待的连接。
 - `UringCapacity.CancelsEveryPendingPollAtTheDataLimit` 占满 4096 个数据操作，再一次性取消所有在途操作。每个数据操作只提交一次取消请求，两个配额合计 8192 个槽，运行时只对数据操作发起取消。
+- `UringCapacity.ReportsUnavailableSubmissionSlotsAndRecoversAfterAFlush` 验证提交队列满且刷新没有进展时，普通提交返回失败、取消报告错误，后续恢复正常提交时已有操作可完成。
 - `SocketTest.KeepsTheSocketNonblockingWhenTheConnectionCompletesImmediately` 控制真实回环连接同步建立，断言 `connected=true`、描述符仍为非阻塞，并通过连接传输数据。
 - `InetAddress.SkipsUnsupportedAndOversizedEntriesFromTheResolver` 在系统解析结果前插入两种不可用的地址条目，验证仍能返回实际 IPv4 地址和端口。
 - `InetAddress::GetIp` 只在识别到 IPv4 或 IPv6 时调用 `inet_ntop`，并提供 `INET6_ADDRSTRLEN` 字节的缓冲区。合法地址因此满足该调用的地址族和缓冲区要求，两个失败返回仍计入原始覆盖率。[Linux 手册 inet_ntop(3)](https://man7.org/linux/man-pages/man3/inet_ntop.3.html)

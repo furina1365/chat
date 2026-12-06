@@ -8,6 +8,21 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
+
+namespace
+{
+thread_local bool fail_next_parser_execute = false;
+}
+
+extern "C" llhttp_errno_t __real_llhttp_execute(llhttp_t *parser, const char *data, std::size_t count);
+
+extern "C" llhttp_errno_t __wrap_llhttp_execute(llhttp_t *parser, const char *data, std::size_t count)
+{
+  if (std::exchange(fail_next_parser_execute, false))
+    return HPE_INVALID_EOF_STATE;
+  return __real_llhttp_execute(parser, data, count);
+}
 
 namespace
 {
@@ -124,6 +139,25 @@ TEST(HttpParser, DistinguishesAnIncompleteHeaderFromAnIncompleteBodyOnEof)
   EXPECT_STREQ(partial_body.errorMessage(), "请求体不完整。");
   EXPECT_EQ(partial_body.Feed("b", consumed), Status::Error);
   EXPECT_EQ(partial_body.Finish(), Status::Error);
+}
+
+TEST(HttpParser, RejectsARequestWhenTheBodyParserReturnsAnUnexpectedError)
+{
+  HttpParser parser;
+  std::size_t consumed = 0;
+  ASSERT_EQ(parser.Feed("POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n", consumed), Status::NeedMore);
+  fail_next_parser_execute = true;
+  const auto status = parser.Feed("ab", consumed);
+  const bool fault_triggered = !std::exchange(fail_next_parser_execute, false);
+  EXPECT_TRUE(fault_triggered);
+  EXPECT_EQ(status, Status::Error);
+  EXPECT_EQ(parser.errorStatus(), 400);
+  EXPECT_EQ(consumed, 0u);
+  EXPECT_TRUE(parser.request().body.empty());
+
+  parser.Reset();
+  EXPECT_EQ(parser.Feed("GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n", consumed), Status::Complete);
+  EXPECT_EQ(parser.request().path, "/next");
 }
 
 TEST(HttpParser, RejectsRequestsOutsideTheSupportedHttpFraming)

@@ -4,8 +4,10 @@
 #include "Runtime.hpp"
 #include "Socket.hpp"
 
+#include <cstddef>
+
 // 两套后端共用连接管理流程，各自传入 loop、连接和 acceptor 类型。
-template<class Loop, class Connection, class Acceptor>
+template<class Loop, class Connection, class Acceptor, std::size_t MaxConnections = kMaxConn>
 class TcpServerBase : private NonCopyable
 {
 public:
@@ -18,6 +20,9 @@ public:
   ~TcpServerBase()
   {
     pool_.Stop();
+    // 启动失败时，未运行的工作 loop 也要在连接容器销毁前执行退出回调。
+    for (auto *loop : pool_.loops())
+      loop->Shutdown();
     // 包括 Init 中途失败：accept 的原 CQE 必须在 acceptor 析构前处理。
     acceptor_.Stop();
     main_loop_.Shutdown();
@@ -35,8 +40,8 @@ public:
       return false;
     for (auto *loop : pool_.loops())
     {
-      auto connections = std::make_unique<LoopConnections>();
-      auto *owned = connections.get();
+      connections_.push_back(std::make_unique<LoopConnections>());
+      auto *owned = connections_.back().get();
       loop->SetEveryLoopCallback([loop, owned]
       {
         owned->RemoveClosed();
@@ -44,7 +49,6 @@ public:
           loop->Quit();
       });
       loop->SetShutdownCallback([owned] { owned->Stop(); });
-      connections_.push_back(std::move(connections));
     }
     if (!InitAcceptor())
       return false;
@@ -98,7 +102,7 @@ private:
     auto *owned = connections_[index].get();
     loop->QueueInLoop([this, loop, owned, socket]
     {
-      if (g_quit || owned->values.size() >= kMaxConn)
+      if (g_quit || owned->values.size() >= MaxConnections)
         return;
       auto connection = factory_(loop, socket->Release());
       if (connection)
