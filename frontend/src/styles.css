@@ -241,6 +241,25 @@ svg {
   stroke: none;
 }
 
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.brand-version {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.brand-version:empty {
+  display: none;
+}
+
 .icon-button {
   display: inline-flex;
   align-items: center;
@@ -419,8 +438,12 @@ html[data-theme="dark"] .theme-toggle .theme-icon-sun {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: var(--topbar-height);
-  padding: 0 10px 0 14px;
+  min-height: var(--topbar-height);
+  padding: 6px 10px 6px 14px;
+  flex-shrink: 0;
+}
+
+.sidebar-header .icon-button {
   flex-shrink: 0;
 }
 
@@ -3135,6 +3158,7 @@ html[data-theme="dark"] .auth-dialog::backdrop {
   .landing-topbar {
     padding: 12px 14px 0;
     gap: 6px;
+    flex-wrap: wrap;
   }
 
   .landing-nav {
