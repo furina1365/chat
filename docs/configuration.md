@@ -13,6 +13,7 @@
 - [redis（会话、限流与验证码）](#redis会话限流与验证码)
 - [auth（认证、Cookie 与管理密码）](#auth认证cookie-与管理密码)
 - [email（验证码与 SMTP）](#email验证码与-smtp)
+- [library（资料库）](#library资料库)
 - [notifications（线上分级通知与周期汇总）](#notifications线上分级通知与周期汇总)
 - [models（模型协议与上游参数）](#models模型协议与上游参数)
 - [编译期选项与运行时边界](#编译期选项与运行时边界)
@@ -40,13 +41,13 @@
 同一个站点的服务实例使用相同的 Redis 实例、`auth.key_namespace` 和两项 Token 上限。
 
 > [!NOTE]
-> 服务总线程数为 `1（主接入线程） + 实际 io_threads + worker_threads + business_threads`；首次发起聊天后还会按需启动 `1` 条共享后台租约续期线程。上述配置对 Reactor 与 Proactor 两套后端均生效。
+> 两种网络后端都使用一个主接入线程，以及配置的 I/O、模型和业务工作线程。服务还会启动模型任务取消处理、资料库清理和聊天附件清理线程，并按需启动租约续期与通知线程。启用 Turnstile 时增加两个验证工作线程。
 
 ---
 
 ## `mysql`（持久化存储）
 
-保存账号、对话、消息分支与 `request_id` 幂等记录。使用 [SOCI 4.1.4](https://github.com/SOCI/soci/tree/v4.1.4) MySQL 后端连接。
+保存账号、对话、消息分支、`request_id` 幂等记录、资料库条目与聊天附件的元数据。资料库正文和聊天附件原文件保存在磁盘。服务通过 SOCI 的 MySQL 后端连接。[SOCI 4.1.4](https://github.com/SOCI/soci/tree/v4.1.4)
 
 | 字段 | 示例值 | 约束与说明 |
 | --- | --- | --- |
@@ -160,6 +161,23 @@
 
 ---
 
+## `library`（资料库）
+
+可省略整个对象或仅覆盖部分字段。文件与文本正文存放在磁盘，MySQL 保存条目元数据和存储键。
+
+| 字段 | 默认值 | 约束与说明 |
+| --- | --- | --- |
+| `storage_dir` | `"data/library"` | 非空路径。相对路径从服务工作目录解析，运行账号需有读写权限。 |
+| `account_quota_mib` | `256` | 正整数。单账号所有条目的容量上限，单位为 MiB。 |
+| `site_quota_mib` | `2048` | 正整数。全站所有账号合计的容量上限，单位为 MiB。 |
+| `retention_seconds` | `600` | 非负整数。新条目从保存时开始计时，到期后停止访问并由后台清理。设为 `0` 时条目保留到手动删除。 |
+| `share_ttl_seconds` | `600` | 正整数。分享链接的最长有效时间，单位为秒。条目先到期时，链接同时失效。 |
+| `share_base_url` | `""` | 可填 HTTP(S) 源，例如 `https://chat.example.com:8443`。留空时沿用非本机页面的来源，从本机访问时可选服务提供的局域网地址。 |
+
+文件每个最多 8 MiB，UTF-8 文本每条最多 1 MiB，每个账号最多 1000 条。条目的清理时间在保存时确定。磁盘目录的持久化、备份、旧数据迁移和局域网分享设置见[部署指南](deployment.md#14-资料库存储与分享)。
+
+---
+
 ## `notifications`（线上分级通知与周期汇总）
 
 完全可选配置段。省略 `notifications` 或将三个级别的 `webhook_url` 均留空时，通知功能完全关闭，不启动后台线程也不发起任何 Webhook 请求。
@@ -267,7 +285,7 @@ DeepSeek 长回复可在 `models` 数组中配置 10 分钟总时限和 60 秒�
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `NET_BACKEND` | `proactor` | `proactor`（Linux `io_uring`）或 `reactor`（Linux `epoll`），缓存在构建目录中 |
-| `CHAT_BUILD_TAG` / `CHAT_BUILD_COMMIT` | 自动取 Git Tag / 短 Commit（无 Git 时回退 `dev` / `unknown`） | 注入二进制版本标识，供 `--version` 与通知卡片展示 |
+| `CHAT_BUILD_TAG` / `CHAT_BUILD_COMMIT` | 从 Git 获取版本描述和短提交号，无法获取时使用 `dev` / `unknown` | 注入二进制版本标识。Web 首页和对话侧栏显示标签，`--version` 显示标签和提交号。 |
 | `CHAT_LOGGING`（`CMakeLists.txt`） | `OFF` | `OFF` 编译为 `LOGGING_RELEASE`（零日志开销，连接空闲超时 **60 秒**）；改为 `ON` 编译为 `LOGGING_DEBUG`（打印调试日志，连接空闲超时 **30 秒**） |
 
 > [!IMPORTANT]
@@ -276,7 +294,8 @@ DeepSeek 长回复可在 `models` 数组中配置 10 分钟总时限和 60 秒�
 ### HTTP 解析与网络资源上限
 
 - **HTTP 协议**：仅接受 HTTP/1.1 普通请求（不支持协议升级与 chunked 请求体）；普通请求默认开启 Keep-Alive 长连接复用并按顺序串行处理流水线请求，请求携带 `Connection: close`、发生解析/帧错误或进入 SSE 流式输出时返回 `Connection: close` 后关闭连接；由 [llhttp 9.4.3](https://github.com/nodejs/llhttp/releases/tag/release/v9.4.3) 严格解析，拒绝非法请求头与重复 `Content-Length`。
-- **请求体与头部限制**：请求头上限 `16 KiB`（不含末尾 CRLF 分隔符，超限返回 `431`），请求体上限 `256 KiB`（超限返回 `413`），缺少 `Content-Length` 返回 `411`，格式错误或提前断流返回 `400`。
+- 请求行和请求头合计上限为 `16 KiB`，不含末尾 CRLF 分隔符，超限返回 `431`。普通请求体上限为 `256 KiB`。资料库上传上限为 `8 MiB`，其中纯文本上限为 `1 MiB`。聊天附件上传上限为 `5 MiB`。超出请求体上限返回 `413`。POST 缺少 `Content-Length` 返回 `411`，格式错误或提前断流返回 `400`。
+- HTML 和未带版本参数的脚本及样式使用 `no-cache`。构建用内容哈希为脚本及样式添加 `?v=` 参数，服务对这些 URL 返回一年 `immutable` 缓存。KaTeX 字体缓存七天。
 - **连接缓冲与背压**：每条 TCP 连接的输入/输出 Buffer 各限 `64 KiB`；每条流式 SSE 连接的跨线程待发送队列上限 `1 MiB`，下游接收过慢时主动取消上游生成。
 - **EventLoop 与 Proactor 边界**：每个事件循环跨线程任务队列上限 `65535` 项；Proactor 每循环最多 `4096` 个普通在途操作（另保留取消请求槽位），严格遵循 [liburing 取消语义](https://man7.org/linux/man-pages/man3/io_uring_prep_cancel.3.html)（等待原操作 CQE 全部回收后才销毁连接）。
 - **优雅退出**：收到 `Ctrl+C`（SIGINT）或 `SIGTERM` 后停止接入、取消运行中的上游模型调用、回收连接并安全退出。
