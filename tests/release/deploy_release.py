@@ -6,11 +6,14 @@ import http.client
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import unittest
 
 
@@ -427,6 +430,39 @@ class DeployScriptTest(unittest.TestCase):
             self.assertIn("ERROR: docker pull ghcr.io/furina1365/chat:v0.1.6 failed: timed out after 1s", stderr_buf.getvalue())
 
 
+def _extract_step_run_script(workflow_text: str, step_name: str) -> str:
+    lines = workflow_text.splitlines()
+    step_idx = None
+    step_indent = 0
+    for idx, line in enumerate(lines):
+        if line.strip() == f"- name: {step_name}":
+            step_idx = idx
+            step_indent = len(line) - len(line.lstrip(" "))
+            break
+    if step_idx is None:
+        raise AssertionError(f"Step {step_name!r} not found in workflow")
+
+    run_idx = None
+    run_indent = 0
+    for idx in range(step_idx + 1, len(lines)):
+        line = lines[idx]
+        if line.strip() and (len(line) - len(line.lstrip(" "))) <= step_indent:
+            break
+        if line.strip() == "run: |":
+            run_idx = idx
+            run_indent = len(line) - len(line.lstrip(" "))
+            break
+    if run_idx is None:
+        raise AssertionError(f"run block not found in step {step_name!r}")
+
+    collected: list[str] = []
+    for line in lines[run_idx + 1 :]:
+        if line.strip() and (len(line) - len(line.lstrip(" "))) <= run_indent:
+            break
+        collected.append(line)
+    return textwrap.dedent("\n".join(collected)).strip() + "\n"
+
+
 class DeployWorkflowContractTest(unittest.TestCase):
     def test_deploy_workflow_contract(self):
         self.assertTrue(DEPLOY_WORKFLOW_PATH.is_file(), f"Missing workflow: {DEPLOY_WORKFLOW_PATH}")
@@ -437,6 +473,10 @@ class DeployWorkflowContractTest(unittest.TestCase):
         self.assertIn("environment: production", text)
         self.assertIn("group: deploy-production", text)
         self.assertIn("StrictHostKeyChecking=yes", text)
+        self.assertIn("ControlPath=", text)
+        self.assertIn("-M -N -f", text)
+        self.assertIn("-O check", text)
+        self.assertIn("-O exit", text)
         self.assertIn("secrets.DEPLOY_DIR", text)
         self.assertIn("secrets.DEPLOY_SSH_KEY", text)
         self.assertIn("secrets.DEPLOY_SSH_KNOWN_HOSTS", text)
@@ -445,6 +485,7 @@ class DeployWorkflowContractTest(unittest.TestCase):
         self.assertIn("docker load", text)
         self.assertIn("scripts/deploy.py", text)
 
+        extracted_script = _extract_step_run_script(text, "Deploy release bundle via SSH")
         if importlib.util.find_spec("yaml") is not None:
             import yaml
 
@@ -456,6 +497,246 @@ class DeployWorkflowContractTest(unittest.TestCase):
             self.assertEqual(jobs["deploy"]["environment"], "production")
             for step in jobs["deploy"]["steps"]:
                 self.assertNotIn("${{", step.get("run", ""), f"Direct GHA expression inside run step: {step.get('name')}")
+                if step.get("name") == "Deploy release bundle via SSH":
+                    self.assertEqual(extracted_script.strip(), step["run"].strip())
+
+    def _run_ssh_deploy_step(self, *, master_fail_count: int = 0, simulate_mode: str = "success"):
+        script = _extract_step_run_script(
+            DEPLOY_WORKFLOW_PATH.read_text(encoding="utf-8"),
+            "Deploy release bundle via SSH",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            work_dir = root / "work"
+            (work_dir / "dist").mkdir(parents=True)
+            (work_dir / "scripts").mkdir(parents=True)
+            (work_dir / "dist" / "chat-deploy-v0.1.9.tar.gz").write_bytes(b"bundle")
+            (work_dir / "dist" / "SHA256SUMS.txt").write_text("abc  chat-deploy-v0.1.9.tar.gz\n", encoding="utf-8")
+            (work_dir / "scripts" / "deploy.py").write_text("# deploy\n", encoding="utf-8")
+
+            log_path = root / "events.jsonl"
+            fail_state_path = root / "master_fails.txt"
+            fail_state_path.write_text(str(master_fail_count), encoding="utf-8")
+
+            fake_ssh = fake_bin / "ssh"
+            fake_ssh.write_text(
+                textwrap.dedent(
+                    f"""\
+                    #!{sys.executable}
+                    import json, os, pathlib, sys
+
+                    log_path = pathlib.Path(os.environ["SSH_TEST_LOG"])
+                    fail_state_path = pathlib.Path(os.environ["SSH_TEST_FAIL_STATE"])
+                    mode = os.environ["SSH_TEST_MODE"]
+                    argv = sys.argv[1:]
+
+                    opts = []
+                    ctl_cmd = None
+                    is_master = False
+                    positionals = []
+                    i = 0
+                    while i < len(argv):
+                        tok = argv[i]
+                        if tok in ("-i", "-p", "-o", "-O"):
+                            val = argv[i + 1]
+                            if tok == "-o":
+                                opts.append(val)
+                            elif tok == "-O":
+                                ctl_cmd = val
+                            i += 2
+                        elif tok.startswith("-"):
+                            if "M" in tok:
+                                is_master = True
+                            i += 1
+                        else:
+                            positionals.append(tok)
+                            i += 1
+
+                    control_path = next((o.split("=", 1)[1] for o in opts if o.startswith("ControlPath=")), None)
+                    remote_cmd = positionals[1] if len(positionals) > 1 else ""
+                    with log_path.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps({{
+                            "tool": "ssh",
+                            "opts": opts,
+                            "control_path": control_path,
+                            "is_master": is_master,
+                            "ctl_cmd": ctl_cmd,
+                            "remote_cmd": remote_cmd,
+                        }}) + "\\n")
+
+                    if is_master:
+                        rem = int(fail_state_path.read_text(encoding="utf-8").strip())
+                        if rem > 0:
+                            fail_state_path.write_text(str(rem - 1), encoding="utf-8")
+                            sys.stderr.write("Connection timed out during banner exchange\\n")
+                            raise SystemExit(255)
+                        if control_path:
+                            pathlib.Path(control_path).write_text("master\\n", encoding="utf-8")
+                        raise SystemExit(0)
+
+                    if ctl_cmd == "check":
+                        raise SystemExit(0 if (control_path and pathlib.Path(control_path).exists()) else 255)
+                    if ctl_cmd == "exit":
+                        if control_path and pathlib.Path(control_path).exists():
+                            pathlib.Path(control_path).unlink()
+                        raise SystemExit(0)
+
+                    if "mktemp -d" in remote_cmd:
+                        print("/tmp/chat-deploy.test123")
+                        raise SystemExit(0)
+                    if "--pull-timeout 240" in remote_cmd:
+                        if mode == "drop_master":
+                            if control_path and pathlib.Path(control_path).exists():
+                                pathlib.Path(control_path).unlink()
+                            sys.stderr.write("Connection reset by peer\\n")
+                            raise SystemExit(255)
+                        if mode == "fallback_pull":
+                            raise SystemExit(3)
+                        raise SystemExit(0)
+                    if remote_cmd == "uname -m":
+                        print("x86_64")
+                        raise SystemExit(0)
+                    if "docker load" in remote_cmd:
+                        _ = sys.stdin.buffer.read()
+                        raise SystemExit(0)
+                    if "--skip-pull" in remote_cmd or "rm -rf --" in remote_cmd:
+                        raise SystemExit(0)
+                    raise SystemExit(1)
+                    """
+                ),
+                encoding="utf-8",
+            )
+
+            fake_scp = fake_bin / "scp"
+            fake_scp.write_text(
+                textwrap.dedent(
+                    f"""\
+                    #!{sys.executable}
+                    import json, os, pathlib, sys
+
+                    log_path = pathlib.Path(os.environ["SSH_TEST_LOG"])
+                    argv = sys.argv[1:]
+                    opts = []
+                    i = 0
+                    while i < len(argv):
+                        tok = argv[i]
+                        if tok in ("-i", "-P", "-o"):
+                            if tok == "-o":
+                                opts.append(argv[i + 1])
+                            i += 2
+                        else:
+                            i += 1
+                    control_path = next((o.split("=", 1)[1] for o in opts if o.startswith("ControlPath=")), None)
+                    with log_path.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps({{
+                            "tool": "scp",
+                            "opts": opts,
+                            "control_path": control_path,
+                            "argv": argv,
+                        }}) + "\\n")
+                    """
+                ),
+                encoding="utf-8",
+            )
+
+            fake_docker = fake_bin / "docker"
+            fake_docker.write_text(
+                textwrap.dedent(
+                    f"""\
+                    #!{sys.executable}
+                    import json, os, pathlib, sys
+
+                    log_path = pathlib.Path(os.environ["SSH_TEST_LOG"])
+                    argv = sys.argv[1:]
+                    with log_path.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps({{"tool": "docker", "argv": argv}}) + "\\n")
+                    if argv[:1] == ["save"]:
+                        sys.stdout.buffer.write(b"fake-image-tar")
+                    """
+                ),
+                encoding="utf-8",
+            )
+
+            fake_sleep = fake_bin / "sleep"
+            fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+            for exe in (fake_ssh, fake_scp, fake_docker, fake_sleep):
+                exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+
+            env = os.environ.copy()
+            env.update(
+                {
+                    "PATH": f"{fake_bin}:{env.get('PATH', '')}",
+                    "TARGET_TAG": "v0.1.9",
+                    "ALLOW_NEW_MIGRATIONS": "false",
+                    "DEPLOY_HOST": "prod.example.com",
+                    "DEPLOY_PORT": "22",
+                    "DEPLOY_USER": "root",
+                    "DEPLOY_DIR": "/root/chat",
+                    "DEPLOY_SSH_KEY": "FAKE_KEY",
+                    "DEPLOY_SSH_KNOWN_HOSTS": "prod.example.com ssh-ed25519 AAAA",
+                    "SSH_TEST_LOG": str(log_path),
+                    "SSH_TEST_FAIL_STATE": str(fail_state_path),
+                    "SSH_TEST_MODE": simulate_mode,
+                }
+            )
+            proc = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", script],
+                cwd=work_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            events = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            return proc, events
+
+    def test_deploy_workflow_ssh_multiplexing_and_retry_behavior(self):
+        proc, events = self._run_ssh_deploy_step(master_fail_count=1, simulate_mode="success")
+        self.assertEqual(proc.returncode, 0, f"stderr: {proc.stderr}")
+        self.assertIn("Connection timed out during banner exchange", proc.stderr)
+
+        masters = [e for e in events if e["tool"] == "ssh" and e["is_master"]]
+        self.assertEqual(len(masters), 2)
+
+        control_paths = {e["control_path"] for e in events if e["tool"] in ("ssh", "scp")}
+        self.assertEqual(len(control_paths), 1)
+        ctrl = next(iter(control_paths))
+        self.assertTrue(ctrl)
+
+        scp_events = [e for e in events if e["tool"] == "scp"]
+        self.assertEqual(len(scp_events), 1)
+        self.assertIn("ServerAliveInterval=15", scp_events[0]["opts"])
+        self.assertIn("ServerAliveCountMax=4", scp_events[0]["opts"])
+
+        cmds = [e["remote_cmd"] for e in events if e["tool"] == "ssh" and e["remote_cmd"]]
+        self.assertTrue(any("mktemp -d" in c for c in cmds))
+        self.assertTrue(any("--pull-timeout 240" in c for c in cmds))
+        self.assertTrue(any("rm -rf -- /tmp/chat-deploy.test123" in c for c in cmds))
+        self.assertEqual(events[-1]["ctl_cmd"], "exit")
+
+        proc_drop, drop_events = self._run_ssh_deploy_step(simulate_mode="drop_master")
+        self.assertEqual(proc_drop.returncode, 255)
+        self.assertTrue(any(e.get("ctl_cmd") == "check" for e in drop_events))
+        self.assertEqual(drop_events[-1].get("ctl_cmd"), "exit")
+        self.assertFalse(any("rm -rf --" in e.get("remote_cmd", "") for e in drop_events))
+
+        proc_exhausted, exhausted_events = self._run_ssh_deploy_step(master_fail_count=3)
+        self.assertEqual(proc_exhausted.returncode, 255)
+        self.assertIn("Failed to establish SSH connection to target host after 3 attempts", proc_exhausted.stderr)
+        self.assertEqual(len([e for e in exhausted_events if e.get("is_master")]), 3)
+        self.assertFalse(any(e["tool"] == "scp" for e in exhausted_events))
+
+        proc_fb, fb_events = self._run_ssh_deploy_step(simulate_mode="fallback_pull")
+        self.assertEqual(proc_fb.returncode, 0, f"stderr: {proc_fb.stderr}")
+        fb_cmds = [e["remote_cmd"] for e in fb_events if e["tool"] == "ssh" and e["remote_cmd"]]
+        self.assertIn("uname -m", fb_cmds)
+        self.assertTrue(any("docker load" in c for c in fb_cmds))
+        self.assertTrue(any("--skip-pull" in c for c in fb_cmds))
+        self.assertEqual({e["control_path"] for e in fb_events if e["tool"] in ("ssh", "scp")}, {fb_events[0]["control_path"]})
 
 
 if __name__ == "__main__":

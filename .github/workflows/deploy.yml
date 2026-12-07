@@ -99,9 +99,9 @@ jobs:
           printf '%s\n' "${DEPLOY_SSH_KNOWN_HOSTS}" > "${ssh_dir}/known_hosts"
           chmod 644 "${ssh_dir}/known_hosts"
 
-          ssh_opts=(
+          control_path="${ssh_dir}/ctrl"
+          common_ssh_opts=(
             -i "${ssh_dir}/id_ed25519"
-            -p "${deploy_port}"
             -o BatchMode=yes
             -o IdentitiesOnly=yes
             -o StrictHostKeyChecking=yes
@@ -109,25 +109,40 @@ jobs:
             -o ConnectTimeout=15
             -o ServerAliveInterval=15
             -o ServerAliveCountMax=4
+            -o ControlPath="${control_path}"
+          )
+          ssh_opts=(
+            "${common_ssh_opts[@]}"
+            -p "${deploy_port}"
           )
           scp_opts=(
-            -i "${ssh_dir}/id_ed25519"
+            "${common_ssh_opts[@]}"
             -P "${deploy_port}"
-            -o BatchMode=yes
-            -o IdentitiesOnly=yes
-            -o StrictHostKeyChecking=yes
-            -o UserKnownHostsFile="${ssh_dir}/known_hosts"
-            -o ConnectTimeout=15
           )
 
           remote_dir=""
           cleanup() {
-            if [ -n "${remote_dir:-}" ]; then
+            if [ -n "${remote_dir:-}" ] && ssh "${ssh_opts[@]}" -O check "${DEPLOY_USER}@${DEPLOY_HOST}" >/dev/null 2>&1; then
               ssh "${ssh_opts[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" "rm -rf -- $(printf '%q' "${remote_dir}")" || true
             fi
+            ssh "${ssh_opts[@]}" -O exit "${DEPLOY_USER}@${DEPLOY_HOST}" >/dev/null 2>&1 || true
             rm -rf -- "${ssh_dir}"
           }
           trap cleanup EXIT
+
+          for attempt in 1 2 3; do
+            if ssh "${ssh_opts[@]}" -M -N -f "${DEPLOY_USER}@${DEPLOY_HOST}" </dev/null >/dev/null 2>"${ssh_dir}/master.err"; then
+              rm -f -- "${ssh_dir}/master.err"
+              break
+            fi
+            cat "${ssh_dir}/master.err" >&2 || true
+            rm -f -- "${control_path}" "${ssh_dir}/master.err"
+            if [ "${attempt}" -eq 3 ]; then
+              echo "Failed to establish SSH connection to target host after 3 attempts" >&2
+              exit 255
+            fi
+            sleep "$((attempt * 3))"
+          done
 
           remote_dir="$(ssh "${ssh_opts[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" 'mktemp -d /tmp/chat-deploy.XXXXXX')"
           if [ -z "${remote_dir}" ]; then
