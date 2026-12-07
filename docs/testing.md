@@ -2,7 +2,7 @@
 
 ## 1. 测试目标与范围
 
-验证账号与设备会话、邮箱与密码、聊天与历史、模型协议、HTTP 解析、浏览器交互和部署行为。接口字段见 [接口文档](api.md)，环境搭建见 [README](../README.md)。
+验证账号与设备会话、邮箱与密码、聊天与历史、资料库、模型协议、HTTP 解析、浏览器交互和部署行为。[接口文档](api.md) · [环境搭建](../README.md)
 
 本文件是测试计划与操作手册；执行结果填写在第 10 节。优先级约定：
 
@@ -19,7 +19,7 @@
 | 维度 | 测试组合 |
 | --- | --- |
 | 网络后端 | epoll Reactor、io_uring Proactor，分别构建并启动 |
-| 数据依赖 | 独立 MySQL 测试数据库、Redis 测试键空间；导入 `backend/db/schema.sql` |
+| 数据依赖 | 独立 MySQL 测试数据库、Redis 测试键空间和资料库目录。新测试库导入 `backend/db/schema.sql`。 |
 | 上游模型 | 可记录请求和控制响应的本地 HTTP 模拟服务；每种协议再做一次真实上游联调 |
 | 邮件 | 测试 SMTP 收件端，支持 TLS 或 STARTTLS；自签名证书通过 `email.smtp.ca_file` 配置信任 |
 | 浏览器 | Chrome、Firefox；记录实际版本；桌面和 390px 窄屏 |
@@ -77,7 +77,7 @@ cmake --build build-proactor -j
 
 ## 3. 接口冒烟测试
 
-Postman 契约回归采用本地 Git 原生（v3）集合（[chat](../postman/collections/chat/) 与 [chat-turnstile](../postman/collections/chat-turnstile/)）以及 OpenAPI 3.1 定义（[chat.openapi.yaml](../postman/specs/chat.openapi.yaml)），覆盖全部 46 个后端路由（含资料库、管理端、短期访问凭证、继续生成、停止生成、思考强度与会话续期）。静态校验执行 `python3 scripts/check-api-contract.py`，隔离实测执行 `python3 scripts/test-postman.py --reactor <bin> --proactor <bin> --suite all`；详细用法见 [Postman 说明](../postman/README.md)。
+Postman 契约回归使用本地 Git 原生 v3 集合及 OpenAPI 3.1 定义，涵盖账号、聊天和资料库的接口契约。静态校验执行 `python3 scripts/check-api-contract.py`，隔离实测执行 `python3 scripts/test-postman.py --reactor <bin> --proactor <bin> --suite all`。[Postman 用法](../postman/README.md) · [OpenAPI 定义](../postman/specs/chat.openapi.yaml)
 
 前置条件为服务已启动、注册已开放、模型上游可用，并安装 Bash、curl、jq、Python 3。以下无令牌命令要求隔离测试实例设置 `auth.turnstile.enabled=false`。命令在同一个 Bash 会话执行，默认访问本机 HTTP，执行一次非流式生成和一次流式生成。
 
@@ -260,7 +260,7 @@ ctest --test-dir build-proactor -R '^integration\.http\.safe_defaults$' --output
 | 编号 | 优先级 | 操作与输入 | 预期结果 |
 | --- | --- | --- | --- |
 | HTTP-01 | P1 | `/api/hello`、`/api/echo`；合法请求逐字节发送；同一连接连续串行请求及两条流水线请求 | hello 为 200 文本，echo 原样返回；半包正确解析；省略 `Connection` 头并复用连接顺序返回两条响应 |
-| HTTP-02 | P1 | POST 缺少 Content-Length、声明体长超过 256 KiB、重复 Content-Length、Transfer-Encoding、HTTP/1.0、Upgrade | 分别核对 411、413；其余畸形或不支持请求为 400，且响应携带 `Connection: close` 并关闭连接 |
+| HTTP-02 | P1 | 请求 `/api/echo` 时缺少 Content-Length、声明体长超过 256 KiB、重复 Content-Length、Transfer-Encoding、HTTP/1.0、Upgrade | 分别核对 411、413；其余畸形或不支持请求为 400，且响应携带 `Connection: close` 并关闭连接 |
 | HTTP-03 | P1 | 请求体 256 KiB 与多 1 字节；请求行及头部累计 16384 字节与多 1 字节，另加末尾 CRLFCRLF | 使用 echo 隔离业务限制：体边界合法可继续复用、超限 413 关闭；头边界合法可继续复用、超限 431 关闭 |
 | HTTP-04 | P1 | 非法请求头、头部/请求体不完整时半关闭写端；空闲长连接半关闭写端 | 不完整报文半关闭返回 400 并关闭；空闲连接 0 字节半关闭静默关闭而不返回 400 |
 | HTTP-05 | P1 | 请求携带 `Connection: close`；流水线请求后跟随 `Connection: close` 或大静态资源响应触发背压；CORS `204` 预检复用；业务错误后复用；SSE 响应 `Connection: close` | 显式 `Connection: close` 返回对应头并断连且不解析后续流水线；大响应背压释放后继续复用；`204` 无 `Content-Length` 可复用；SSE 仍返回 `Connection: close` 并关闭 |
@@ -318,6 +318,7 @@ ctest --test-dir build-proactor -R '^integration\.http\.safe_defaults$' --output
 
 - 二进制与 Docker 分别从部署目录启动，核对 `config.json`、`frontend/` 等运行文件可读；Docker 以 UID 10001 读取配置，host 网络能连接本机数据库。
 - 经 Nginx HTTPS 完成登录、流式生成、停止和历史刷新，确认分块及时到达、Secure Cookie 可用。
+- 核对 Web 首页与对话侧栏显示的标签和 `server --version` 一致。通过代理上传 8 MiB 的测试文件，在条目到期前重启服务并下载，确认资料库卷与 MySQL 记录对应。
 - 重启应用后验证历史；跨实例验证退出、密码变更、会话互斥与幂等。
 - 记录镜像或二进制标识、配置摘要和故障恢复步骤；测试结束停止临时进程，清理本次测试数据库、Redis namespace 和测试收件内容。
 
@@ -357,9 +358,28 @@ NODE_PATH=/tmp/chat-browser-deps/node_modules \
   ctest --test-dir build-reactor -L '^browser$' --no-tests=error --output-on-failure
 ```
 
-`browser.landing_page` 验证首页、演示和登录入口。`browser.conversation_rename` 验证列表与顶栏的行内改名及保存。`browser.scroll_top_anchor` 验证桌面与手机上的新消息滚动位置。`browser.thinking_toggle` 验证流式回复和轮询期间的思考展开状态。
+`browser.landing_page` 验证首页、演示、登录入口以及首页和对话侧栏的构建标签。`browser.composer_and_sidebar` 验证输入长度、草稿、列表顺序和删除确认。`browser.conversation_rename`、`browser.scroll_top_anchor` 与 `browser.thinking_toggle` 分别验证行内改名、滚动位置和思考内容的展开状态。
 
 要验证 Nginx 重写 Host、HTTPS Cookie 和浏览器跨源预检，同一次配置加入 `-DCHAT_TEST_NGINX="$(command -v nginx)"`。用 `-R '^browser\.proxy_origin$'` 可单独运行。测试在独立目录和回环端口启动 Nginx。
+
+### 资料库
+
+在完成两种网络后端的测试构建后，单独运行资料库集成用例。
+
+```bash
+for backend in reactor proactor; do
+  ctest --test-dir "build-$backend" -R '^integration\.library\.' --no-tests=error --output-on-failure
+done
+```
+
+| CTest 用例 | 验证内容 |
+| --- | --- |
+| `integration.library.api` | 文件与文本保存、幂等、账号隔离、分享权限继承与旧链接失效 |
+| `integration.library.limits` | 并发上传的全站容量、可配置的链接与条目有效期、后台清理 |
+| `integration.library.storage_migration` | 旧 BLOB 转存磁盘，重启后可读取，过期内容得到清理 |
+| `browser.library` | 上传与搜索、分享窗口与收件页、权限切换、图片转 PDF 与合并 PDF |
+
+浏览器用例使用上一节的 Chromium 和 Playwright 环境，可用 `-R '^browser\.library$'` 单独运行。HTTP 请求和响应示例见 Postman 的 `09 资料库` 集合目录。[Postman 回归](../postman/README.md)
 
 ### 单测覆盖率
 

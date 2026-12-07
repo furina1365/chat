@@ -10,12 +10,15 @@
 ## 目录
 
 - [1. 准备数据库与管理密码](#1-准备数据库与管理密码)
+  - [1.2 已有数据库升级迁移](#12-已有数据库升级迁移)
+  - [1.4 资料库存储与分享](#14-资料库存储与分享)
 - [2. 方式一：Docker Compose（复用宿主机 MySQL/Redis，默认）](#2-方式一docker-compose复用宿主机-mysqlredis默认)
   - [2.1 从 GitHub Releases 部署预构建镜像（推荐）](#21-从-github-releases-部署预构建镜像推荐)
   - [2.2 常用运维与配置重载](#22-常用运维与配置重载)
   - [2.3 升级到新版本](#23-升级到新版本)
   - [2.4 方式一（可选）：Docker Compose 全栈独立部署（自带 MySQL 8.4 与 Redis 8.0）](#24-方式一可选docker-compose-全栈独立部署自带-mysql-84-与-redis-80)
   - [2.5 本地源码构建与离线打包（进阶）](#25-本地源码构建与离线打包进阶)
+  - [2.6 GitHub Actions 自动部署](#26-github-actions-自动部署)
 - [3. 方式二：Linux 二进制部署](#3-方式二linux-二进制部署)
 - [4. Nginx 反向代理与 HTTPS](#4-nginx-反向代理与-https)
 - [5. 升级与多实例部署](#5-升级与多实例部署)
@@ -40,7 +43,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON example_db.* TO 'example_user'@'127.0.0.
 
 ### 1.2 已有数据库升级迁移
 
-启动新版前，先停止应用。由具备表结构变更权限的数据库管理员执行尚未应用的迁移，每个文件执行一次。新安装直接导入 `schema.sql`。
+启动新版前，先停止使用该数据库的所有应用实例，并备份 MySQL 和已有的资料库目录。由具备表结构变更权限的数据库管理员执行尚未应用的迁移，每个文件执行一次。新安装直接导入 `schema.sql`。从 `v0.1.7` 升级到 `v0.1.8` 时，按顺序执行下面四个资料库迁移。
 
 ```bash
 # 缺少用户管理字段时执行
@@ -59,15 +62,7 @@ mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/202
 
 升级前的回复可查看、重放和重新生成。续写需要原模型信息，从升级后生成的回复开始记录。
 
-Library 在 MySQL 保存条目元数据与相对存储键，文件内容和文本正文写入 `library.storage_dir` 下按数据库区分的子目录。`storage_dir` 为非空路径，默认 `data/library`，相对路径从服务工作目录解析。运行服务的账号需能读写该目录。备份和恢复时应同时包含 MySQL 数据库和对应的 Library 内容目录。
-
-`config.json` 的 `library` 配置组还可设置单账号容量 `account_quota_mib`（默认 256）、全站容量 `site_quota_mib`（默认 2048）、新条目保留秒数 `retention_seconds`（默认 600，设为 0 时由用户手动删除）和分享链接有效秒数 `share_ttl_seconds`（默认 600）。条目保存后会记录自己的清理时间，倒计时结束时停止访问并由服务清理。反向代理需允许 `POST /api/library/items` 的 8 MiB 请求正文，可参考 `nginx.conf.example`。
-
-已有 Library 数据库升级时，首次启动沿用原来的配置，为旧条目补记清理时间。升级前若未配置 `retention_seconds`，旧条目会继续长期保留。补记完成后可调整新条目的保留时长。
-
-升级到磁盘存储前，停止使用该数据库的所有服务实例并备份数据库。依次应用 `20261206-share-settings.sql` 和 `20261206-storage.sql` 中尚未执行的迁移，然后启动新版。新版首次启动会将未到期的旧文件与文本写入存储目录，在校验写入结果后清空相应的 BLOB。需要回到旧版本时，恢复迁移前的数据库备份。
-
-Library 分享默认沿用浏览器访问 Chat 的协议、域名和对外端口。需要固定入口时，将 `library.share_base_url` 设为对外使用的 HTTP(S) 源，例如 `https://chat.example.com`，可带端口。局域网 HTTP 直连时，可将 `server.host` 设为局域网 IP 或 `0.0.0.0`。从本机回环地址打开这种服务时，分享窗口会提供服务监听的局域网地址，有多个地址时可切换。
+已有早期资料库数据时，新版首次启动会补记旧条目的清理时间，沿用启动配置中显式设置的 `retention_seconds`。省略该字段时，旧条目长期保留。服务把未到期的旧文件与文本写入存储目录，校验写入结果后清空相应的 BLOB。回退到使用 BLOB 的旧版本时，需要恢复迁移前的数据库备份。
 
 ### 1.3 配置 `/admin` 管理后台密码（可选）
 
@@ -78,6 +73,14 @@ python3 scripts/set-admin-password.py
 ```
 
 脚本会以 scrypt 哈希写入 `auth.admin_password_hash`，重启服务生效；字段留空时关闭管理后台登录。
+
+### 1.4 资料库存储与分享
+
+文件和文本正文写入 `library.storage_dir` 下按数据库区分的子目录，MySQL 保存元数据和存储键。默认路径为服务工作目录下的 `data/library`，服务账号需能读写。备份和恢复均包含 MySQL 与对应的资料库目录。容量、保留时间和链接有效期见配置参考。[资料库配置](configuration.md#library资料库)
+
+分享默认沿用浏览器访问 Chat 时使用的来源。反向代理或固定分享入口可用 `library.share_base_url` 指定 HTTP(S) 源，例如 `https://chat.example.com`，可带端口。局域网 HTTP 直连时，将 `server.host` 设为局域网 IP 或 `0.0.0.0`。从本机回环地址打开时，分享窗口可切换到服务提供的局域网地址。
+
+反向代理需允许资料库上传的 8 MiB 请求体。[Nginx 配置示例](../nginx.conf.example)
 
 ---
 
@@ -260,13 +263,22 @@ nano config.json
 docker compose up -d --pull never
 ```
 
-> [!NOTE]
-> **维护者发版与自动部署：** 推送语义化版本标签即可触发 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 自动构建双架构（`linux/amd64`、`linux/arm64`）镜像并发布 GitHub Release（含 `chat-deploy-vX.Y.Z.tar.gz` 与 `SHA256SUMS.txt`）：
-> ```bash
-> git tag vX.Y.Z && git push origin vX.Y.Z
-> ```
-> 对正式版本标签（非预发布），发版流水线会自动调用 [`.github/workflows/deploy.yml`](../.github/workflows/deploy.yml) 通过 SSH（`production` 环境 Secrets：`DEPLOY_HOST`、`DEPLOY_PORT`、`DEPLOY_USER`、`DEPLOY_DIR`、`DEPLOY_SSH_KEY`、`DEPLOY_SSH_KNOWN_HOSTS`）在目标部署目录执行 [`scripts/deploy.py`](../scripts/deploy.py)：校验包签名、检查是否出现未执行的新增 SQL 迁移（发现新增或变更的迁移脚本时会自动中止以保护数据库）、预拉取镜像、备份并更新编排文件（保留 `config.json`）、启动服务并验证 `/` 与 `/api/models` 健康状态，若失败则自动回滚到上一版本。也可在 GitHub Actions 中手动触发 `Deploy` 工作流重部署或回滚指定版本。
-> 首次发版完成后，请前往 [GHCR 包管理页](https://github.com/users/furina1365/packages?repo_name=chat) 检查并确认 `chat` 包的可见性已设为 **Public**（仅首次需要核对，后续发版会自动保持 Public）。
+### 2.6 GitHub Actions 自动部署
+
+维护者推送语义化版本标签后，Release 工作流为 `linux/amd64` 和 `linux/arm64` 构建服务镜像，并发布部署包、SHA-256 校验清单和 Qt 安装包。[Release 工作流](../.github/workflows/release.yml)
+
+```bash
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
+稳定版本发布后，Deploy 工作流通过 SSH 更新 `production` 环境的宿主机 Compose 部署。该环境需配置 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_DIR`、`DEPLOY_SSH_KEY` 和 `DEPLOY_SSH_KNOWN_HOSTS`，可用 `DEPLOY_PORT` 覆盖默认端口 22。[Deploy 工作流](../.github/workflows/deploy.yml)
+
+部署脚本先校验发布包的 SHA-256，再对照目标部署目录检查 SQL 迁移文件。检测到新增或内容变更时，默认在更新服务前停止。数据库管理员按升级步骤应用 SQL 后，在 Actions 中手动运行 Deploy，填写同一版本的 `tag` 并启用 `allow_new_migrations`。[数据库升级步骤](#12-已有数据库升级迁移)
+
+通过检查后，脚本备份 Compose 文件、更新镜像与编排，并检查首页及匿名访问模型列表的响应。部署后检查失败且有上一版 Compose 备份时，脚本会尝试恢复上一版服务。[部署脚本](../scripts/deploy.py)
+
+允许匿名拉取镜像时，将 `chat` 镜像包设为 **Public**。[GHCR 包管理](https://github.com/users/furina1365/packages?repo_name=chat)
 
 ---
 
@@ -373,3 +385,4 @@ sudo nginx -t && sudo systemctl reload nginx
   - 所有实例必须指向同一套 MySQL 与 Redis 逻辑主节点，并使用完全一致的 `auth.key_namespace`、`auth.session_namespace`、`email.key_namespace` 和 `auth.session_idle_seconds`。
   - 使用同一 MySQL 数据库的实例需将各自的 `library.storage_dir` 指向同一可读写的共享目录，并以相同的有效 UID 运行。跨主机部署时，将同一份共享存储挂载到各主机。
   - 限流、设备会话、密码变更撤销与生成租约均基于 MySQL/Redis 共享状态，天然支持多实例一致。
+  - 生成任务的取消信号保存在执行任务的进程内，停止生成请求需到达该实例。

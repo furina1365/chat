@@ -2,7 +2,7 @@
 
 # Chat
 
-**基于 C++17 双模网络引擎（`io_uring` / `epoll`）与原生 TypeScript 构建的自托管全栈 AI 对话服务**
+**自托管 AI 对话与资料库，支持 Web 和 Qt 桌面客户端**
 
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Linux](https://img.shields.io/badge/Network-io__uring%20%7C%20epoll-FCC624?logo=linux&logoColor=black)](#网络引擎切换)
@@ -13,7 +13,7 @@
 [![GHCR](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](https://github.com/users/furina1365/packages?repo_name=chat)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-[核心特性](#核心特性) · [界面预览](#界面预览) · [架构概览](#架构概览) · [快速开始](#快速开始) · [模型协议](#支持的模型协议) · [文档导航](#文档导航) · [Releases](https://github.com/furina1365/chat/releases) · [License](LICENSE)
+[核心特性](#核心特性) · [界面预览](#界面预览) · [资料库](#使用资料库) · [架构概览](#架构概览) · [快速开始](#快速开始) · [模型协议](#支持的模型协议) · [文档导航](#文档导航) · [Releases](https://github.com/furina1365/chat/releases) · [License](LICENSE)
 
 </div>
 
@@ -21,7 +21,7 @@
 
 ## 简介
 
-**Chat** 是一个自托管 AI 对话应用。C++17 服务托管 Web 页面、账号鉴权、对话历史和 `/admin` 管理后台，并通过 OpenAI 兼容协议或 Anthropic Messages 调用上游模型。网络后端可在编译时选择 `io_uring` 或 `epoll`，浏览器界面使用 TypeScript 和原生 HTML/CSS。
+**Chat** 是一个自托管 AI 对话应用。C++17 服务托管 Web 页面、账号鉴权、对话历史、资料库和 `/admin` 管理后台，并通过 OpenAI 兼容协议或 Anthropic Messages 调用上游模型。网络后端可在编译时选择 `io_uring` 或 `epoll`，浏览器界面使用 TypeScript 和原生 HTML/CSS。
 
 ---
 
@@ -34,7 +34,7 @@
 </div>
 
 <details>
-<summary>查看更多界面截图（移动端自适应 / 管理后台）</summary>
+<summary>查看更多界面截图（移动端 / 管理后台 / Qt 桌面端）</summary>
 <br />
 <table>
   <tr>
@@ -49,6 +49,13 @@
       <sub>独立鉴权的 <code>/admin</code> 用户管理后台</sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="docs/assets/chat-qt-desktop.png" alt="Chat Qt 桌面客户端中的对话、公式和代码块" width="760" />
+      <br />
+      <sub>Qt 6 Widgets 桌面客户端</sub>
+    </td>
+  </tr>
 </table>
 </details>
 
@@ -61,8 +68,22 @@
 - **可恢复生成与多版本历史**通过 `request_id` 去重，后台续期生成租约并保存进度快照。支持停止后保留已输出内容、重新生成和切换回复版本，兼容续写的模型可在原回复上继续生成。
 - **滚动 Token 额度**由 Redis 记录个人和全站最近 24 小时的用量。达到任一额度后限制新的生成请求。[额度配置](docs/configuration.md#server服务与线程模型)
 - **账号认证与管理后台**支持用户名或已验证邮箱登录、SMTP 验证码找回密码和设备会话管理。`/admin` 使用独立管理密码。可选的 Turnstile 验证覆盖注册、普通登录、管理登录与聊天生成。
+- **资料库（Library）**支持临时保存和分享文件或文本，提供二维码、按条目设置的访问权限和浏览器本地 PDF 工具。[使用资料库](#使用资料库)
 - **分级 Webhook 通知**支持通过飞书机器人发送启动告警、运行告警与周期汇总。`critical`、`warning` 和 `summary` 通道可独立配置。[通知配置](docs/configuration.md#notifications线上分级通知与周期汇总)
-- **浏览器界面**支持浅色与深色主题、独立的登录与注册页面、Markdown、KaTeX 公式、代码高亮、SVG 与沙箱内 HTML 预览。前端构建产物随仓库提交，可由 C++ 服务直接托管。
+- **浏览器界面**支持浅色与深色主题、Markdown、KaTeX 公式、代码高亮、SVG 与沙箱内 HTML 预览。前端构建产物随仓库提交，可由 C++ 服务直接托管。
+- **Qt 6 Widgets 桌面客户端**与网页版共用账号和聊天历史，支持流式回复和多版本切换。GitHub Releases 提供 Ubuntu 24.04 的 `amd64` 与 `arm64` 安装包。[桌面客户端指南](qt-client/README.md)
+
+---
+
+## 使用资料库
+
+登录网页版后，在对话侧栏打开 **Library**。可以拖入或选择文件，也可以粘贴文本。已保存的条目可以搜索或删除，还可以下载文件或复制文本。新条目默认保留 10 分钟。[大小、容量与保留配置](docs/configuration.md#library资料库)
+
+新账号的默认分享权限为「仅自己」。可以在「权限设置」修改账号默认值，也可以为单个条目选择「知道链接的人」，让收件人匿名打开。点击条目上的「分享」，按需点击「生成链接」。跨设备访问可使用局域网地址或配置的分享域名，并复制链接或扫描二维码。[分享地址配置](docs/deployment.md#14-资料库存储与分享)
+
+条目或链接到期时即停止分享，条目的有效权限变化时旧链接也立即失效。[分享权限和链接有效期](docs/api.md#资料库)
+
+「图片转 PDF」和「合并 PDF」在浏览器内处理原始文件。生成的 PDF 可以直接下载，也可以保存到资料库。
 
 ---
 
@@ -78,24 +99,26 @@ config:
       bottom: 12
 ---
 flowchart TB
-    Client["浏览器 / API 客户端"]
+    Client["浏览器 / Qt 桌面客户端 / API 客户端"]
 
     subgraph Server["Chat 服务 · C++17 单进程"]
         Net["chat_net<br/>io_uring Proactor<br/>epoll Reactor"]
         Http["HTTP/1.1 · llhttp<br/>路由 · JSON / SSE"]
-        Web["frontend/ 静态文件<br/>对话页（/）<br/>管理后台（/admin）"]
+        Web["frontend/ 静态文件<br/>对话与资料库（/）<br/>管理后台（/admin）"]
         Api["ApiHandler<br/>Origin / CSRF 校验"]
         BizPool["有界业务线程池<br/>会话鉴权 · 历史与管理<br/>准备生成任务"]
         VerifyPool["有界验证线程池"]
         ModelPool["有界模型线程池<br/>生成 · 推送 SSE 增量"]
         Lease["租约续期线程"]
         Auth["auth<br/>账号、会话与管理"]
+        Library["library<br/>资料库条目、分享与清理"]
         Adapter["ai · libcurl<br/>模型协议适配"]
         Storage["db<br/>MySQL / Redis 连接池"]
         Notify["notify · 可选通知服务<br/>有界队列 · 后台线程<br/>冷却去重 · 周期汇总"]
     end
 
-    MySQL[("MySQL 8<br/>账号、对话与生成状态")]
+    MySQL[("MySQL 8<br/>账号、对话、生成状态与条目元数据")]
+    LibraryFiles[("资料库存储目录<br/>文件与文本正文")]
     Redis[("Redis<br/>会话、限流、验证码<br/>聊天凭证与 Token 用量")]
     AuthServices["可选验证与邮件服务<br/>Cloudflare Turnstile<br/>SMTP"]
     LLM["上游模型 API<br/>OpenAI · Anthropic<br/>DeepSeek"]
@@ -110,6 +133,8 @@ flowchart TB
     BizPool --->|/api/chat 入队| ModelPool
     BizPool --> Lease -->|history| Storage
     BizPool --> Auth
+    BizPool --> Library --> Storage
+    Library --> LibraryFiles
     BizPool -->|history / quota| Storage
     ModelPool -->|history / quota| Storage
     ModelPool --> Adapter --> LLM
@@ -134,6 +159,7 @@ flowchart TB
 │   ├── ai/                    # 模型管理、增量 SSE 解析与多协议客户端
 │   ├── auth/                  # 账号、scrypt、Redis 多设备会话、验证码与 SMTP 投递
 │   ├── history/               # 归属校验、游标分页、多版本分支与幂等快照落盘
+│   ├── library/               # 文件和文本存储、临时分享、容量与过期清理
 │   ├── quota/                 # 个人与全站滚动 Token 配额与用量结算
 │   ├── db/                    # SOCI MySQL / redis++ 连接池、schema.sql 与 migrations/
 │   ├── notify/                # 分级通知、冷却去重、周期汇总与飞书 Webhook 投递
@@ -142,6 +168,7 @@ flowchart TB
 │   ├── index.html / admin.html
 │   ├── src/                   # TypeScript 源码、样式与编译产物
 │   └── vendor/                # 本地打包的 Markdown / KaTeX / 高亮 / DOMPurify 资源
+├── qt-client/                 # 独立构建的 Qt 6 Widgets 桌面客户端
 ├── scripts/                   # 管理员密码、迁移和打包工具
 ├── tests/                     # 按功能组织的 CTest 用例与测试设施
 ├── postman/                   # Postman 接口回归集合
@@ -173,6 +200,8 @@ cmake --build build --target proactor
 ---
 
 ## 快速开始
+
+从源码运行服务按第 1–3 步操作。使用发布镜像可直接查看 [Docker 快速启动](#4-docker-快速启动)。
 
 ### 1. 安装依赖
 
@@ -213,18 +242,20 @@ cmake --build build --parallel 4
 ./build/server
 ```
 
-从仓库根目录运行。服务启动时读取当前目录下的 `config.json`，并从 `frontend/` 提供页面。`--version` 显示构建版本与提交号，`--network-backend` 显示网络后端。
+从仓库根目录运行。服务启动时读取当前目录下的 `config.json`，并从 `frontend/` 提供页面。`--version` 显示构建标签与提交号，Web 首页和对话侧栏也显示该标签。`--network-backend` 显示网络后端。
+
+在限制 `io_uring` 的环境中，配置构建时传入 `-DNET_BACKEND=reactor`。
 
 应用默认监听 `127.0.0.1:53411`，管理后台位于 `/admin`。[打开本机 Chat](http://127.0.0.1:53411)
 
-- `Enter` 发送消息，`Shift+Enter` 换行。点击停止按钮可取消生成并保留已输出内容。
+- 桌面浏览器用 `Enter` 发送，`Shift+Enter` 换行。触屏设备用 `Enter` 换行，点击发送按钮提交。点击停止按钮可取消生成并保留已输出内容。
 - 按 `Ctrl+C` 或发送 `SIGTERM` 可关闭服务，并取消在途模型请求与 Webhook 投递。
 
 ### 4. Docker 快速启动
 
-下载同一版本的 `chat-deploy-vX.Y.Z.tar.gz` 和 `SHA256SUMS.txt`。发布包默认拉取对应版本的 `ghcr.io/furina1365/chat`，镜像使用 `epoll` Reactor，支持 `linux/amd64` 和 `linux/arm64`。[GitHub Releases](https://github.com/furina1365/chat/releases)
+下载同一版本的 `chat-deploy-vX.Y.Z.tar.gz` 和 `SHA256SUMS.txt`，将下方命令中的 `vX.Y.Z` 换成下载的版本。发布包默认拉取对应版本的 `ghcr.io/furina1365/chat`，镜像使用 `epoll` Reactor，支持 `linux/amd64` 和 `linux/arm64`。[GitHub Releases](https://github.com/furina1365/chat/releases)
 
-本机通过 HTTP 试跑时，在启动前将 `auth.secure_cookie` 设为 `false`。
+本机通过 HTTP 试跑时，在启动前将 `auth.secure_cookie` 设为 `false`。下列两种 Compose 部署都通过 `library_data` 卷保存资料库内容。[资料库存储与备份](docs/deployment.md#14-资料库存储与分享)
 
 **方式 A：复用宿主机 MySQL 与 Redis（默认，`compose.yaml`）**
 
@@ -247,11 +278,23 @@ sha256sum -c SHA256SUMS.txt
 tar -xzf chat-deploy-vX.Y.Z.tar.gz
 cp -n .env.standalone.example .env && chmod 600 .env
 cp -n config.standalone.json.example config.json && chmod 644 config.json
-# 编辑 .env 和 config.json，保持 MySQL 库名、账号和密码一致
+# 编辑 .env，设置 MYSQL_PASSWORD 与 MYSQL_ROOT_PASSWORD
+# 编辑 config.json，同步 .env 中的 MySQL 库名、账号和应用密码，并填写上游 models
 docker compose -f compose.standalone.yaml up -d
 ```
 
 在源码仓库中可用 `docker compose -f compose.yaml -f compose.build.yaml up -d --build` 构建并启动本地镜像。离线打包、配置重载和 HTTPS 反代详见部署文档。[生产部署指南](docs/deployment.md)
+
+### 5. 连接 Qt 桌面客户端
+
+Qt 客户端连接 `auth.turnstile.enabled=false` 的 Chat 服务。在 Ubuntu 24.04 上下载与系统架构对应的安装包，在下载目录运行以下命令，将 `vX.Y.Z` 换成下载的版本。[GitHub Releases](https://github.com/furina1365/chat/releases)
+
+```bash
+sudo apt install ./chat-qt-vX.Y.Z-linux-$(dpkg --print-architecture).deb
+chat-qt
+```
+
+默认连接本机的 `http://127.0.0.1:53411`。连接其他服务器时，修改客户端配置中的 `server_url` 并重启客户端。[连接配置](qt-client/README.md#连接服务)
 
 ---
 
@@ -316,7 +359,7 @@ cmake --build build-proactor --parallel 4
 ctest --test-dir build-proactor -L '^integration$' --output-on-failure
 ```
 
-后端集成优先使用本机 MySQL 和 Redis，可回退到复用的隔离测试容器。测试数据库、浏览器依赖、覆盖率和旧用例对应关系见测试文档。 [测试文档](docs/testing.md#9-自动化组织与验收标准) · [测试数据库](docs/testing.md#测试数据库) · [Postman 回归](postman/README.md) · [仓库测试指南](docs/agents/testing.md)
+后端集成默认使用本机 MySQL 和 Redis。需要容器回退时，显式设置 `CHAT_TEST_DATABASES=auto`。发往 `master` 的 PR 会运行两种后端的 GoogleTest、静态契约与隔离 Postman 回归，以及两种架构的 Qt 构建。[CTest 与浏览器回归](docs/testing.md#9-自动化组织与验收标准) · [测试数据库](docs/testing.md#测试数据库) · [Postman 回归](postman/README.md) · [仓库测试指南](docs/agents/testing.md)
 
 ---
 
@@ -324,10 +367,10 @@ ctest --test-dir build-proactor -L '^integration$' --output-on-failure
 
 | 文档 | 内容说明 |
 | --- | --- |
-| [配置与运行时参考](docs/configuration.md) | `config.json` 全部字段、默认值、范围校验、编译期选项与 HTTP/网络边界 |
-| [生产部署指南](docs/deployment.md) | MySQL 初始化与迁移、Docker Compose、Linux 二进制 + systemd、Nginx HTTPS 与多实例部署 |
-| [HTTP / SSE 接口文档](docs/api.md) | 账号、设备、管理后台、会话分支、幂等重试与 SSE 事件契约 |
-| [Qt 桌面客户端](qt-client/README.md) | 原生 Qt 6 Widgets 客户端的构建、登录与聊天 |
+| [配置与运行时参考](docs/configuration.md) | `config.json` 字段和默认值、资料库容量和保留时间、编译选项与 HTTP 限制 |
+| [生产部署指南](docs/deployment.md) | 数据库迁移、资料库持久卷、Docker 与二进制部署、Nginx HTTPS、版本发布与升级 |
+| [HTTP / SSE 接口文档](docs/api.md) | 账号、设备、管理后台、资料库上传与分享、会话分支、幂等重试与 SSE 事件 |
+| [Qt 桌面客户端](qt-client/README.md) | 安装包、源码构建和服务端连接配置 |
 | [认证架构设计](docs/auth-architecture.md) | 认证模块调用图、职责边界与安全策略设计 |
 | [测试计划与回归指南](docs/testing.md) | P0/P1/P2 测试矩阵、接口冒烟脚本与异常恢复验收 |
 | [Postman 接口回归集合](postman/README.md) | 接口回归与本地隔离验收方法 |
