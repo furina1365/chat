@@ -41,13 +41,13 @@
 同一个站点的服务实例使用相同的 Redis 实例、`auth.key_namespace` 和两项 Token 上限。
 
 > [!NOTE]
-> 两种网络后端都使用一个主接入线程，以及配置的 I/O、模型和业务工作线程。服务还会启动模型任务取消处理和资料库清理线程，并按需启动租约续期与通知线程。启用 Turnstile 时增加两个验证工作线程。
+> 两种网络后端都使用一个主接入线程，以及配置的 I/O、模型和业务工作线程。服务还会启动模型任务取消处理、资料库清理和聊天附件清理线程，并按需启动租约续期与通知线程。启用 Turnstile 时增加两个验证工作线程。
 
 ---
 
 ## `mysql`（持久化存储）
 
-保存账号、对话、消息分支、`request_id` 幂等记录与资料库条目元数据。资料库正文保存在磁盘。服务通过 SOCI 的 MySQL 后端连接。[SOCI 4.1.4](https://github.com/SOCI/soci/tree/v4.1.4)
+保存账号、对话、消息分支、`request_id` 幂等记录、资料库条目与聊天附件的元数据。资料库正文和聊天附件原文件保存在磁盘。服务通过 SOCI 的 MySQL 后端连接。[SOCI 4.1.4](https://github.com/SOCI/soci/tree/v4.1.4)
 
 | 字段 | 示例值 | 约束与说明 |
 | --- | --- | --- |
@@ -218,7 +218,7 @@
 | `openai-responses` | `/responses` | 接收公开思考摘要 |
 | `anthropic-messages` | `/messages` | 接收 `thinking` 文本，不展示签名或加密字段 |
 
-> 思考内容单独持久化并在 UI 折叠展示，不会混入下一轮正文上下文。当前仅支持文字对话。
+思考内容单独持久化，界面可展开查看。发给模型的历史只包含对话正文和本轮引用的附件。
 
 ### 模型条目字段
 
@@ -247,7 +247,8 @@
 | `model` | 是 | — | 上游模型名称 |
 | `api` | 是 | — | `openai-completions` / `openai-responses` / `anthropic-messages` |
 | `base_url` | 是 | — | HTTP/HTTPS 根地址（含 `/v1` 等前缀，不可包含凭据、query 或 fragment） |
-| `api_key` | 是 | — | 上游认证密钥，仅保存在服务端；`GET /api/models` 返回 `provider`、`model` 和可用的 `reasoning_efforts` |
+| `api_key` | 是 | — | 上游认证密钥，仅保存在服务端 |
+| `supports_image_input` | 否 | 自动 | DeepSeek 官方地址上的 `deepseek-flash` 和两个兼容 Flash 名称默认支持图片。其他端点应在确认模型与协议支持图像输入后设置为 `true`。 |
 | `max_output_tokens` | 否 | `null`（Messages 默认 `4096`） | 正整数；`null` 或缺省时不发送（Anthropic Messages 协议必传，未设时自动用 `4096`） |
 | `temperature` | 否 | `null` | `0`–`2`（`anthropic-messages` 为 `0`–`1`，且不可与 `top_p` 同时设置） |
 | `top_p` | 否 | `null` | `0`–`1`；生成参数均由服务端托管，浏览器请求无法覆盖 |
@@ -293,7 +294,7 @@ DeepSeek 长回复可在 `models` 数组中配置 10 分钟总时限和 60 秒�
 ### HTTP 解析与网络资源上限
 
 - **HTTP 协议**：仅接受 HTTP/1.1 普通请求（不支持协议升级与 chunked 请求体）；普通请求默认开启 Keep-Alive 长连接复用并按顺序串行处理流水线请求，请求携带 `Connection: close`、发生解析/帧错误或进入 SSE 流式输出时返回 `Connection: close` 后关闭连接；由 [llhttp 9.4.3](https://github.com/nodejs/llhttp/releases/tag/release/v9.4.3) 严格解析，拒绝非法请求头与重复 `Content-Length`。
-- 请求行和请求头合计上限为 `16 KiB`，不含末尾 CRLF 分隔符，超限返回 `431`。普通请求体上限为 `256 KiB`，资料库上传路由的请求体上限为 `8 MiB`，文本上传在业务层另限 `1 MiB`。超出请求体上限返回 `413`。POST 缺少 `Content-Length` 返回 `411`，格式错误或提前断流返回 `400`。
+- 请求行和请求头合计上限为 `16 KiB`，不含末尾 CRLF 分隔符，超限返回 `431`。普通请求体上限为 `256 KiB`。资料库上传上限为 `8 MiB`，其中纯文本上限为 `1 MiB`。聊天附件上传上限为 `5 MiB`。超出请求体上限返回 `413`。POST 缺少 `Content-Length` 返回 `411`，格式错误或提前断流返回 `400`。
 - HTML 和未带版本参数的脚本及样式使用 `no-cache`。构建用内容哈希为脚本及样式添加 `?v=` 参数，服务对这些 URL 返回一年 `immutable` 缓存。KaTeX 字体缓存七天。
 - **连接缓冲与背压**：每条 TCP 连接的输入/输出 Buffer 各限 `64 KiB`；每条流式 SSE 连接的跨线程待发送队列上限 `1 MiB`，下游接收过慢时主动取消上游生成。
 - **EventLoop 与 Proactor 边界**：每个事件循环跨线程任务队列上限 `65535` 项；Proactor 每循环最多 `4096` 个普通在途操作（另保留取消请求槽位），严格遵循 [liburing 取消语义](https://man7.org/linux/man-pages/man3/io_uring_prep_cancel.3.html)（等待原操作 CQE 全部回收后才销毁连接）。

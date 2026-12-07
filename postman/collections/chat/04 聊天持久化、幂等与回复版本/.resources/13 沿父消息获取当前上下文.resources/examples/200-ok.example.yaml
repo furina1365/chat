@@ -18,6 +18,6 @@ response:
     type: json
     content: |-
       {
-        "items": [{"id": "201", "role": "user", "content": "你好"}, {"id": "202", "role": "assistant", "content": "你好世界"}]
+        "items": [{"id": "201", "role": "user", "created_at": 1733200001000, "content": "你好"}, {"id": "202", "role": "assistant", "created_at": 1733200001000, "content": "你好世界"}]
       }
 order: 1000

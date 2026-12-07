@@ -8,7 +8,7 @@ scripts:
   - type: afterResponse
     code: |-
       pm.test("HTTP 200", () => pm.response.to.have.status(200));
-      pm.test("只公开模型标识和可用的思考强度", () => {
+      pm.test("公开模型标识、思考强度和图片能力", () => {
         const body = pm.response.json();
         pm.expect(body).to.have.all.keys("models");
         const { models } = body;
@@ -16,13 +16,19 @@ scripts:
         models.forEach(model => {
           pm.expect(model.provider).to.be.a("string").and.not.empty;
           pm.expect(model.model).to.be.a("string").and.not.empty;
+          const fields = ["provider", "model"];
           if (Object.prototype.hasOwnProperty.call(model, "reasoning_efforts")) {
-            pm.expect(model).to.have.all.keys("provider", "model", "reasoning_efforts");
+            fields.push("reasoning_efforts");
             pm.expect(model.reasoning_efforts).to.deep.equal(["high", "max"]);
-          } else {
-            pm.expect(model).to.have.all.keys("provider", "model");
           }
+          if (Object.prototype.hasOwnProperty.call(model, "supports_image_input")) {
+            fields.push("supports_image_input");
+            pm.expect(model.supports_image_input).to.eql(true);
+          }
+          pm.expect(model).to.have.all.keys(fields);
         });
+        pm.expect(models.find(model => model.model === "deepseek-v4-flash").supports_image_input).to.eql(true);
+        pm.expect(models.find(model => model.model === "deepseek-v4-pro")).not.to.have.property("supports_image_input");
         pm.variables.set("test_provider", models[0].provider);
         pm.variables.set("test_model", models[0].model);
       });

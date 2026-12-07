@@ -35,12 +35,12 @@ response:
       : connected
 
       event: meta
-      data: {"conversation_id":"101","user_message_id":"203","assistant_message_id":"204"}
+      data: {"conversation_id":"101","user_message_id":"203","user_created_at":1733200020000,"assistant_message_id":"204"}
 
       event: delta
       data: {"text":"你好世界"}
 
       event: done
-      data: {"finish_reason":"stop","truncated":false}
+      data: {"conversation_id":"101","user_message_id":"203","user_created_at":1733200020000,"assistant_message_id":"204","finish_reason":"stop","truncated":false}
 
 order: 1000

@@ -283,6 +283,8 @@ namespace ai
       for (const auto &message : request.messages)
       {
         if (message.content.empty()) throw std::invalid_argument("消息内容为空");
+        if (!message.images.empty() && (!SupportsImageInput() || message.role != Role::User))
+          return Failure(ErrorCode::UnsupportedFeature, "该模型的用户消息不支持图片输入。", CHAT_NOTIFY_LOC);
         RoleName(message.role);
       }
       const auto payload = RequestBody(request, sink != nullptr).dump();

@@ -12,6 +12,7 @@
 - [1. 准备数据库与管理密码](#1-准备数据库与管理密码)
   - [1.2 已有数据库升级迁移](#12-已有数据库升级迁移)
   - [1.4 资料库存储与分享](#14-资料库存储与分享)
+  - [1.5 聊天附件存储与识别](#15-聊天附件存储与识别)
 - [2. 方式一：Docker Compose（复用宿主机 MySQL/Redis，默认）](#2-方式一docker-compose复用宿主机-mysqlredis默认)
   - [2.1 从 GitHub Releases 部署预构建镜像（推荐）](#21-从-github-releases-部署预构建镜像推荐)
   - [2.2 常用运维与配置重载](#22-常用运维与配置重载)
@@ -58,6 +59,8 @@ mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/202
 mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261206-share-settings.sql
 # 升级到 Library 磁盘存储版本时执行
 mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261206-storage.sql
+# 升级到支持聊天附件的版本时执行
+mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261206-chat-attachments.sql
 ```
 
 升级前的回复可查看、重放和重新生成。续写需要原模型信息，从升级后生成的回复开始记录。
@@ -81,6 +84,12 @@ python3 scripts/set-admin-password.py
 分享默认沿用浏览器访问 Chat 时使用的来源。反向代理或固定分享入口可用 `library.share_base_url` 指定 HTTP(S) 源，例如 `https://chat.example.com`，可带端口。局域网 HTTP 直连时，将 `server.host` 设为局域网 IP 或 `0.0.0.0`。从本机回环地址打开时，分享窗口可切换到服务提供的局域网地址。
 
 反向代理需允许资料库上传的 8 MiB 请求体。[Nginx 配置示例](../nginx.conf.example)
+
+### 1.5 聊天附件存储与识别
+
+原文件保存在 `library.storage_dir/chat-attachments/` 下按数据库区分的子目录，随持久卷一起备份。反向代理需允许 `POST /api/chat/attachments` 的 5 MiB 请求体。
+
+Docker 镜像内置 PDF 和 OCR 工具。直接运行二进制时，安装 `poppler-utils`、`tesseract-ocr`、`tesseract-ocr-eng`、`tesseract-ocr-chi-sim` 和 `util-linux`，并确保服务进程能写入临时目录。
 
 ---
 
@@ -214,6 +223,9 @@ docker compose -f compose.standalone.yaml exec -T mysql \
 docker compose -f compose.standalone.yaml exec -T mysql \
   sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' \
   < backend/db/migrations/20261206-storage.sql
+docker compose -f compose.standalone.yaml exec -T mysql \
+  sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' \
+  < backend/db/migrations/20261206-chat-attachments.sql
 
 # 若此前在 .env 中固定了 CHAT_IMAGE_TAG，请同步更新为新版本标签
 docker compose -f compose.standalone.yaml pull server

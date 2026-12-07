@@ -40,6 +40,10 @@ async function main() {
       return el && el.dataset.state === 'thinking';
     });
     await page.waitForTimeout(80);
+    assert.equal(await thinking.evaluate((el) => el.open), true, 'expected reasoning to open on its first delta');
+    await humanClick(page, summary);
+    await page.waitForTimeout(60);
+    assert.equal(await thinking.evaluate((el) => el.open), false, 'expected a click to close live reasoning');
     await humanClick(page, summary);
     await page.waitForTimeout(60);
     const openWhileThinking = await thinking.evaluate((el) => el.open);
@@ -112,6 +116,8 @@ async function main() {
       const el = document.querySelector('.message.assistant.streaming details.thinking');
       return el && el.dataset.state === 'thinking';
     });
+    await humanClick(page, summary);
+    assert.equal(await thinking.evaluate((el) => el.open), false);
     await page.waitForTimeout(150);
     await humanClick(page, summary);
     await page.waitForTimeout(40);
@@ -130,6 +136,7 @@ async function main() {
     await finishedReply.waitFor({ timeout: 10000 });
     await page.reload();
     await finishedReply.waitFor({ timeout: 10000 });
+    assert.equal(await finishedReply.locator('details.thinking').evaluate((el) => el.open), false);
     await humanClick(page, finishedReply.locator('details.thinking summary'));
     await page.waitForTimeout(40);
     const finishedOpenedTop = await finishedReply.locator('.thinking-content').evaluate((el) => el.scrollTop);
@@ -148,16 +155,17 @@ async function main() {
     await page.waitForTimeout(100);
     const keptFocus = await summary.evaluate((el) => document.activeElement === el);
     assert.equal(keptFocus, true, 'expected summary to keep focus while answer delta streams');
+    assert.equal(await thinking.evaluate((el) => el.open), true, 'expected open reasoning to stay open when the answer starts');
     await summary.press('Enter');
-    assert.equal(await thinking.evaluate((el) => el.open), true, 'expected Enter to expand thinking during body stream');
-    await humanClick(page, summary);
-    await page.waitForTimeout(40);
-    assert.equal(await thinking.evaluate((el) => el.open), false, 'expected realistic click to collapse thinking during body stream');
+    assert.equal(await thinking.evaluate((el) => el.open), false, 'expected Enter to collapse thinking during the answer stream');
     await humanClick(page, summary);
     await page.waitForTimeout(40);
     assert.equal(await thinking.evaluate((el) => el.open), true, 'expected realistic click to expand thinking during body stream');
+    await humanClick(page, summary);
+    await page.waitForTimeout(40);
     await releaseGate('release-done');
     await finishedReply.waitFor({ timeout: 10000 });
+    assert.equal(await finishedReply.locator('details.thinking').evaluate((el) => el.open), false);
 
     // Scenario 3: second tab polling a generating conversation keeps expanded thinking open across polls
     await page.locator('#new-chat').click();
@@ -179,8 +187,7 @@ async function main() {
       const el = document.querySelector('.message.assistant details.thinking');
       return el && el.dataset.state === 'thinking';
     });
-    await humanClick(page2, summary2);
-    assert.equal(await thinking2.evaluate((el) => el.open), true, 'expected click to expand thinking in polled generating conversation');
+    assert.equal(await thinking2.evaluate((el) => el.open), true, 'expected active reasoning to open in a second tab');
 
     const initialReasoning = await thinking2.locator('.thinking-content').textContent();
     let grewCount = 0;

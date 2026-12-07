@@ -23,7 +23,16 @@ namespace ai
     if (stream) body["stream_options"] = {{"include_usage", true}};
     Json messages = Json::array();
     for (const auto &message : request.messages)
-      messages.push_back({{"role", RoleName(message.role)}, {"content", message.content}});
+    {
+      Json content = message.content;
+      if (!message.images.empty())
+      {
+        content = Json::array({Json{{"type", "text"}, {"text", message.content}}});
+        for (const auto &image : message.images)
+          content.push_back({{"type", "image_url"}, {"image_url", {{"url", image.DataUrl()}}}});
+      }
+      messages.push_back({{"role", RoleName(message.role)}, {"content", std::move(content)}});
+    }
     if (request.prefix)
     {
       const bool has_body = chat::HasMeaningfulText(request.prefix->content);

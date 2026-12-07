@@ -134,20 +134,34 @@
 
 | 接口 | 输入 | 成功结果 |
 | --- | --- | --- |
-| GET /api/models | 无 | models，每项包含 provider、model，支持思考强度的模型另有 reasoning_efforts |
+| GET /api/models | 无 | models，每项包含 provider、model，按模型返回 reasoning_efforts 和 supports_image_input |
 | GET /api/token-usage | 无 | `personal` 和 `site`，当前账号及全站最近 24 小时的 Token 用量 |
 | POST /api/conversations | title | 201，conversation |
 | GET /api/conversations | 可选 limit（1–100）、before_updated_at、before_id | items、next；按更新时间、ID 降序 |
 | GET /api/conversation | id | conversation、messages（当前分支按发送顺序） |
 | POST /api/conversation/rename | conversation_id、title | ok |
 | POST /api/conversation/select | conversation_id、message_id（助手回复 ID） | conversation、messages，切换回复版本并恢复该分支的已有续聊 |
-| POST /api/conversation/delete | conversation_id | ok，删除消息和请求幂等记录 |
+| POST /api/conversation/delete | conversation_id | ok，删除消息、已发送的附件和请求幂等记录 |
 | GET /api/conversation/messages | conversation_id，可选 limit（1–500）、before | items、next_before；包含保留的旧分支 |
 | GET /api/conversation/context | conversation_id、last_message_id | items，沿 parent_id 读取上下文 |
-| POST /api/chat | conversation_id、request_id；stream、provider、model、reasoning_effort 可选；content、regenerate_message_id、continue_message_id（配 continue_from）三选一 | 流式 SSE 或普通 JSON |
+| POST /api/chat/attachments | 查询参数 name、request_id，二进制请求体 | 201，attachment |
+| GET /api/chat/attachments/content | id | 原始文件 |
+| POST /api/chat/attachments/extract | id | 200，attachment 带已识别的文字状态 |
+| POST /api/chat/attachments/discard | id | ok，丢弃未发送的附件 |
+| POST /api/chat | conversation_id、request_id；stream、provider、model、reasoning_effort 可选；发送 content / attachments、重新生成 regenerate_message_id、续写 continue_message_id（配 continue_from）三选一 | 流式 SSE 或普通 JSON |
 | POST /api/chat/stop | conversation_id、正在生成的请求的 request_id | ok，标记主动停止并取消当前任务 |
 
 `GET /api/models` 为支持思考强度的 DeepSeek Chat Completions 模型返回 `reasoning_efforts: ["high", "max"]`。对应聊天请求可传 `reasoning_effort: "high"` 或 `"max"`，缺省为 `"high"`，两档均启用思考模式。给其他模型传该字段，或使用该模型未声明的档位，返回 `400 invalid_request`。
+
+### 聊天附件
+
+上传使用 `application/octet-stream`，一次一个文件。同一账号重复提交相同 `request_id`、名称和内容时返回原附件。上传、读取、提取和丢弃均需要登录。附件元数据包含字符串 `id`、`name`、`mime_type`、字节数 `size` 和 `text_available`。单文件上限 5 MiB，支持 UTF-8 文本、常见代码文件、PDF、PNG 和 JPEG。PNG 与 JPEG 可直接预览。
+
+新消息可传最多四项 `attachments: [{"id":"42","mode":"text"}]`。文本模式发送文件正文或 OCR 结果，图像模式发送 PNG 或 JPEG，需要所选模型在 `GET /api/models` 返回 `supports_image_input: true`。只发送附件时可以省略 content，服务端会请模型概述附件。请求 ID 绑定文字、附件顺序及模式。无权访问或已过期的引用返回 404，模式不可用、图片能力不足或输入超限时返回 400 和说明。单条消息的图片合计不超过 12 MiB，附件正文合计不超过 192 KiB，并计入用户正文上下文。
+
+文本文件和有文字层的 PDF 上传时提取正文。截图和扫描 PDF 可调用 extract 进行简体中文、英文 OCR，再以 text 模式发送。扫描 PDF 每次最多识别 12 页，每个附件提取后的文字最多 64 KiB。无法解析或未识别到文字时返回 422，处理工具暂不可用时返回 503。图片单边最长 8192 像素，最多 2000 万像素。
+
+未发送附件保留 24 小时，发送后由所属对话保存。每账号最多保存 256 项和 64 MiB，全站最多 10000 项和 1 GiB，额度用尽返回 `409 attachment_quota_exceeded`。历史接口在带附件的用户消息上返回 `attachments`，每项包含元数据和本次发送的 `mode`。同一对话可在新消息中再次引用 ID。重新生成和继续生成使用原用户消息的附件。
 
 登录后可通过 `GET /api/token-usage` 读取当前账号的 `personal` 和全站汇总 `site`。两项各有 `confirmed_tokens`（上游已确认的 Token 数）、`limit`（额度上限）、`missing_usage`（窗口内有调用未报告全部用量）和 `recover_at`（当前用量降回上限以下的预计 Unix 毫秒时间，额度可用或暂时无法估算时为 `null`）。每次调用的用量在结算满 24 小时后逐笔释放。用量服务暂不可用时返回 `503 token_usage_unavailable`。
 
@@ -173,7 +187,7 @@ DeepSeek 原生续写使用同源的 `/beta/chat/completions`。配置了代理�
 
 主动停止请求须到达处理该生成的应用实例。账号、对话或请求标识不匹配，以及该任务已结束时，接口返回 404。历史状态为 `interrupted`，主动停止和客户端连接断开分别记录“生成已停止。”和“客户端连接已断开，生成已中断。”。浏览器最多等待停止请求 400ms，随后中止聊天连接。
 
-流式请求获得模型队列名额后立即返回 `200` 和 SSE 注释 `: connected`。队列满时返回 JSON `503`。SSE 事件顺序为 `meta`（conversation_id、user_message_id、assistant_message_id）、`delta` / `reasoning_delta`（text）、`done`（finish_reason、truncated）。首段正文或思考保存后才推送。失败以 `error` 结束。上游因长度上限结束且没有正文或正文只有空白时，已收到的思考和 `finish_reason=length` 保存在历史中。`done` 只在最终回复提交 MySQL 成功后发送。普通 JSON 含 reply、reasoning、finish_reason、消息 ID。续写的实时 SSE 只发送新增片段。已完成续写的幂等回放在 `meta` 中标记 `snapshot: true`，随后的增量合起来是该请求保存的完整快照。普通 JSON 始终返回当次请求的完整快照。重新生成在成功前保留原回答。中断或失败的新增分支仍可通过消息接口查询。
+流式请求获得模型队列名额后立即返回 `200` 和 SSE 注释 `: connected`。队列满时返回 JSON `503`。SSE 事件顺序为 `meta`、`delta` / `reasoning_delta`（text）、`done`（finish_reason、truncated）。`meta`、`done` 和普通 JSON 均包含 `conversation_id`、`user_message_id`、`assistant_message_id` 以及原始用户消息的发送时间 `user_created_at`（Unix 毫秒）。历史、消息分页、上下文和回复分支接口返回的每条消息包含 `created_at`（Unix 毫秒）。首段正文或思考保存后才推送。失败以 `error` 结束。上游因长度上限结束且没有正文或正文只有空白时，已收到的思考和 `finish_reason=length` 保存在历史中。`done` 只在最终回复提交 MySQL 成功后发送。普通 JSON 还包含 reply、reasoning、finish_reason。续写的实时 SSE 只发送新增片段。已完成续写的幂等回放在 `meta` 中标记 `snapshot: true`，随后的增量合起来是该请求保存的完整快照。普通 JSON 始终返回当次请求的完整快照。重新生成在成功前保留原回答。中断或失败的新增分支仍可通过消息接口查询。
 
 原始 SSE 流、单条上游 SSE 事件、解包后的正文与思考合计大小分别计量。正文与思考合计上限为 4 MiB（UTF-8 字节）。上游流超出任一上限时发送 `error`，其 `code` 为 `generation_failed`，`error` 文本说明具体上限。历史保留已接收的合规增量，回复状态为 `failed`。
 

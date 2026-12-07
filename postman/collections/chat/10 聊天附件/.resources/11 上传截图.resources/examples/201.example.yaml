@@ -1,0 +1,37 @@
+$kind: http-example
+name: 201 Created
+request:
+  method: POST
+  url: '{{base_url}}/api/chat/attachments?name=screenshot.png&request_id=attachment_example_image'
+  headers:
+  - key: Cookie
+    value: '{{attachment_cookie_a}}'
+  - key: Content-Type
+    value: application/octet-stream
+  - key: X-Chat-Request
+    value: '1'
+  body:
+    type: file
+    content:
+      src: postman/fixtures/chat-attachment.png
+response:
+  statusCode: 201
+  statusText: Created
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "attachment": {
+          "id": "43",
+          "name": "screenshot.png",
+          "mime_type": "image/png",
+          "size": 3317,
+          "text_available": false
+        }
+      }
+order: 1000

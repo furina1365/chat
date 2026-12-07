@@ -44,6 +44,7 @@ struct ModelConfig
   std::size_t max_response_bytes = 4 * 1024 * 1024;
   std::size_t max_stream_bytes = 64 * 1024 * 1024;
   std::size_t max_sse_event_bytes = 256 * 1024;
+  bool supports_image_input = false;
 };
 
 struct ModelInfo
@@ -51,15 +52,25 @@ struct ModelInfo
   std::string provider;
   std::string model;
   bool supports_reasoning_effort;
+  bool supports_image_input = false;
 };
 
 enum class Role { System, Developer, User, Assistant };
 enum class ReasoningEffort { High, Max };
 
+struct Image
+{
+  std::string mime_type;
+  std::string base64;
+
+  std::string DataUrl() const { return "data:" + mime_type + ";base64," + base64; }
+};
+
 struct Message
 {
   Role role;
   std::string content;
+  std::vector<Image> images{};
 };
 
 struct AssistantPrefix

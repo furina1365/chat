@@ -1,0 +1,17 @@
+$kind: http-request
+url: '{{base_url}}/api/chat/attachments/content?id={{attachment_image_id}}'
+method: GET
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+queryParams:
+- key: id
+  value: '{{attachment_image_id}}'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 404", () => pm.response.to.have.status(404));
+    pm.test("附件随所属对话删除", () => pm.expect(pm.response.json().code).to.eql("attachment_not_found"));
+settings:
+  disableCookies: true
+order: 23000

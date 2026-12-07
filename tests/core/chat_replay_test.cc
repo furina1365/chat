@@ -47,6 +47,7 @@ TEST(ChatReplay, SerializesCompletedTurnsAndPreservesContinuationMetadata)
 {
   history::Turn turn;
   turn.user_message.id = 21;
+  turn.user_message.created_at = history::TimePoint(std::chrono::milliseconds(1733200001000));
   turn.assistant_message.id = 22;
   turn.assistant_message.content = "saved answer";
   turn.assistant_message.reasoning = "saved thought";
@@ -59,7 +60,7 @@ TEST(ChatReplay, SerializesCompletedTurnsAndPreservesContinuationMetadata)
   const auto separator = wire.find("\r\n\r\n");
   ASSERT_NE(separator, wire.npos);
   EXPECT_EQ(Json::parse(wire.substr(separator + 4)), Json({
-      {"conversation_id", "7"}, {"user_message_id", "21"}, {"assistant_message_id", "22"},
+      {"conversation_id", "7"}, {"user_message_id", "21"}, {"user_created_at", 1733200001000}, {"assistant_message_id", "22"},
       {"snapshot", true}, {"finish_reason", "stop"}, {"truncated", false},
       {"reply", "saved answer"}, {"reasoning", "saved thought"},
   }));

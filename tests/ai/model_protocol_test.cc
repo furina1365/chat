@@ -56,6 +56,27 @@ ModelConfig Config(Api api, const char *provider = "local")
   return config;
 }
 
+TEST(ModelProtocol, SerializesNativeImageBlocksForEachProtocol)
+{
+  const ChatRequest request{{{Role::User, "图中文字", {{"image/png", "YWJj"}}}},
+                            std::nullopt, std::nullopt};
+  const ChatCompletionsClient completions(Config(Api::OpenAICompletions), "");
+  EXPECT_EQ(Protocol::Request(completions, request, true)["messages"][0]["content"], Json::parse(R"([
+    {"type":"text","text":"图中文字"},
+    {"type":"image_url","image_url":{"url":"data:image/png;base64,YWJj"}}
+  ])"));
+  const ResponsesClient responses(Config(Api::OpenAIResponses), "");
+  EXPECT_EQ(Protocol::Request(responses, request, true)["input"][0]["content"], Json::parse(R"([
+    {"type":"input_text","text":"图中文字"},
+    {"type":"input_image","image_url":"data:image/png;base64,YWJj"}
+  ])"));
+  const MessagesClient messages(Config(Api::AnthropicMessages), "");
+  EXPECT_EQ(Protocol::Request(messages, request, true)["messages"][0]["content"], Json::parse(R"([
+    {"type":"text","text":"图中文字"},
+    {"type":"image","source":{"type":"base64","media_type":"image/png","data":"YWJj"}}
+  ])"));
+}
+
 TEST(ChatCompletionsProtocol, WritesOnlySupportedSettingsAndEncodesPrefixes)
 {
   auto config = Config(Api::OpenAICompletions, "deepseek");

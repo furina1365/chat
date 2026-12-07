@@ -3,6 +3,7 @@
 #include "Api.hpp"
 
 namespace ai { class ModelManager; }
+namespace attachments { class Store; }
 namespace history { class History; }
 namespace quota { class Ledger; }
 
@@ -16,6 +17,7 @@ using SubmitModelTask = std::function<bool(std::function<void()> run, std::funct
 // 认证/数据库任务与模型任务分别投递，开始 SSE 前处理认证及历史保存错误。
 void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth,
                         history::History &history, const ai::ModelManager &models, const quota::Ledger &quota,
+                        attachments::Store &attachment_store,
                         SubmitTask business_tasks, SubmitModelTask model_tasks,
                         const AuthHttpConfig &config);
 } // namespace chat

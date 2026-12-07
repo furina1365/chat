@@ -1,0 +1,37 @@
+$kind: http-request
+url: '{{base_url}}/api/chat'
+method: POST
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{attachment_conversation_a}}",
+      "request_id": "attachment_image_turn",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "stream": false,
+      "attachments": [
+        {
+          "id": "{{attachment_image_id}}",
+          "mode": "image"
+        }
+      ],
+      "content": "请查看截图。"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 400", () => pm.response.to.have.status(400));
+    pm.test("提示切换模型或提取文字", () => {
+      const body = pm.response.json();
+      pm.expect(body.code).to.eql("invalid_request");
+      pm.expect(body.error).to.include("无法直接读取图片");
+    });
+settings:
+  disableCookies: true
+order: 12000

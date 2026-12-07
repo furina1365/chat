@@ -1,5 +1,6 @@
 #include "HttpParser.hpp"
 #include "library/Config.hpp"
+#include "attachments/Types.hpp"
 #include <algorithm>
 
 HttpParser::HttpParser()
@@ -138,9 +139,13 @@ int HttpParser::OnHeadersComplete(llhttp_t *parser)
   self.request_.method = llhttp_method_name(static_cast<llhttp_method_t>(parser->method));
   if (self.request_.method == "POST" && !(parser->flags & F_CONTENT_LENGTH))
     return self.Fail(411, "缺少 Content-Length。");
-  const std::string_view path(self.request_.path);
-  if (self.request_.method == "POST" && path.substr(0, path.find('?')) == "/api/library/items")
-    self.body_limit_ = library::MaxFileBytes;
+  if (self.request_.method == "POST")
+  {
+    const std::string_view path(self.request_.path);
+    const auto route = path.substr(0, path.find('?'));
+    if (route == "/api/library/items") self.body_limit_ = library::MaxFileBytes;
+    if (route == "/api/chat/attachments") self.body_limit_ = attachments::MaxFileBytes;
+  }
   if (parser->content_length > self.body_limit_)
     return self.Fail(413, "请求内容过大。");
   self.headers_done_ = true;

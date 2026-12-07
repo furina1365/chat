@@ -35,6 +35,8 @@ scripts:
        pm.expect(events[events.length-1].type).to.eql('done');
        const meta=events[0].data, done=events[events.length-1].data;
        pm.expect(meta.conversation_id).to.eql(pm.variables.get('conversation_id'));
+       pm.expect(Number.isSafeInteger(meta.user_created_at) && meta.user_created_at > 0).to.eql(true);
+       pm.expect(done.user_created_at).to.eql(meta.user_created_at);
        pm.expect(done.finish_reason).to.be.oneOf(['stop','length','refusal','other']);
        pm.expect(done.truncated).to.eql(done.finish_reason==='length');
        const text=events.filter(e=>e.type==='delta').map(e=>e.data.text).join('');

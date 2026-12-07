@@ -115,6 +115,17 @@ namespace ai
         config.api = Api::AnthropicMessages;
       else
         throw std::runtime_error("Unknown model API type");
+      const bool official_deepseek = config.base_url == "https://api.deepseek.com" ||
+          config.base_url == "https://api.deepseek.com/v1" || config.base_url == "https://api.deepseek.com/anthropic";
+      const bool deepseek_flash = config.model == "deepseek-flash" || config.model == "deepseek-v4-flash" ||
+          config.model == "deepseek-v4-flash-vision-exp";
+      config.supports_image_input = official_deepseek && deepseek_flash;
+      if (item.contains("supports_image_input"))
+      {
+        if (!item["supports_image_input"].is_boolean())
+          throw std::runtime_error("Model configuration supports_image_input must be a boolean");
+        config.supports_image_input = item["supports_image_input"].get<bool>();
+      }
       if (item.contains("max_output_tokens") && !item["max_output_tokens"].is_null())
         config.max_output_tokens = Positive(item, "max_output_tokens", 4096, INT_MAX);
       config.temperature = Sampling(item, "temperature", config.api == Api::AnthropicMessages ? 1 : 2);
@@ -154,7 +165,8 @@ namespace ai
   {
     std::vector<ModelInfo> result;
     for (const auto &item : models_)
-      result.push_back({item.first.first, item.first.second, item.second->SupportsReasoningEffort()});
+      result.push_back({item.first.first, item.first.second, item.second->SupportsReasoningEffort(),
+                        item.second->SupportsImageInput()});
     return result;
   }
   const ModelClient *ModelManager::Find(const std::string &provider, const std::string &model) const

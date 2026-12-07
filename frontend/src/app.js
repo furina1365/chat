@@ -17,6 +17,312 @@
     return input;
   }
 
+  // src/chat-attachments.ts
+  var maxFiles = 4;
+  var maxFileBytes = 5 * 1024 * 1024;
+  var maxImageBytes = 12 * 1024 * 1024;
+  function isImage(type) {
+    return type === "image/png" || type === "image/jpeg";
+  }
+  function attachmentName(name) {
+    const title = document.createElement("span");
+    title.className = "chat-attachment-name";
+    title.title = name;
+    title.textContent = name;
+    return title;
+  }
+  function imageSummary(name, preview, showsRecognizedText = false) {
+    const thumbnail = document.createElement("summary");
+    thumbnail.className = "attachment-thumbnail";
+    thumbnail.title = name;
+    thumbnail.setAttribute("aria-label", showsRecognizedText ? `\u9644\u4EF6\u8BE6\u60C5 ${name}\uFF0C\u8BC6\u522B\u6587\u5B57` : `\u9644\u4EF6\u8BE6\u60C5 ${name}`);
+    const image = document.createElement("img");
+    image.src = preview;
+    image.alt = "";
+    thumbnail.append(image);
+    if (showsRecognizedText) {
+      const badge = document.createElement("span");
+      badge.className = "chat-draft-mode";
+      badge.textContent = "\u8BC6\u522B\u6587\u5B57";
+      thumbnail.append(badge);
+    }
+    return thumbnail;
+  }
+  function button(label, action, disabled = false) {
+    const control = document.createElement("button");
+    control.type = "button";
+    control.textContent = label;
+    control.disabled = disabled;
+    control.addEventListener("click", action);
+    return control;
+  }
+  function selectionsKey(files = []) {
+    return files.map(({ id, mode }) => `${id}:${mode}`).join(",");
+  }
+  var AttachmentDrafts = class {
+    constructor(list2, notice, transport, makeId2, redraw) {
+      __publicField(this, "list", list2);
+      __publicField(this, "notice", notice);
+      __publicField(this, "transport", transport);
+      __publicField(this, "makeId", makeId2);
+      __publicField(this, "redraw", redraw);
+      __publicField(this, "byConversation", /* @__PURE__ */ new Map());
+      __publicField(this, "notices", /* @__PURE__ */ new Map());
+      __publicField(this, "revision", 0);
+      __publicField(this, "lastRender", "");
+    }
+    entries(id) {
+      return this.byConversation.get(id) ?? [];
+    }
+    changed() {
+      this.revision += 1;
+      this.redraw();
+    }
+    release(entry) {
+      entry.controller?.abort();
+      if (entry.preview) URL.revokeObjectURL(entry.preview);
+    }
+    clear(id) {
+      this.entries(id).forEach((entry) => this.release(entry));
+      this.byConversation.delete(id);
+      this.notices.delete(id);
+      this.revision += 1;
+    }
+    clearAll() {
+      for (const id of this.byConversation.keys()) this.clear(id);
+      this.notices.clear();
+      this.revision += 1;
+    }
+    moveToConversation(id, files) {
+      if (!files.length) return;
+      const entries = this.entries(null);
+      const moving = new Set(files.map((file) => file.id));
+      this.byConversation.set(id, files.map((file) => entries.find((entry) => entry.item?.id === file.id) ?? { requestId: file.id, item: file, mode: file.mode }));
+      this.byConversation.set(null, entries.filter((entry) => !entry.item || !moving.has(entry.item.id)));
+      this.notices.delete(null);
+      this.revision += 1;
+    }
+    confirmed(id, files = []) {
+      if (!files.length) return;
+      const sent = new Set(files.map((file) => file.id));
+      const entries = this.entries(id);
+      for (const entry of entries) {
+        if (entry.item && sent.has(entry.item.id)) this.release(entry);
+      }
+      this.byConversation.set(id, entries.filter((entry) => !entry.item || !sent.has(entry.item.id)));
+      this.notices.delete(id);
+      this.revision += 1;
+    }
+    items(id) {
+      return this.entries(id).flatMap((entry) => entry.item && entry.mode ? [{ ...entry.item, mode: entry.mode }] : []);
+    }
+    hasFiles(id) {
+      return this.entries(id).length > 0;
+    }
+    issue(entry, supported) {
+      if (entry.operation === "upload") return "\u6B63\u5728\u4E0A\u4F20\u2026";
+      if (entry.operation === "extract") return "\u6B63\u5728\u63D0\u53D6\u6587\u5B57\u2026";
+      if (entry.error) return entry.error;
+      if (!entry.mode) return "\u8BF7\u5148\u63D0\u53D6\u6587\u5B57\u3002";
+      if (entry.mode === "image" && !supported) return "\u5F53\u524D\u6A21\u578B\u4EC5\u652F\u6301\u6587\u5B57\u3002";
+      return "";
+    }
+    ready(id, supported) {
+      const entries = this.entries(id);
+      return entries.every((entry) => !this.issue(entry, supported)) && entries.reduce((total, entry) => total + (entry.mode === "image" ? entry.item?.size ?? 0 : 0), 0) <= maxImageBytes;
+    }
+    add(id, files) {
+      const entries = [...this.entries(id)];
+      this.notices.delete(id);
+      for (const file of files) {
+        if (entries.length >= maxFiles) {
+          this.notices.set(id, "\u6BCF\u6761\u6D88\u606F\u6700\u591A\u6DFB\u52A0\u56DB\u4E2A\u9644\u4EF6\u3002");
+          break;
+        }
+        const entry = { file, requestId: this.makeId() };
+        if (file.size > maxFileBytes) entry.error = "\u5355\u4E2A\u9644\u4EF6\u6700\u591A 5 MiB\u3002";
+        else if (isImage(file.type)) entry.preview = URL.createObjectURL(file);
+        entries.push(entry);
+        if (!entry.error) void this.upload(entry);
+      }
+      this.byConversation.set(id, entries);
+      this.changed();
+    }
+    reference(id, file) {
+      const entries = this.entries(id);
+      if (entries.some((entry) => entry.item?.id === file.id)) return;
+      if (entries.length >= maxFiles) {
+        this.notices.set(id, "\u6BCF\u6761\u6D88\u606F\u6700\u591A\u6DFB\u52A0\u56DB\u4E2A\u9644\u4EF6\u3002");
+      } else {
+        this.byConversation.set(id, [...entries, { requestId: file.id, item: file, mode: file.mode, reference: true }]);
+        this.notices.delete(id);
+      }
+      this.changed();
+    }
+    async perform(entry, operation, call) {
+      const controller = new AbortController();
+      entry.controller = controller;
+      entry.operation = operation;
+      entry.error = void 0;
+      this.changed();
+      try {
+        const item = await call(controller.signal);
+        if (controller.signal.aborted) return;
+        entry.item = item;
+        entry.mode = item.text_available ? "text" : isImage(item.mime_type) ? "image" : void 0;
+      } catch (error) {
+        if (!controller.signal.aborted) entry.error = error instanceof TypeError ? "\u8FDE\u63A5\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002" : error instanceof Error ? error.message : "\u5904\u7406\u9644\u4EF6\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002";
+      } finally {
+        if (!controller.signal.aborted) {
+          entry.operation = void 0;
+          entry.controller = void 0;
+          this.changed();
+        }
+      }
+    }
+    upload(entry) {
+      const file = entry.file;
+      if (file) return this.perform(entry, "upload", (signal) => this.transport.upload(file, entry.requestId, signal));
+    }
+    remove(id, entry) {
+      this.release(entry);
+      this.byConversation.set(id, this.entries(id).filter((item) => item !== entry));
+      this.notices.delete(id);
+      this.changed();
+      if (entry.item && !entry.reference) {
+        void this.transport.discard(entry.item.id).catch(() => {
+        });
+      }
+    }
+    draftRow(id, entry, supported, disabled) {
+      const { item } = entry;
+      const name = item?.name ?? entry.file?.name ?? "\u9644\u4EF6";
+      const preview = entry.preview ?? (item && isImage(item.mime_type) ? this.transport.url(item.id) : void 0);
+      const issue = this.issue(entry, supported);
+      const actions = document.createElement("div");
+      actions.className = "attachment-actions";
+      if (!entry.operation) {
+        if (item && (entry.mode !== "text" || entry.error)) {
+          actions.append(button(item.text_available ? "\u4F7F\u7528\u6587\u5B57" : "\u63D0\u53D6\u6587\u5B57", () => {
+            if (item.text_available) {
+              entry.mode = "text";
+              entry.error = void 0;
+              this.changed();
+            } else void this.perform(entry, "extract", (signal) => this.transport.extract(item.id, signal));
+          }, disabled));
+        }
+        if (item && isImage(item.mime_type) && supported && (entry.mode !== "image" || entry.error)) {
+          actions.append(button("\u4F7F\u7528\u539F\u56FE", () => {
+            entry.mode = "image";
+            entry.error = void 0;
+            this.changed();
+          }, disabled));
+        }
+        if (!item && entry.error && entry.file && entry.file.size <= maxFileBytes)
+          actions.append(button("\u91CD\u8BD5", () => void this.upload(entry), disabled));
+      }
+      const row = document.createElement("li");
+      row.className = preview ? "chat-draft chat-draft-image" : "chat-draft";
+      const filename = attachmentName(name);
+      const remove = button("", () => this.remove(id, entry), disabled);
+      remove.className = "icon-button chat-draft-remove";
+      remove.title = "\u79FB\u9664\u9644\u4EF6";
+      remove.setAttribute("aria-label", `\u79FB\u9664 ${name}`);
+      remove.innerHTML = '<svg aria-hidden="true"><use href="#icon-close" /></svg>';
+      const tile = document.createElement("div");
+      tile.className = "chat-draft-tile";
+      row.append(tile);
+      if (preview) {
+        const details = document.createElement("details");
+        const thumbnail = imageSummary(name, preview, !issue && entry.mode === "text");
+        const info = document.createElement("div");
+        info.className = "attachment-info";
+        info.append(filename);
+        if (!issue && actions.childElementCount) info.append(actions);
+        details.append(thumbnail, info);
+        tile.append(details);
+      } else {
+        const file = document.createElement("div");
+        file.className = "attachment-file chat-draft-file";
+        file.innerHTML = '<svg aria-hidden="true"><use href="#icon-file" /></svg>';
+        file.append(filename);
+        tile.append(file);
+      }
+      tile.append(remove);
+      if (issue) {
+        const feedback2 = document.createElement("div");
+        feedback2.className = "chat-draft-feedback";
+        const state = document.createElement("span");
+        state.className = "chat-attachment-state";
+        state.classList.toggle("is-error", Boolean(entry.error));
+        state.textContent = issue;
+        feedback2.append(state);
+        if (actions.childElementCount) feedback2.append(actions);
+        row.append(feedback2);
+      }
+      return row;
+    }
+    render(id, supported, disabled) {
+      const key = JSON.stringify([id, supported, disabled, this.revision]);
+      if (key === this.lastRender) return;
+      this.lastRender = key;
+      const entries = this.entries(id);
+      const rows = entries.map((entry) => this.draftRow(id, entry, supported, disabled));
+      this.list.replaceChildren(...rows);
+      this.list.hidden = rows.length === 0;
+      const imageBytes = entries.reduce((total, entry) => total + (entry.mode === "image" ? entry.item?.size ?? 0 : 0), 0);
+      const message = imageBytes > maxImageBytes ? "\u8FD9\u6761\u6D88\u606F\u7684\u56FE\u7247\u5408\u8BA1\u8D85\u8FC7 12 MiB\uFF0C\u8BF7\u5206\u5F00\u53D1\u9001\u3002" : this.notices.get(id) ?? "";
+      this.notice.textContent = message;
+      this.notice.hidden = !message;
+    }
+    messageCards(files, reference) {
+      const list2 = document.createElement("ul");
+      list2.className = "message-attachments";
+      list2.setAttribute("aria-label", "\u5DF2\u53D1\u9001\u7684\u9644\u4EF6");
+      for (const file of files) {
+        const url = this.transport.url(file.id);
+        const image = isImage(file.mime_type);
+        const row = document.createElement("li");
+        row.className = image ? "message-attachment message-attachment-image" : "message-attachment";
+        const details = document.createElement("details");
+        const summary = image ? imageSummary(file.name, url) : document.createElement("summary");
+        if (!image) {
+          summary.className = "attachment-file";
+          summary.innerHTML = '<svg aria-hidden="true"><use href="#icon-file" /></svg>';
+          summary.append(attachmentName(file.name));
+        }
+        const info = document.createElement("div");
+        info.className = "attachment-info";
+        const link = document.createElement("a");
+        link.className = "chat-attachment-name";
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = image ? file.name : "\u6253\u5F00\u6587\u4EF6";
+        info.append(link);
+        if (image && file.mode === "text") {
+          const mode = document.createElement("span");
+          mode.className = "chat-attachment-state";
+          mode.textContent = "\u6309\u8BC6\u522B\u6587\u5B57\u53D1\u9001";
+          info.append(mode);
+        }
+        const actions = document.createElement("div");
+        actions.className = "attachment-actions";
+        const followup = button("\u8FFD\u95EE", () => {
+          details.open = false;
+          reference(file);
+        });
+        followup.setAttribute("aria-label", `\u8FFD\u95EE ${file.name}`);
+        actions.append(followup);
+        info.append(actions);
+        details.append(summary, info);
+        row.append(details);
+        list2.append(row);
+      }
+      return list2;
+    }
+  };
+
   // src/library.ts
   var dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
   var sizeFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
@@ -162,12 +468,12 @@
     window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1e3);
   }
   function libraryButton(label, className, run) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = className;
-    button.textContent = label;
-    button.addEventListener("click", run);
-    return button;
+    const button2 = document.createElement("button");
+    button2.type = "button";
+    button2.className = className;
+    button2.textContent = label;
+    button2.addEventListener("click", run);
+    return button2;
   }
   function libraryIcon(name) {
     const icon2 = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -275,10 +581,10 @@
       requireCurrent(owner);
       return requireSuccess(response);
     }
-    async function readOwnerItem(item, button, hasExpired) {
+    async function readOwnerItem(item, button2, hasExpired) {
       const owner = session;
       if (!owner || page.hidden || hasExpired()) return;
-      button.disabled = true;
+      button2.disabled = true;
       status2.textContent = "";
       const content = ownerRequest(owner, `/api/library/content?id=${item.id}`);
       try {
@@ -296,7 +602,7 @@
       } catch (error) {
         reportError(owner, error);
       } finally {
-        button.disabled = hasExpired();
+        button2.disabled = hasExpired();
       }
     }
     function displayItem(item) {
@@ -961,10 +1267,10 @@
       const owner = session;
       const item = deleting;
       if (!owner || page.hidden || !item || deleteRequest) return;
-      const button = $('#library-delete-form button[type="submit"]');
+      const button2 = $('#library-delete-form button[type="submit"]');
       const action = {};
       deleteRequest = action;
-      button.disabled = true;
+      button2.disabled = true;
       const feedback2 = $("#library-delete-status");
       feedback2.textContent = "\u6B63\u5728\u5220\u9664\u2026";
       try {
@@ -980,12 +1286,12 @@
       } finally {
         if (deleteRequest === action) {
           deleteRequest = void 0;
-          button.disabled = false;
+          button2.disabled = false;
         }
       }
     });
-    for (const button of page.querySelectorAll("[data-library-pdf]")) {
-      button.addEventListener("click", () => void addPdf(button.dataset.libraryPdf === "image" ? "image" : "pdf"));
+    for (const button2 of page.querySelectorAll("[data-library-pdf]")) {
+      button2.addEventListener("click", () => void addPdf(button2.dataset.libraryPdf === "image" ? "image" : "pdf"));
     }
     return {
       open() {
@@ -1127,11 +1433,11 @@
       document.documentElement.classList.remove("theme-switching");
     }
   }
-  function syncToggleLabel(button, theme) {
+  function syncToggleLabel(button2, theme) {
     const label = theme === "dark" ? "\u5207\u6362\u6D45\u8272\u6A21\u5F0F" : "\u5207\u6362\u6DF1\u8272\u6A21\u5F0F";
-    button.title = label;
-    button.setAttribute("aria-label", label);
-    button.setAttribute("aria-pressed", String(theme === "dark"));
+    button2.title = label;
+    button2.setAttribute("aria-label", label);
+    button2.setAttribute("aria-pressed", String(theme === "dark"));
   }
   function initTheme() {
     const theme = readStoredTheme();
@@ -1141,11 +1447,11 @@
   function bindThemeToggle(...buttons) {
     let theme = initTheme();
     const syncAll = () => {
-      for (const button of buttons) syncToggleLabel(button, theme);
+      for (const button2 of buttons) syncToggleLabel(button2, theme);
     };
     syncAll();
-    for (const button of buttons) {
-      button.addEventListener("click", () => {
+    for (const button2 of buttons) {
+      button2.addEventListener("click", () => {
         theme = theme === "dark" ? "light" : "dark";
         applyTheme(theme, true);
         syncAll();
@@ -1209,6 +1515,27 @@
   var deleteDialog = $("#delete-conversation-dialog");
   var authDialog = $("#auth-dialog");
   var sendButton = $("#send");
+  var filePicker = $("#chat-file-picker");
+  var addFilesButton = $("#chat-add-files");
+  var attachmentDrafts = new AttachmentDrafts($("#chat-attachments"), $("#chat-attachment-notice"), {
+    async upload(file, requestId, signal) {
+      const query = new URLSearchParams({ name: file.name, request_id: requestId });
+      const result = await requestJson(`/api/chat/attachments?${query}`, {
+        method: "POST",
+        body: file,
+        signal,
+        headers: { ...apiHeaders(true), "Content-Type": "application/octet-stream" }
+      });
+      return result.attachment;
+    },
+    async extract(id, signal) {
+      return (await api("/api/chat/attachments/extract", { id }, signal)).attachment;
+    },
+    async discard(id) {
+      await api("/api/chat/attachments/discard", { id });
+    },
+    url: (id) => `${apiBase}/api/chat/attachments/content?${new URLSearchParams({ id })}`
+  }, makeId, () => updateComposer());
   var status = $("#status");
   var retryButton = $("#retry");
   var modelSelect = $("#model-select");
@@ -1390,10 +1717,11 @@
   function matchingPendingSend(id, text = prompt.value.trim()) {
     if (!id) return void 0;
     const send = pendingSends.get(id);
-    return send && send.content === text ? send : void 0;
+    return send && send.content === text && selectionsKey(send.attachments) === selectionsKey(attachmentDrafts.items(id)) ? send : void 0;
   }
   function clearConfirmedSend(id, send) {
     if (pendingSends.get(id) === send) pendingSends.delete(id);
+    attachmentDrafts.confirmed(id, send.attachments);
     if (readDraft(id) === send.raw) writeDraft(id, "");
     if (activeId === id && prompt.value === send.raw) {
       prompt.value = "";
@@ -1417,14 +1745,16 @@
     if (code === "unauthenticated") signedOut("\u767B\u5F55\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55\u3002");
   }
   async function api(path, body, signal) {
-    const epoch = authEpoch;
-    const response = await fetch(`${apiBase}${path}`, {
+    return requestJson(path, {
       method: body === void 0 ? "GET" : "POST",
-      credentials: "include",
       headers: apiHeaders(body !== void 0, path !== "/api/auth/config"),
       body: body === void 0 ? void 0 : JSON.stringify(body),
       signal
     });
+  }
+  async function requestJson(path, options) {
+    const epoch = authEpoch;
+    const response = await fetch(`${apiBase}${path}`, { ...options, credentials: "include" });
     const data = await response.json().catch(() => ({}));
     if (path !== "/api/auth/config" && epoch !== authEpoch) throw new ApiError("\u8D26\u53F7\u5DF2\u5207\u6362\u3002", "session_changed", response.status);
     if (!response.ok) {
@@ -1760,6 +2090,7 @@
     renderTokenUsage(void 0, "\u6B63\u5728\u8BFB\u53D6\u2026");
     for (const flight of pending.values()) flight.controller.abort();
     for (const timer of polling.values()) clearTimeout(timer);
+    attachmentDrafts.clearAll();
     polling.clear();
     pending.clear();
     pendingSends.clear();
@@ -1804,7 +2135,10 @@
       return;
     }
     clearChatVerification();
-    if (currentSessionId !== session_id) drafts.clear();
+    if (currentSessionId !== session_id) {
+      drafts.clear();
+      attachmentDrafts.clearAll();
+    }
     clearStoredDrafts(session_id);
     currentUser = user;
     currentSessionId = session_id;
@@ -2220,17 +2554,17 @@
         menu.style.top = above ? "auto" : `${rect.bottom + 6}px`;
         menu.style.bottom = above ? `${innerHeight - rect.top + 6}px` : "auto";
       });
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = "\u9000\u51FA\u767B\u5F55";
-      button.setAttribute("aria-label", `\u9000\u51FA${device.current ? "\u5F53\u524D\u8BBE\u5907" : deviceName(device.user_agent)}`);
-      button.addEventListener("click", () => {
+      const button2 = document.createElement("button");
+      button2.type = "button";
+      button2.textContent = "\u9000\u51FA\u767B\u5F55";
+      button2.setAttribute("aria-label", `\u9000\u51FA${device.current ? "\u5F53\u524D\u8BBE\u5907" : deviceName(device.user_agent)}`);
+      button2.addEventListener("click", () => {
         menu.hidePopover();
         selectedDevice = device;
         $("#logout-device-description").textContent = device.current ? "\u9000\u51FA\u5F53\u524D\u8BBE\u5907\u540E\uFF0C\u9700\u8981\u91CD\u65B0\u767B\u5F55\u3002\u5176\u4ED6\u8BBE\u5907\u4FDD\u6301\u767B\u5F55\u3002" : `\u9000\u51FA ${deviceName(device.user_agent)} \u540E\uFF0C\u8BE5\u8BBE\u5907\u9700\u8981\u91CD\u65B0\u767B\u5F55\u3002`;
         showAccountView("logout-device");
       });
-      menu.append(button);
+      menu.append(button2);
       actions.append(trigger, menu);
       row.append(details, ...times, actions);
       list2.append(row);
@@ -2367,15 +2701,15 @@
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const buttons = [...$("#account-menu").querySelectorAll("button")];
-    const index = buttons.findIndex((button) => button === document.activeElement);
+    const index = buttons.findIndex((button2) => button2 === document.activeElement);
     const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
     buttons[next]?.focus();
   });
-  for (const button of document.querySelectorAll("[data-account-view]")) {
-    button.addEventListener("click", () => {
-      if (!isAccountView(button.dataset.accountView)) return;
-      if (button.closest("#account-menu")) openAccount(button.dataset.accountView);
-      else showAccountView(button.dataset.accountView);
+  for (const button2 of document.querySelectorAll("[data-account-view]")) {
+    button2.addEventListener("click", () => {
+      if (!isAccountView(button2.dataset.accountView)) return;
+      if (button2.closest("#account-menu")) openAccount(button2.dataset.accountView);
+      else showAccountView(button2.dataset.accountView);
     });
   }
   $("#devices-more").addEventListener("click", () => loadDevices(true));
@@ -2662,6 +2996,7 @@
     else history.pushState(null, "", path);
   }
   function forgetConversation(id, message = "") {
+    attachmentDrafts.clear(id);
     pending.get(id)?.controller.abort();
     pending.delete(id);
     pendingSends.delete(id);
@@ -2739,6 +3074,7 @@
   }
   function newConversation() {
     ++newDraftVersion;
+    attachmentDrafts.clear(null);
     writeDraft(null, "");
     createError = "";
     defaultModel = models[0] ?? null;
@@ -2821,18 +3157,15 @@
   function setReasoningExpanded(conversation, messageId, open) {
     if (!conversation || !messageId) return;
     let expanded = expandedReasoning.get(conversation);
-    if (open) {
-      if (!expanded) {
-        expanded = /* @__PURE__ */ new Set();
-        expandedReasoning.set(conversation, expanded);
-      }
-      expanded.add(messageId);
-    } else {
-      expanded?.delete(messageId);
+    if (!expanded) {
+      expanded = /* @__PURE__ */ new Map();
+      expandedReasoning.set(conversation, expanded);
     }
+    expanded.set(messageId, open);
   }
-  function isReasoningExpanded(conversation, messageId) {
-    return Boolean(conversation && messageId && expandedReasoning.get(conversation)?.has(messageId));
+  function isReasoningExpanded(conversation, messageId, fallback) {
+    const saved = conversation && messageId ? expandedReasoning.get(conversation)?.get(messageId) : void 0;
+    return saved ?? fallback;
   }
   function syncChildren(parent, desired) {
     const keep = new Set(desired);
@@ -2845,10 +3178,11 @@
       next = child.nextElementSibling;
     }
   }
-  function createReasoningView(conversation, messageId) {
+  function createReasoningView(conversation, messageId, openByDefault) {
     const details = document.createElement("details");
     details.className = "thinking";
-    if (isReasoningExpanded(conversation, messageId)) details.open = true;
+    details.open = isReasoningExpanded(conversation, messageId, openByDefault);
+    if (details.open) setReasoningExpanded(conversation, messageId, true);
     const summary = document.createElement("summary");
     const title = document.createElement("span");
     title.className = "thinking-title";
@@ -2858,6 +3192,7 @@
     details.append(summary, content);
     const view = { details, title, content, text: "", messageId };
     details.addEventListener("toggle", () => {
+      if (!details.isConnected) return;
       setReasoningExpanded(conversation, view.messageId, details.open);
       if (details.open && details.dataset.state === "thinking") scrollToEnd(content);
     });
@@ -2866,8 +3201,8 @@
   function syncReasoningView(view, text, state, conversation, messageId) {
     if (messageId && view.messageId !== messageId) {
       view.messageId = messageId;
-      if (view.details.open) setReasoningExpanded(conversation, messageId, true);
-      else if (isReasoningExpanded(conversation, messageId)) view.details.open = true;
+      view.details.open = isReasoningExpanded(conversation, messageId, view.details.open);
+      setReasoningExpanded(conversation, messageId, view.details.open);
     }
     if (view.details.dataset.state !== state) view.details.dataset.state = state;
     const heading = state === "thinking" ? "\u6B63\u5728\u601D\u8003\u2026" : state === "interrupted" ? "\u601D\u8003\u5DF2\u4E2D\u65AD" : "\u601D\u8003\u8FC7\u7A0B";
@@ -2947,50 +3282,32 @@
     count.setAttribute("aria-label", `\u7B2C ${versions.index} \u4E2A\u56DE\u590D\uFF0C\u5171 ${versions.total} \u4E2A`);
     for (const direction of ["previous", "next"]) {
       const targetId = direction === "previous" ? versions.previous_id : versions.next_id;
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `icon-button reply-version-${direction}`;
-      button.title = direction === "previous" ? "\u4E0A\u4E00\u7248\u56DE\u590D" : "\u4E0B\u4E00\u7248\u56DE\u590D";
-      button.setAttribute("aria-label", button.title);
-      button.disabled = !targetId || conversationBusy(conversation);
-      button.append(icon("chevron-down"));
-      button.addEventListener("click", () => {
+      const button2 = document.createElement("button");
+      button2.type = "button";
+      button2.className = `icon-button reply-version-${direction}`;
+      button2.title = direction === "previous" ? "\u4E0A\u4E00\u7248\u56DE\u590D" : "\u4E0B\u4E00\u7248\u56DE\u590D";
+      button2.setAttribute("aria-label", button2.title);
+      button2.disabled = !targetId || conversationBusy(conversation);
+      button2.append(icon("chevron-down"));
+      button2.addEventListener("click", () => {
         if (targetId) selectReply(conversation, targetId, message.id);
       });
-      if (direction === "previous") picker.append(button, count);
-      else picker.append(button);
+      if (direction === "previous") picker.append(button2, count);
+      else picker.append(button2);
     }
     return picker;
   }
-  function createMessageView(conversation, message) {
-    const article = document.createElement("article");
-    article.className = `message ${message.role}`;
-    if (message.id) article.dataset.messageId = message.id;
-    article.setAttribute("aria-label", message.role === "user" ? "\u4F60" : "AI \u7684\u56DE\u590D");
-    if (message.role === "user") return { role: "user", article, message };
-    const content = document.createElement("div");
-    content.className = "message-content";
-    const actions = document.createElement("div");
-    actions.className = "message-actions";
+  function createCopyButton(label, readText2) {
     const copy = document.createElement("button");
+    copy.type = "button";
     copy.className = "icon-button";
-    copy.title = "\u590D\u5236\u56DE\u590D";
-    copy.setAttribute("aria-label", "\u590D\u5236\u56DE\u590D");
+    copy.title = label;
+    copy.setAttribute("aria-label", label);
     copy.append(icon("copy"));
-    const regenerate = document.createElement("button");
-    regenerate.className = "regenerate-button";
-    const view = {
-      role: "assistant",
-      article,
-      message,
-      content,
-      actions,
-      copy,
-      regenerate
-    };
+    let restore;
     copy.addEventListener("click", async () => {
       try {
-        const text = view.message.content;
+        const text = readText2();
         if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
         else {
           const field = document.createElement("textarea");
@@ -2999,17 +3316,66 @@
           field.style.opacity = "0";
           document.body.append(field);
           field.select();
-          const copied = document.execCommand("copy");
-          field.remove();
-          if (!copied) throw new Error("copy failed");
+          try {
+            if (!document.execCommand("copy")) throw new Error("copy failed");
+          } finally {
+            field.remove();
+            copy.focus({ preventScroll: true });
+          }
         }
         copy.title = "\u5DF2\u590D\u5236";
-        copy.setAttribute("aria-label", "\u5DF2\u590D\u5236");
+        copy.replaceChildren(icon("check"));
       } catch {
         copy.title = "\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u9009\u62E9\u6587\u5B57\u590D\u5236";
-        copy.setAttribute("aria-label", copy.title);
+        copy.replaceChildren(icon("copy"));
       }
+      copy.setAttribute("aria-label", copy.title);
+      window.clearTimeout(restore);
+      restore = window.setTimeout(() => {
+        copy.title = label;
+        copy.setAttribute("aria-label", label);
+        copy.replaceChildren(icon("copy"));
+      }, 1600);
     });
+    return copy;
+  }
+  function createMessageView(conversation, message) {
+    const article = document.createElement("article");
+    article.className = `message ${message.role}`;
+    if (message.id) article.dataset.messageId = message.id;
+    article.setAttribute("aria-label", message.role === "user" ? "\u4F60" : "AI \u7684\u56DE\u590D");
+    const content = document.createElement("div");
+    const actions = document.createElement("div");
+    if (message.role === "user") {
+      content.className = "user-message-text";
+      actions.className = "message-actions user-message-actions";
+      const time = document.createElement("time");
+      time.hidden = true;
+      const view2 = {
+        role: "user",
+        article,
+        message,
+        content,
+        actions,
+        time,
+        copy: createCopyButton("\u590D\u5236\u63D0\u793A\u8BCD", () => view2.message.content)
+      };
+      actions.append(time, view2.copy);
+      return view2;
+    }
+    content.className = "message-content";
+    actions.className = "message-actions";
+    const regenerate = document.createElement("button");
+    regenerate.className = "regenerate-button";
+    const view = {
+      role: "assistant",
+      article,
+      message,
+      content,
+      actions,
+      copy: createCopyButton("\u590D\u5236\u56DE\u590D", () => view.message.content),
+      regenerate
+    };
     regenerate.addEventListener("click", () => regenerateReply(conversation));
     return view;
   }
@@ -3053,7 +3419,7 @@
     const parts = [];
     if (message.reasoning?.trim()) {
       const state = message.state === "generating" && !hasBody ? "thinking" : interrupted && !hasBody ? "interrupted" : "done";
-      view.reasoning ?? (view.reasoning = createReasoningView(conversation, message.id));
+      view.reasoning ?? (view.reasoning = createReasoningView(conversation, message.id, message.state === "generating"));
       parts.push(syncReasoningView(view.reasoning, message.reasoning, state, conversation, message.id));
     }
     if (hasBody || showRefusal) {
@@ -3093,10 +3459,35 @@
       view.article.dataset.messageId = message.id;
     }
     if (view.role === "user") {
-      if (view.bodyText !== message.content) {
-        view.article.textContent = message.content;
-        view.bodyText = message.content;
+      const attachmentsKey = JSON.stringify(message.attachments ?? []);
+      if (view.attachmentsKey !== attachmentsKey) {
+        view.attachmentsKey = attachmentsKey;
+        view.attachments = message.attachments?.length ? attachmentDrafts.messageCards(message.attachments, (file) => {
+          if (activeId !== conversation.id || !currentUser || conversationBusy(conversation)) return;
+          attachmentDrafts.reference(conversation.id, file);
+          if (!prompt.disabled) prompt.focus({ preventScroll: true });
+        }) : void 0;
       }
+      const parts = [];
+      if (view.attachments) parts.push(view.attachments);
+      if (message.content) {
+        if (view.bodyText !== message.content) view.content.textContent = message.content;
+        view.bodyText = message.content;
+        parts.push(view.content);
+      }
+      if (view.createdAt !== message.created_at) {
+        view.createdAt = message.created_at;
+        const sent = new Date(message.created_at ?? NaN);
+        view.time.hidden = !Number.isFinite(sent.getTime());
+        if (!view.time.hidden) {
+          view.time.dateTime = sent.toISOString();
+          view.time.title = sent.toLocaleString();
+          view.time.textContent = sent.toLocaleTimeString(void 0, { hour: "numeric", minute: "2-digit" });
+        }
+      }
+      view.copy.hidden = !message.content;
+      if (!view.time.hidden || !view.copy.hidden) parts.push(view.actions);
+      syncChildren(view.article, parts);
       return view;
     }
     syncAssistantMessage(conversation, view, message);
@@ -3122,7 +3513,7 @@
       const parts = [];
       const messageId = flight.assistantId ?? flight.continueId;
       if (hasReasoning) {
-        view.reasoning ?? (view.reasoning = createReasoningView(conversation, messageId));
+        view.reasoning ?? (view.reasoning = createReasoningView(conversation, messageId, true));
         parts.push(syncReasoningView(view.reasoning, flight.reasoning, hasBody ? "done" : "thinking", conversation, messageId));
       }
       if (hasBody) {
@@ -3262,6 +3653,10 @@
     prompt.disabled = !currentUser || loading2 || unloaded || creating || waiting && !verifying || remote || selecting || Boolean(unanswered);
     prompt.placeholder = loading2 || unloaded ? "\u7B49\u5F85\u5BF9\u8BDD\u52A0\u8F7D" : thinking ? "\u6B63\u5728\u601D\u8003\u2026" : creating ? "\u6B63\u5728\u521B\u5EFA\u5BF9\u8BDD\u2026" : saving ? "\u6B63\u5728\u53D1\u9001\u2026" : waiting ? "\u6B63\u5728\u7B49\u5F85\u56DE\u590D\u2026" : unanswered ? "\u91CD\u8BD5\u4E0A\u4E00\u6761\u6D88\u606F\uFF0C\u6216\u65B0\u5EFA\u5BF9\u8BDD" : "\u6709\u4EC0\u4E48\u6211\u53EF\u4EE5\u5E2E\u4F60\uFF1F";
     const chosen = selectedModel();
+    const supportsImages = chosen?.supports_image_input === true;
+    const hasFiles = attachmentDrafts.hasFiles(activeId);
+    addFilesButton.disabled = prompt.disabled || waiting || Boolean(uncertainSend);
+    attachmentDrafts.render(activeId, supportsImages, addFilesButton.disabled);
     sendButton.hidden = waiting;
     stopButton.hidden = !waiting;
     stopButton.disabled = Boolean(flight?.stopped || flight?.finished);
@@ -3269,11 +3664,11 @@
     const stopLabel = verifying ? replyAction ? "\u53D6\u6D88\u751F\u6210" : "\u53D6\u6D88\u53D1\u9001" : "\u505C\u6B62\u751F\u6210";
     stopButton.title = stopLabel;
     stopButton.setAttribute("aria-label", stopLabel);
-    sendButton.disabled = waiting || prompt.disabled || promptTooLong || !prompt.value.trim() || !chosen || Boolean(uncertainSend);
+    sendButton.disabled = waiting || prompt.disabled || promptTooLong || !prompt.value.trim() && !hasFiles || !chosen || !attachmentDrafts.ready(activeId, supportsImages) || Boolean(uncertainSend);
     modelSelect.disabled = loading2 || unloaded || creating || selecting || !models.length;
     if (modelSelect.disabled) closeModelMenu();
     messagesElement.setAttribute("aria-busy", String(waiting || remote || loading2 || unloaded && !detailError));
-    const canRetryCreate = activeId === null && Boolean(createError && prompt.value.trim());
+    const canRetryCreate = activeId === null && Boolean(createError && (prompt.value.trim() || hasFiles));
     const canRetryLoad = Boolean(detailError);
     const canRetrySaved = !activeUnsent && (unanswered || failures.has(activeId) && Boolean(conversation?.messages.at(-1)));
     const canResendDraft = activeUnsent?.rejected && chosen && !remote;
@@ -3443,7 +3838,7 @@
     modelMenu.style.top = `${openAbove ? trigger.top - gap - menu.height : trigger.bottom + gap}px`;
   }
   function renderModelOptions() {
-    modelOptions.querySelectorAll("button").forEach((button) => button.remove());
+    modelOptions.querySelectorAll("button").forEach((button2) => button2.remove());
     for (const model of models) {
       const option = document.createElement("button");
       option.type = "button";
@@ -3711,7 +4106,7 @@
     if ("content" in request) {
       const question = conversation.messages.at(-2);
       const completedDuringRetry = existingRequest && answer?.state === "completed";
-      const saved = refreshed && question?.role === "user" && question.id && question.content === request.content && question.parent_id === request.parentId && answer?.role === "assistant" && answer.parent_id === question.id && (completedDuringRetry || answer.state === "failed" || answer.state === "interrupted");
+      const saved = refreshed && question?.role === "user" && question.id && question.content === request.content && selectionsKey(question.attachments) === selectionsKey(request.attachments) && question.parent_id === request.parentId && answer?.role === "assistant" && answer.parent_id === question.id && (completedDuringRetry || answer.state === "failed" || answer.state === "interrupted");
       if (saved) {
         clearConfirmedSend(id, request);
         if (!completedDuringRetry) {
@@ -3769,7 +4164,10 @@
       provider: request.model.provider,
       model: request.model.model,
       reasoning_effort: request.reasoningEffort,
-      ..."content" in request ? { content: request.content } : { regenerate_message_id: request.questionId }
+      ..."content" in request ? {
+        content: request.content,
+        attachments: request.attachments?.map(({ id: id2, mode }) => ({ id: id2, mode }))
+      } : { regenerate_message_id: request.questionId }
     };
     const epoch = authEpoch;
     const flight = {
@@ -3856,7 +4254,14 @@
               anchor.userMessageId = data.user_message_id;
             }
             if (!retry && !conversation.messages.some((message) => message.id === data.user_message_id)) {
-              conversation.messages.push({ id: data.user_message_id, role: "user", state: "completed", content: request.content });
+              conversation.messages.push({
+                id: data.user_message_id,
+                role: "user",
+                state: "completed",
+                content: request.content,
+                created_at: typeof data.user_created_at === "number" ? data.user_created_at : void 0,
+                attachments: request.attachments
+              });
             }
           } else if (!continuing && pendingReplyActions.get(id) === request) {
             pendingReplyActions.delete(id);
@@ -3923,6 +4328,11 @@
       }
     } finally {
       if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
+      if (flight.assistantId && flight.reasoning.trim()) {
+        const shown = streamViews.get(flight)?.reasoning;
+        const open = shown?.details.open ?? isReasoningExpanded(conversation, flight.assistantId, true);
+        setReasoningExpanded(conversation, flight.assistantId, open);
+      }
       let refreshed = false;
       try {
         refreshed = await refreshConversation(conversation) === true;
@@ -3988,6 +4398,20 @@
       }
     }
   }
+  addFilesButton.addEventListener("click", () => filePicker.click());
+  filePicker.addEventListener("change", () => {
+    if (!addFilesButton.disabled && filePicker.files?.length) attachmentDrafts.add(activeId, filePicker.files);
+    filePicker.value = "";
+  });
+  $("#chat-form").addEventListener("paste", (event) => {
+    const clipboard = event.clipboardData;
+    if (addFilesButton.disabled || !clipboard) return;
+    const files = clipboard.files.length ? Array.from(clipboard.files) : Array.from(clipboard.items, (item) => item.getAsFile()).filter((file) => file !== null);
+    const images = files.filter((file) => file.type.startsWith("image/") || !file.type && /\.(png|jpe?g)$/i.test(file.name)).map((file) => file.name ? file : new File([file], "\u526A\u8D34\u677F\u56FE\u7247", { type: file.type }));
+    if (!images.length) return;
+    if (!clipboard.getData("text/plain")) event.preventDefault();
+    attachmentDrafts.add(activeId, images);
+  });
   $("#chat-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const raw = prompt.value;
@@ -3995,7 +4419,8 @@
     let conversation = currentConversation();
     const existing = matchingPendingSend(conversation?.id ?? null, text);
     const model = selectedModel(conversation);
-    if (!text || raw.length > maxPromptLength || prompt.disabled || !model || existing && !existing.rejected || conversation && conversationBusy(conversation) || !conversation && (activeId !== null || creatingConversation)) return;
+    const attachments = attachmentDrafts.items(activeId);
+    if (!text && !attachments.length || !attachmentDrafts.ready(activeId, model?.supports_image_input === true) || raw.length > maxPromptLength || prompt.disabled || !model || existing && !existing.rejected || conversation && conversationBusy(conversation) || !conversation && (activeId !== null || creatingConversation)) return;
     if (!validateChatContext([...conversation?.messages || [], { role: "user", content: text }])) return;
     const reasoningEffort = selectedReasoningEffort(model, conversation);
     const epoch = authEpoch;
@@ -4006,7 +4431,7 @@
       createError = "";
       updateComposer();
       try {
-        const title = Array.from(text.replace(/\s+/g, " ")).slice(0, 28).join("");
+        const title = Array.from((text || attachments[0]?.name || "\u9644\u4EF6").replace(/\s+/g, " ")).slice(0, 28).join("");
         const data = await api("/api/conversations", { title });
         if (epoch !== authEpoch || !currentUser) return;
         conversation = {
@@ -4030,6 +4455,7 @@
         }
       }
       conversations.unshift(conversation);
+      attachmentDrafts.moveToConversation(conversation.id, attachments);
       if (creation.draftVersion === newDraftVersion) {
         defaultModel = models[0] ?? null;
         defaultReasoningEffort = void 0;
@@ -4047,6 +4473,7 @@
       reasoningEffort,
       requestId: makeId(),
       error: "",
+      attachments: attachments.length ? attachments : void 0,
       parentId: conversation.messages.at(-1)?.id ?? conversation.current_message_id
     };
     writeDraft(conversation.id, raw);
@@ -4072,7 +4499,7 @@
       return;
     }
     if (activeId === null || !conversation) {
-      if (activeId === null && createError && prompt.value.trim()) $("#chat-form").requestSubmit();
+      if (activeId === null && createError && (prompt.value.trim() || attachmentDrafts.hasFiles(null))) $("#chat-form").requestSubmit();
       return;
     }
     if (!conversationBusy(conversation)) {

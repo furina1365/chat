@@ -1,5 +1,6 @@
 #pragma once
 
+#include "attachments/Types.hpp"
 #include "notify/Types.hpp"
 
 #include <chrono>
@@ -114,6 +115,7 @@ namespace history
     GenerationModel generation_model;
     bool reasoning_prefix_unsupported = false;
     std::uint64_t sequence = 0;
+    std::vector<attachments::Attached> attachments{};
 
     bool CanContinue() const;
   };

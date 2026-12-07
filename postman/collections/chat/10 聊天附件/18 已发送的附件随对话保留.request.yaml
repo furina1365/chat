@@ -1,0 +1,22 @@
+$kind: http-request
+url: '{{base_url}}/api/chat/attachments/discard'
+method: POST
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "id": "{{attachment_image_id}}"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 409", () => pm.response.to.have.status(409));
+    pm.test("已发送的附件仍在对话中", () => pm.expect(pm.response.json().code).to.eql("attachment_conflict"));
+settings:
+  disableCookies: true
+order: 18000

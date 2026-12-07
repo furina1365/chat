@@ -18,7 +18,7 @@ response:
     type: json
     content: |-
       {
-        "items": [{"id": "204", "role": "assistant", "content": "你好世界"}],
+        "items": [{"id": "204", "role": "assistant", "created_at": 1733200020000, "content": "你好世界"}],
         "next_before": "203"
       }
 order: 1000

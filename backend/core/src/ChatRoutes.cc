@@ -7,6 +7,7 @@
 #include "HttpSupport.hpp"
 #include "LeaseRenewer.hpp"
 #include "ai/ModelManager.hpp"
+#include "attachments/Store.hpp"
 #include "auth/Auth.hpp"
 #include "common/AssistantText.hpp"
 #include "common/Crypto.hpp"
@@ -382,6 +383,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
 }
 void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &history,
                         const ai::ModelManager &models, const quota::Ledger &quota,
+                        attachments::Store &attachment_store,
                         SubmitTask business_tasks, SubmitModelTask model_tasks,
                         const AuthHttpConfig &config)
 {
@@ -405,6 +407,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     {
       Json item{{"provider", model.provider}, {"model", model.model}};
       if (model.supports_reasoning_effort) item["reasoning_efforts"] = {"high", "max"};
+      if (model.supports_image_input) item["supports_image_input"] = true;
       items.push_back(std::move(item));
     }
     response->Reply("200 OK", Json{{"models", items}}.dump());
@@ -476,10 +479,10 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     }
     response->Reply("200 OK", "{\"ok\":true}");
   });
-  route("POST", "/api/chat", [&auth, &history, &models, &quota, model_tasks, leases, notifications = config.notifications](const auto &context, const HttpRequest &http_request, const auto &response) {
+  route("POST", "/api/chat", [&auth, &history, &models, &quota, &attachment_store, model_tasks, leases, notifications = config.notifications](const auto &context, const HttpRequest &http_request, const auto &response) {
     auto body = detail::Body(http_request, {"conversation_id", "request_id", "provider", "model", "stream",
                                            "content", "regenerate_message_id", "reasoning_effort",
-                                           "continue_message_id", "continue_from"});
+                                           "continue_message_id", "continue_from", "attachments"});
     const bool continuing = detail::IsContinuingChat(body);
     auto stream = body.value("stream", true);
     auto conversation = detail::Id(body, "conversation_id");
@@ -509,15 +512,17 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
             [&](const history::Message &message) {
               client = detail::PrefixClient(models, message);
               return client != nullptr;
-            }, allow_new);
+            }, allow_new, [&] { return client && client->SupportsImageInput(); });
       }
       history::GenerationModel model{detail::String(body, "provider"), detail::String(body, "model"), ""};
       client = models.Find(model.provider, model.model);
       if (!client) throw std::invalid_argument("model");
       model.reasoning_effort = detail::ReadReasoningEffort(body, client->SupportsReasoningEffort());
-      return body.contains("content")
-          ? history.BeginTurn(context.user_id, conversation, request_id, detail::String(body, "content"), model, allow_new)
-          : history.Regenerate(context.user_id, conversation, detail::Id(body, "regenerate_message_id"), request_id, model, allow_new);
+      return body.contains("regenerate_message_id")
+          ? history.Regenerate(context.user_id, conversation, detail::Id(body, "regenerate_message_id"),
+                               request_id, model, allow_new, client->SupportsImageInput())
+          : history.BeginTurn(context.user_id, conversation, request_id, body.value("content", std::string{}),
+                              model, allow_new, detail::ReadAttachmentSelections(body), client->SupportsImageInput());
     }();
     if (const auto *error = std::get_if<history::Error>(&result);
         error && error->code == history::ErrorCode::AdmissionRejected)
@@ -538,6 +543,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     const auto &assistant = turn.assistant_message;
     const history::GenerationRef generation{context.user_id, conversation, assistant.id, assistant.generation_id};
     std::shared_ptr<LeaseRenewer::Handle> lease;
+    bool prepared = false;
     try
     {
       if (credential_enabled && response->cancelToken()->load())
@@ -546,7 +552,9 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
         return;
       lease = LeaseRenewer::Track(leases, generation, response->cancelToken(), credential_enabled);
       const auto messages = detail::HistoryTake(history.Context(context.user_id, conversation, turn.user_message.id));
-      const auto request = detail::BuildModelRequest(assistant, continuing, messages);
+      auto request = detail::BuildModelRequest(assistant, continuing, messages,
+          attachment_store.Load(context.user_id, conversation, turn.user_message.attachments));
+      prepared = true;
       std::function<void()> authorize;
       if (credential_enabled)
         authorize = [&] {
@@ -557,7 +565,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
           detail::Take(auth.AdmitChat(context, admission));
           lease->CommitAdmission();
         };
-      if (!model_tasks([&history, &quota, generation, turn, client, request, stream, response, lease, credential_enabled, notifications] {
+      if (!model_tasks([&history, &quota, generation, turn, client, request = std::move(request), stream, response, lease, credential_enabled, notifications] {
         static const HttpRequest chat_route{"POST", "/api/chat", {}, {}};
         detail::Safely(response, [&] {
           Generate(history, quota, generation, turn, client, request, stream, response, lease, credential_enabled, notifications);
@@ -570,7 +578,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     }
     catch (...)
     {
-      if (credential_enabled)
+      if (credential_enabled || (!prepared && !turn.user_message.attachments.empty()))
       {
         detail::HistoryTake(history.RestoreUnadmittedTurn(generation, turn));
         if (lease) lease->Stop();

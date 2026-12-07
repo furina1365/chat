@@ -65,9 +65,9 @@ inline void CheckAdmission(const AllowNewTurn &allow_new, const GenerationModel 
 }
 inline void ValidateTitle(const std::string &title)
 { if (title.empty() || title.size() > 256) throw Error{ErrorCode::InvalidRequest, "对话标题须为 1–256 字节。"}; }
-inline void ValidateNewMessage(const std::string &content)
+inline void ValidateNewMessage(const std::string &content, bool has_attachments = false)
 {
-  if (content.empty() || content.size() > 80000 || content.find_first_not_of(" \r\n\t") == content.npos)
+  if (content.size() > 80000 || (!has_attachments && content.find_first_not_of(" \r\n\t") == content.npos))
     throw Error{ErrorCode::InvalidRequest, "消息内容为空或过长。"};
 }
 inline void ValidateProgress(const Progress &progress)

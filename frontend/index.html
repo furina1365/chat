@@ -8,7 +8,7 @@
   <title>Chat · 新对话</title>
   <link rel="icon" href="/favicon.svg?v=1823e183fa" type="image/svg+xml">
   <link rel="stylesheet" href="/vendor/katex.css?v=864f909fc1">
-  <link rel="stylesheet" href="/src/styles.css?v=b9de3f762e">
+  <link rel="stylesheet" href="/src/styles.css?v=ead1f660e9">
   <link rel="stylesheet" href="/src/library-tools.css?v=3c174c6e9d">
 </head>
 
@@ -375,10 +375,17 @@
         <form class="composer" id="chat-form">
           <label class="sr-only" for="prompt">发送给 AI 的消息</label>
           <div class="composer-box">
+            <ul id="chat-attachments" class="chat-draft-list" aria-label="待发送的附件" aria-live="polite" hidden></ul>
+            <p id="chat-attachment-notice" role="status" hidden></p>
             <div class="composer-input">
               <textarea id="prompt" rows="1" placeholder="有什么我可以帮你？" autocomplete="off" enterkeyhint="enter" aria-describedby="status"></textarea>
             </div>
             <div class="composer-bar">
+              <input id="chat-file-picker" type="file" multiple hidden
+                accept="image/png,image/jpeg,application/pdf,text/*,.md,.markdown,.rst,.log,.csv,.tsv,.json,.jsonl,.yaml,.yml,.xml,.js,.mjs,.cjs,.jsx,.ts,.tsx,.py,.c,.cc,.cpp,.cxx,.h,.hh,.hpp,.rs,.go,.java,.kt,.kts,.sh,.bash,.rb,.php,.sql,.toml,.ini,.conf,.vue,.swift,.proto,.cmake,.lua">
+              <button class="icon-button" id="chat-add-files" type="button" title="添加附件" aria-label="添加附件" disabled>
+                <svg aria-hidden="true"><use href="#icon-plus" /></svg>
+              </button>
               <div class="model-picker">
                 <button id="model-select" type="button" aria-label="选择模型和思考强度" aria-haspopup="dialog"
                   popovertarget="model-menu" aria-controls="model-menu" aria-expanded="false" disabled>
@@ -686,7 +693,7 @@
     </form>
   </dialog>
   <script src="/vendor/markdown.js?v=fcb50a5e87"></script>
-  <script src="/src/app.js?v=79b23578e0"></script>
+  <script src="/src/app.js?v=555dfbb2ec"></script>
 </body>
 
 </html>

@@ -1,0 +1,21 @@
+$kind: http-request
+url: '{{base_url}}/api/chat/attachments/content?id={{attachment_text_id}}'
+method: GET
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+queryParams:
+- key: id
+  value: '{{attachment_text_id}}'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("原始代码和下载元数据", () => {
+      pm.expect(pm.response.text()).to.eql("export const attachmentProof = 'postman-file-body-146';");
+      pm.expect(pm.response.headers.get("Content-Disposition")).to.include("filename*=UTF-8''example.ts");
+      pm.expect(pm.response.headers.get("X-Content-Type-Options")).to.eql("nosniff");
+    });
+settings:
+  disableCookies: true
+order: 9000

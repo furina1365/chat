@@ -1,0 +1,28 @@
+$kind: http-request
+url: '{{base_url}}/api/chat/attachments?name=draft.txt&request_id=attachment_draft'
+method: POST
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+  Content-Type: application/octet-stream
+  X-Chat-Request: '1'
+queryParams:
+- key: name
+  value: draft.txt
+- key: request_id
+  value: attachment_draft
+body:
+  type: text
+  content: draft text
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 201", () => pm.response.to.have.status(201));
+    pm.test("记录草稿的附件 ID", () => {
+      const id = pm.response.json().attachment.id;
+      pm.expect(id).to.match(/^[1-9][0-9]*$/);
+      pm.variables.set("attachment_draft_id", id);
+    });
+settings:
+  disableCookies: true
+order: 19000

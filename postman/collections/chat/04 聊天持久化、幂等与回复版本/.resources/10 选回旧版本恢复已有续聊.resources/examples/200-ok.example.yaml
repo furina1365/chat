@@ -30,6 +30,11 @@ response:
     content: |-
       {
         "conversation": {"id": "101", "current_message_id": "204", "active_message_id": null},
-        "messages": []
+        "messages": [
+          {"id": "201", "role": "user", "created_at": 1733200001000, "content": "你好", "state": "completed"},
+          {"id": "202", "role": "assistant", "created_at": 1733200001000, "content": "你好世界", "state": "completed"},
+          {"id": "203", "role": "user", "created_at": 1733200020000, "content": "再简短回复一句", "state": "completed"},
+          {"id": "204", "role": "assistant", "created_at": 1733200020000, "content": "你好世界", "state": "completed"}
+        ]
       }
 order: 1000

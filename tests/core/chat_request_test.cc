@@ -101,6 +101,29 @@ TEST(ChatRequest, EnforcesSeparateAggregateUserAndAssistantByteLimits)
   EXPECT_THROW(BuildModelRequest({}, false, {assistant, last_assistant}), history::Error);
 }
 
+TEST(ChatRequest, CountsAttachmentBodyAgainstTheTextContextAndRetainsOnlyCurrentImages)
+{
+  const attachments::Attached text{{31, "example.txt", "text/plain", 6, true}, attachments::Mode::Text};
+  const attachments::Attached image{{32, "example.png", "image/png", 3, false}, attachments::Mode::Image};
+  auto original = Message(history::Role::User, "");
+  original.attachments.push_back(image);
+  auto question = Message(history::Role::User, "看图");
+  question.id = 5;
+  question.attachments = {text, image};
+  auto answer = Message(history::Role::Assistant, "");
+  answer.parent_id = question.id;
+  const auto request = BuildModelRequest(answer, false, {original, question}, {{text, "正文"}, {image, "abc"}});
+  ASSERT_EQ(request.messages.size(), 2U);
+  EXPECT_TRUE(request.messages.front().images.empty());
+  EXPECT_FALSE(request.messages.front().content.empty());
+  EXPECT_NE(request.messages.back().content.find("正文"), std::string::npos);
+  ASSERT_EQ(request.messages.back().images.size(), 1U);
+  EXPECT_EQ(request.messages.back().images.front().DataUrl(), "data:image/png;base64,YWJj");
+
+  const auto long_message = Message(history::Role::User, std::string(240 * 1024 - 8, 'x'));
+  EXPECT_THROW(BuildModelRequest(answer, false, {long_message, question}, {{text, "正文"}}), history::Error);
+}
+
 class ChatRequestModels : public testing::Test
 {
 protected:

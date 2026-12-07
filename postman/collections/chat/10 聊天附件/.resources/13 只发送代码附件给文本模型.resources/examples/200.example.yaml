@@ -1,0 +1,50 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: POST
+  url: '{{base_url}}/api/chat'
+  headers:
+  - key: Cookie
+    value: '{{attachment_cookie_a}}'
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  body:
+    type: json
+    content: |-
+      {
+        "conversation_id": "{{attachment_conversation_a}}",
+        "request_id": "attachment_text_turn",
+        "provider": "deepseek",
+        "model": "deepseek-v4-pro",
+        "stream": false,
+        "attachments": [
+          {
+            "id": "{{attachment_text_id}}",
+            "mode": "text"
+          }
+        ]
+      }
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "conversation_id": "31",
+        "user_message_id": "101",
+        "user_created_at": 1733200030000,
+        "assistant_message_id": "102",
+        "reply": "附件正文已读取",
+        "reasoning": "",
+        "finish_reason": "stop",
+        "truncated": false
+      }
+order: 1000

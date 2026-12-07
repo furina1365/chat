@@ -1,0 +1,29 @@
+$kind: http-request
+url: '{{base_url}}/api/conversation?id={{attachment_conversation_a}}'
+method: GET
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+queryParams:
+- key: id
+  value: '{{attachment_conversation_a}}'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("历史包含附件 ID 和发送方式", () => {
+      const { messages } = pm.response.json();
+      const text = messages.find(msg => msg.id === pm.variables.get("attachment_text_message"));
+      const image = messages.find(msg => msg.id === pm.variables.get("attachment_image_message"));
+      pm.expect(text.content).to.eql("");
+      pm.expect(text.attachments.map(({ id, mode }) => [id, mode])).to.deep.eql([
+        [pm.variables.get("attachment_text_id"), "text"]
+      ]);
+      pm.expect(image.attachments.map(({ id, mode }) => [id, mode])).to.deep.eql([
+        [pm.variables.get("attachment_image_id"), "image"],
+        [pm.variables.get("attachment_text_id"), "text"]
+      ]);
+    });
+settings:
+  disableCookies: true
+order: 15000
