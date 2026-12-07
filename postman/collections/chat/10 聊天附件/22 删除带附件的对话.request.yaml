@@ -1,0 +1,22 @@
+$kind: http-request
+url: '{{base_url}}/api/conversation/delete'
+method: POST
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{attachment_conversation_a}}"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("删除对话成功", () => pm.expect(pm.response.json()).to.eql({ ok: true }));
+settings:
+  disableCookies: true
+order: 22000

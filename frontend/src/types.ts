@@ -27,7 +27,19 @@ export interface Model {
   provider: string;
   model: string;
   reasoning_efforts?: ReasoningEffort[];
+  supports_image_input?: boolean;
 }
+
+export type AttachmentMode = 'text' | 'image';
+export interface Attachment {
+  id: string;
+  name: string;
+  mime_type: string;
+  size: number;
+  text_available: boolean;
+}
+export type AttachmentSelection = Pick<Attachment, 'id'> & { mode: AttachmentMode };
+export type MessageAttachment = Attachment & { mode: AttachmentMode };
 
 export type ChatRequest = {
   conversation_id: string;
@@ -35,7 +47,7 @@ export type ChatRequest = {
   stream: boolean;
 } & (
   | (Pick<Model, 'provider' | 'model'> & { reasoning_effort?: ReasoningEffort } & (
-    | { content: string; regenerate_message_id?: never }
+    | { content: string; attachments?: AttachmentSelection[]; regenerate_message_id?: never }
     | { regenerate_message_id: string; content?: never }
   ))
   | { continue_message_id: string; continue_from: string }
@@ -45,9 +57,11 @@ export interface Message {
   // 本地消息在收到 meta 事件前尚未分配 ID 和持久化状态。
   id?: string;
   parent_id?: string | null;
+  created_at?: number;
   role: 'user' | 'assistant';
   state?: 'generating' | 'completed' | 'interrupted' | 'failed';
   content: string;
+  attachments?: MessageAttachment[];
   reasoning?: string;
   finish_reason?: string;
   error?: string;
@@ -105,6 +119,7 @@ export interface PendingReply {
 export interface PendingSend {
   content: string;
   raw: string;
+  attachments?: MessageAttachment[];
   requestId: string;
   parentId: string | null;
   model: Model;
@@ -149,7 +164,14 @@ export type MessageView =
     role: 'user';
     article: HTMLElement;
     message: Message;
+    content: HTMLDivElement;
+    actions: HTMLDivElement;
+    time: HTMLTimeElement;
+    copy: HTMLButtonElement;
+    createdAt?: number;
     bodyText?: string;
+    attachmentsKey?: string;
+    attachments?: HTMLUListElement;
   }
   | {
     role: 'assistant';
@@ -227,6 +249,8 @@ export interface PostContracts {
   '/api/auth/email/unbind': { body: EmptyBody; response: { user: User } };
   '/api/conversations': { body: { title: string }; response: { conversation: ConversationSummary } };
   '/api/chat/stop': { body: { conversation_id: string; request_id: string }; response: Ok };
+  '/api/chat/attachments/extract': { body: { id: string }; response: { attachment: Attachment } };
+  '/api/chat/attachments/discard': { body: { id: string }; response: Ok };
   '/api/conversation/rename': { body: { conversation_id: string; title: string }; response: Ok };
   '/api/conversation/delete': { body: { conversation_id: string }; response: Ok };
   '/api/conversation/select': { body: { conversation_id: string; message_id: string }; response: { conversation: ConversationSummary; messages: Message[] } };

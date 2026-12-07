@@ -1,9 +1,10 @@
 import { $, formInput } from './dom';
+import { AttachmentDrafts, selectionsKey } from './chat-attachments';
 import { bindLibrary, isLibraryShareLocation, openLibraryReceiver } from './library';
 import { bindThemeToggle } from './theme';
 import { loadTurnstile } from './turnstile';
 import type { TurnstileApi } from './turnstile';
-import type { AccountView, AuthConfig, AuthenticatedSession, AuthMode, ChatCredentialStatus, ChatRequest, Conversation, DeviceSession, GetResponses, HistoryCursor, Message, MessageView, Model, PendingContinue, PendingRegenerate, PendingReply, PendingSend, PostContracts, ReasoningEffort, ReasoningView, Registration, StreamView, TokenUsage, User } from './types';
+import type { AccountView, Attachment, AuthConfig, AuthenticatedSession, AuthMode, ChatCredentialStatus, ChatRequest, Conversation, DeviceSession, GetResponses, HistoryCursor, Message, MessageView, Model, PendingContinue, PendingRegenerate, PendingReply, PendingSend, PostContracts, ReasoningEffort, ReasoningView, Registration, StreamView, TokenUsage, User } from './types';
 import type * as MarkdownRenderer from './markdown';
 
 declare global {
@@ -27,6 +28,23 @@ const touchInput = window.matchMedia('(pointer: coarse)');
 const deleteDialog = $<HTMLDialogElement>('#delete-conversation-dialog');
 const authDialog = $<HTMLDialogElement>('#auth-dialog');
 const sendButton = $('#send');
+const filePicker = $<HTMLInputElement>('#chat-file-picker');
+const addFilesButton = $<HTMLButtonElement>('#chat-add-files');
+const attachmentDrafts = new AttachmentDrafts($('#chat-attachments'), $('#chat-attachment-notice'), {
+  async upload(file, requestId, signal) {
+    const query = new URLSearchParams({ name: file.name, request_id: requestId });
+    const result = await requestJson(`/api/chat/attachments?${query}`, {
+      method: 'POST', body: file, signal,
+      headers: { ...apiHeaders(true), 'Content-Type': 'application/octet-stream' },
+    }) as { attachment: Attachment };
+    return result.attachment;
+  },
+  async extract(id, signal) {
+    return (await api('/api/chat/attachments/extract', { id }, signal)).attachment;
+  },
+  async discard(id) { await api('/api/chat/attachments/discard', { id }); },
+  url: id => `${apiBase}/api/chat/attachments/content?${new URLSearchParams({ id })}`,
+}, makeId, () => updateComposer());
 const status = $('#status');
 const retryButton = $('#retry');
 const modelSelect = $('#model-select');
@@ -64,7 +82,7 @@ interface ActiveTurnAnchor {
   scrolled?: boolean;
 }
 const activeTurnByConversation = new Map<string, ActiveTurnAnchor>();
-const expandedReasoning = new WeakMap<Conversation, Set<string>>();
+const expandedReasoning = new WeakMap<Conversation, Map<string, boolean>>();
 let conversations: Conversation[] = [];
 let activeId: string | null = null;
 let historyError = '';
@@ -212,10 +230,12 @@ function clearStoredDrafts(keepSessionId?: string) {
 function matchingPendingSend(id: string | null, text = prompt.value.trim()): PendingSend | undefined {
   if (!id) return undefined;
   const send = pendingSends.get(id);
-  return send && send.content === text ? send : undefined;
+  return send && send.content === text && selectionsKey(send.attachments) === selectionsKey(attachmentDrafts.items(id))
+    ? send : undefined;
 }
 function clearConfirmedSend(id: string, send: PendingSend) {
   if (pendingSends.get(id) === send) pendingSends.delete(id);
+  attachmentDrafts.confirmed(id, send.attachments);
   if (readDraft(id) === send.raw) writeDraft(id, '');
   if (activeId === id && prompt.value === send.raw) {
     prompt.value = '';
@@ -241,13 +261,16 @@ function handleSessionFailure(code: string | undefined) {
 function api<P extends keyof GetResponses>(path: P, body?: undefined, signal?: AbortSignal): Promise<GetResponses[P]>;
 function api<P extends keyof PostContracts>(path: P, body: PostContracts[P]['body'], signal?: AbortSignal): Promise<PostContracts[P]['response']>;
 async function api(path: string, body?: object, signal?: AbortSignal): Promise<unknown> {
-  const epoch = authEpoch;
-  const response = await fetch(`${apiBase}${path}`, {
-    method: body === undefined ? 'GET' : 'POST', credentials: 'include',
+  return requestJson(path, {
+    method: body === undefined ? 'GET' : 'POST',
     headers: apiHeaders(body !== undefined, path !== '/api/auth/config'),
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
+}
+async function requestJson(path: string, options: RequestInit): Promise<unknown> {
+  const epoch = authEpoch;
+  const response = await fetch(`${apiBase}${path}`, { ...options, credentials: 'include' });
   const data: unknown = await response.json().catch(() => ({}));
   if (path !== '/api/auth/config' && epoch !== authEpoch) throw new ApiError('账号已切换。', 'session_changed', response.status);
   if (!response.ok) {
@@ -591,6 +614,7 @@ function signedOut(message = '', announce = false) {
   renderTokenUsage(undefined, '正在读取…');
   for (const flight of pending.values()) flight.controller.abort();
   for (const timer of polling.values()) clearTimeout(timer);
+  attachmentDrafts.clearAll();
   polling.clear(); pending.clear(); pendingSends.clear(); pendingReplyActions.clear(); drafts.clear(); failures.clear(); notices.clear();
   selectingBranches.clear(); conversationErrors.clear(); activeTurnByConversation.clear(); conversationLoad = null;
   renamingTarget = null; renameSaving = false;
@@ -613,7 +637,7 @@ async function startSession({ user, session_id }: AuthenticatedSession, announce
     return;
   }
   clearChatVerification();
-  if (currentSessionId !== session_id) drafts.clear();
+  if (currentSessionId !== session_id) { drafts.clear(); attachmentDrafts.clearAll(); }
   clearStoredDrafts(session_id);
   currentUser = user;
   currentSessionId = session_id;
@@ -1440,6 +1464,7 @@ function updateConversationUrl(id: string | null, replace = false) {
 }
 
 function forgetConversation(id: string, message = '') {
+  attachmentDrafts.clear(id);
   pending.get(id)?.controller.abort();
   pending.delete(id);
   pendingSends.delete(id);
@@ -1520,6 +1545,7 @@ async function switchConversation(id: string | null, replace = false) {
 
 function newConversation() {
   ++newDraftVersion;
+  attachmentDrafts.clear(null);
   writeDraft(null, '');
   createError = '';
   defaultModel = models[0] ?? null;
@@ -1607,19 +1633,16 @@ function renderContent(parent: HTMLElement, text: string) {
 function setReasoningExpanded(conversation: Conversation | undefined, messageId: string | undefined, open: boolean) {
   if (!conversation || !messageId) return;
   let expanded = expandedReasoning.get(conversation);
-  if (open) {
-    if (!expanded) {
-      expanded = new Set();
-      expandedReasoning.set(conversation, expanded);
-    }
-    expanded.add(messageId);
-  } else {
-    expanded?.delete(messageId);
+  if (!expanded) {
+    expanded = new Map();
+    expandedReasoning.set(conversation, expanded);
   }
+  expanded.set(messageId, open);
 }
 
-function isReasoningExpanded(conversation: Conversation | undefined, messageId: string | undefined) {
-  return Boolean(conversation && messageId && expandedReasoning.get(conversation)?.has(messageId));
+function isReasoningExpanded(conversation: Conversation | undefined, messageId: string | undefined, fallback: boolean) {
+  const saved = conversation && messageId ? expandedReasoning.get(conversation)?.get(messageId) : undefined;
+  return saved ?? fallback;
 }
 
 function syncChildren(parent: HTMLElement, desired: readonly HTMLElement[]) {
@@ -1634,10 +1657,13 @@ function syncChildren(parent: HTMLElement, desired: readonly HTMLElement[]) {
   }
 }
 
-function createReasoningView(conversation: Conversation | undefined, messageId?: string): ReasoningView {
+function createReasoningView(
+  conversation: Conversation | undefined, messageId: string | undefined, openByDefault: boolean,
+): ReasoningView {
   const details = document.createElement('details');
   details.className = 'thinking';
-  if (isReasoningExpanded(conversation, messageId)) details.open = true;
+  details.open = isReasoningExpanded(conversation, messageId, openByDefault);
+  if (details.open) setReasoningExpanded(conversation, messageId, true);
   const summary = document.createElement('summary');
   const title = document.createElement('span');
   title.className = 'thinking-title';
@@ -1647,6 +1673,7 @@ function createReasoningView(conversation: Conversation | undefined, messageId?:
   details.append(summary, content);
   const view: ReasoningView = { details, title, content, text: '', messageId };
   details.addEventListener('toggle', () => {
+    if (!details.isConnected) return;
     setReasoningExpanded(conversation, view.messageId, details.open);
     if (details.open && details.dataset.state === 'thinking') scrollToEnd(content);
   });
@@ -1659,8 +1686,8 @@ function syncReasoningView(
 ) {
   if (messageId && view.messageId !== messageId) {
     view.messageId = messageId;
-    if (view.details.open) setReasoningExpanded(conversation, messageId, true);
-    else if (isReasoningExpanded(conversation, messageId)) view.details.open = true;
+    view.details.open = isReasoningExpanded(conversation, messageId, view.details.open);
+    setReasoningExpanded(conversation, messageId, view.details.open);
   }
   if (view.details.dataset.state !== state) view.details.dataset.state = state;
   const heading = state === 'thinking' ? '正在思考…' : state === 'interrupted' ? '思考已中断' : '思考过程';
@@ -1756,30 +1783,17 @@ function replyVersionPicker(conversation: Conversation, message: Message) {
   return picker;
 }
 
-function createMessageView(conversation: Conversation, message: Message): MessageView {
-  const article = document.createElement('article');
-  article.className = `message ${message.role}`;
-  if (message.id) article.dataset.messageId = message.id;
-  article.setAttribute('aria-label', message.role === 'user' ? '你' : 'AI 的回复');
-  if (message.role === 'user') return { role: 'user', article, message };
-
-  const content = document.createElement('div');
-  content.className = 'message-content';
-  const actions = document.createElement('div');
-  actions.className = 'message-actions';
+function createCopyButton(label: string, readText: () => string) {
   const copy = document.createElement('button');
+  copy.type = 'button';
   copy.className = 'icon-button';
-  copy.title = '复制回复';
-  copy.setAttribute('aria-label', '复制回复');
+  copy.title = label;
+  copy.setAttribute('aria-label', label);
   copy.append(icon('copy'));
-  const regenerate = document.createElement('button');
-  regenerate.className = 'regenerate-button';
-  const view: MessageView = {
-    role: 'assistant', article, message, content, actions, copy, regenerate,
-  };
+  let restore: number | undefined;
   copy.addEventListener('click', async () => {
     try {
-      const text = view.message.content;
+      const text = readText();
       if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
       else {
         const field = document.createElement('textarea');
@@ -1788,17 +1802,60 @@ function createMessageView(conversation: Conversation, message: Message): Messag
         field.style.opacity = '0';
         document.body.append(field);
         field.select();
-        const copied = document.execCommand('copy');
-        field.remove();
-        if (!copied) throw new Error('copy failed');
+        try {
+          if (!document.execCommand('copy')) throw new Error('copy failed');
+        } finally {
+          field.remove();
+          copy.focus({ preventScroll: true });
+        }
       }
       copy.title = '已复制';
-      copy.setAttribute('aria-label', '已复制');
+      copy.replaceChildren(icon('check'));
     } catch {
       copy.title = '复制失败，请选择文字复制';
-      copy.setAttribute('aria-label', copy.title);
+      copy.replaceChildren(icon('copy'));
     }
+    copy.setAttribute('aria-label', copy.title);
+    window.clearTimeout(restore);
+    restore = window.setTimeout(() => {
+      copy.title = label;
+      copy.setAttribute('aria-label', label);
+      copy.replaceChildren(icon('copy'));
+    }, 1600);
   });
+  return copy;
+}
+
+function createMessageView(conversation: Conversation, message: Message): MessageView {
+  const article = document.createElement('article');
+  article.className = `message ${message.role}`;
+  if (message.id) article.dataset.messageId = message.id;
+  article.setAttribute('aria-label', message.role === 'user' ? '你' : 'AI 的回复');
+
+  const content = document.createElement('div');
+  const actions = document.createElement('div');
+  if (message.role === 'user') {
+    content.className = 'user-message-text';
+    actions.className = 'message-actions user-message-actions';
+    const time = document.createElement('time');
+    time.hidden = true;
+    const view: Extract<MessageView, { role: 'user' }> = {
+      role: 'user', article, message, content, actions, time,
+      copy: createCopyButton('复制提示词', () => view.message.content),
+    };
+    actions.append(time, view.copy);
+    return view;
+  }
+
+  content.className = 'message-content';
+  actions.className = 'message-actions';
+  const regenerate = document.createElement('button');
+  regenerate.className = 'regenerate-button';
+  const view: Extract<MessageView, { role: 'assistant' }> = {
+    role: 'assistant', article, message, content, actions,
+    copy: createCopyButton('复制回复', () => view.message.content),
+    regenerate,
+  };
   regenerate.addEventListener('click', () => regenerateReply(conversation));
   return view;
 }
@@ -1850,7 +1907,7 @@ function syncAssistantMessage(conversation: Conversation, view: Extract<MessageV
   if (message.reasoning?.trim()) {
     const state = message.state === 'generating' && !hasBody ? 'thinking'
       : interrupted && !hasBody ? 'interrupted' : 'done';
-    view.reasoning ??= createReasoningView(conversation, message.id);
+    view.reasoning ??= createReasoningView(conversation, message.id, message.state === 'generating');
     parts.push(syncReasoningView(view.reasoning, message.reasoning, state, conversation, message.id));
   }
   if (hasBody || showRefusal) {
@@ -1893,10 +1950,36 @@ function syncMessageView(conversation: Conversation, message: Message): MessageV
     view.article.dataset.messageId = message.id;
   }
   if (view.role === 'user') {
-    if (view.bodyText !== message.content) {
-      view.article.textContent = message.content;
-      view.bodyText = message.content;
+    const attachmentsKey = JSON.stringify(message.attachments ?? []);
+    if (view.attachmentsKey !== attachmentsKey) {
+      view.attachmentsKey = attachmentsKey;
+      view.attachments = message.attachments?.length
+        ? attachmentDrafts.messageCards(message.attachments, file => {
+          if (activeId !== conversation.id || !currentUser || conversationBusy(conversation)) return;
+          attachmentDrafts.reference(conversation.id, file);
+          if (!prompt.disabled) prompt.focus({ preventScroll: true });
+        }) : undefined;
     }
+    const parts: HTMLElement[] = [];
+    if (view.attachments) parts.push(view.attachments);
+    if (message.content) {
+      if (view.bodyText !== message.content) view.content.textContent = message.content;
+      view.bodyText = message.content;
+      parts.push(view.content);
+    }
+    if (view.createdAt !== message.created_at) {
+      view.createdAt = message.created_at;
+      const sent = new Date(message.created_at ?? NaN);
+      view.time.hidden = !Number.isFinite(sent.getTime());
+      if (!view.time.hidden) {
+        view.time.dateTime = sent.toISOString();
+        view.time.title = sent.toLocaleString();
+        view.time.textContent = sent.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+      }
+    }
+    view.copy.hidden = !message.content;
+    if (!view.time.hidden || !view.copy.hidden) parts.push(view.actions);
+    syncChildren(view.article, parts);
     return view;
   }
   syncAssistantMessage(conversation, view, message);
@@ -1923,7 +2006,7 @@ function buildStreamElement(): HTMLElement | null {
     const parts: HTMLElement[] = [];
     const messageId = flight.assistantId ?? flight.continueId;
     if (hasReasoning) {
-      view.reasoning ??= createReasoningView(conversation, messageId);
+      view.reasoning ??= createReasoningView(conversation, messageId, true);
       parts.push(syncReasoningView(view.reasoning, flight.reasoning, hasBody ? 'done' : 'thinking', conversation, messageId));
     }
     if (hasBody) {
@@ -2067,6 +2150,10 @@ function updateComposer() {
   prompt.disabled = !currentUser || loading || unloaded || creating || (waiting && !verifying) || remote || selecting || Boolean(unanswered);
   prompt.placeholder = loading || unloaded ? '等待对话加载' : thinking ? '正在思考…' : creating ? '正在创建对话…' : saving ? '正在发送…' : waiting ? '正在等待回复…' : unanswered ? '重试上一条消息，或新建对话' : '有什么我可以帮你？';
   const chosen = selectedModel();
+  const supportsImages = chosen?.supports_image_input === true;
+  const hasFiles = attachmentDrafts.hasFiles(activeId);
+  addFilesButton.disabled = prompt.disabled || waiting || Boolean(uncertainSend);
+  attachmentDrafts.render(activeId, supportsImages, addFilesButton.disabled);
   sendButton.hidden = waiting;
   stopButton.hidden = !waiting;
   stopButton.disabled = Boolean(flight?.stopped || flight?.finished);
@@ -2074,11 +2161,12 @@ function updateComposer() {
   const stopLabel = verifying ? (replyAction ? '取消生成' : '取消发送') : '停止生成';
   stopButton.title = stopLabel;
   stopButton.setAttribute('aria-label', stopLabel);
-  sendButton.disabled = waiting || prompt.disabled || promptTooLong || !prompt.value.trim() || !chosen || Boolean(uncertainSend);
+  sendButton.disabled = waiting || prompt.disabled || promptTooLong || (!prompt.value.trim() && !hasFiles) ||
+    !chosen || !attachmentDrafts.ready(activeId, supportsImages) || Boolean(uncertainSend);
   modelSelect.disabled = loading || unloaded || creating || selecting || !models.length;
   if (modelSelect.disabled) closeModelMenu();
   messagesElement.setAttribute('aria-busy', String(waiting || remote || loading || (unloaded && !detailError)));
-  const canRetryCreate = activeId === null && Boolean(createError && prompt.value.trim());
+  const canRetryCreate = activeId === null && Boolean(createError && (prompt.value.trim() || hasFiles));
   const canRetryLoad = Boolean(detailError);
   const canRetrySaved = !activeUnsent && (unanswered || (failures.has(activeId) && Boolean(conversation?.messages.at(-1))));
   const canResendDraft = activeUnsent?.rejected && chosen && !remote;
@@ -2544,6 +2632,7 @@ function reconcileUnconfirmedReply(
     const question = conversation.messages.at(-2);
     const completedDuringRetry = existingRequest && answer?.state === 'completed';
     const saved = refreshed && question?.role === 'user' && question.id && question.content === request.content
+      && selectionsKey(question.attachments) === selectionsKey(request.attachments)
       && question.parent_id === request.parentId && answer?.role === 'assistant' && answer.parent_id === question.id
       && (completedDuringRetry || answer.state === 'failed' || answer.state === 'interrupted');
     if (saved) {
@@ -2604,7 +2693,10 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
     ? { ...base, continue_message_id: request.answerId, continue_from: request.revision }
     : {
       ...base, provider: request.model.provider, model: request.model.model, reasoning_effort: request.reasoningEffort,
-      ...('content' in request ? { content: request.content } : { regenerate_message_id: request.questionId }),
+      ...('content' in request ? {
+        content: request.content,
+        attachments: request.attachments?.map(({ id, mode }) => ({ id, mode })),
+      } : { regenerate_message_id: request.questionId }),
     };
 
   const epoch = authEpoch;
@@ -2685,7 +2777,9 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
             anchor.userMessageId = data.user_message_id;
           }
           if (!retry && !conversation.messages.some((message) => message.id === data.user_message_id)) {
-            conversation.messages.push({ id: data.user_message_id, role: 'user', state: 'completed', content: request.content });
+            conversation.messages.push({ id: data.user_message_id, role: 'user', state: 'completed', content: request.content,
+              created_at: typeof data.user_created_at === 'number' ? data.user_created_at : undefined,
+              attachments: request.attachments });
           }
         } else if (!continuing && pendingReplyActions.get(id) === request) {
           pendingReplyActions.delete(id);
@@ -2744,6 +2838,11 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
     }
   } finally {
     if (epoch !== authEpoch || !currentUser || !conversations.includes(conversation)) return;
+    if (flight.assistantId && flight.reasoning.trim()) {
+      const shown = streamViews.get(flight)?.reasoning;
+      const open = shown?.details.open ?? isReasoningExpanded(conversation, flight.assistantId, true);
+      setReasoningExpanded(conversation, flight.assistantId, open);
+    }
     let refreshed = false;
     try { refreshed = (await refreshConversation(conversation)) === true; }
     catch (error) {
@@ -2805,6 +2904,23 @@ async function requestReply(conversation: Conversation, request: PendingSend | P
   }
 }
 
+addFilesButton.addEventListener('click', () => filePicker.click());
+filePicker.addEventListener('change', () => {
+  if (!addFilesButton.disabled && filePicker.files?.length) attachmentDrafts.add(activeId, filePicker.files);
+  filePicker.value = '';
+});
+$('#chat-form').addEventListener('paste', (event) => {
+  const clipboard = event.clipboardData;
+  if (addFilesButton.disabled || !clipboard) return;
+  const files = clipboard.files.length ? Array.from(clipboard.files) :
+    Array.from(clipboard.items, item => item.getAsFile()).filter((file): file is File => file !== null);
+  const images = files.filter(file => file.type.startsWith('image/') || (!file.type && /\.(png|jpe?g)$/i.test(file.name)))
+    .map(file => file.name ? file : new File([file], '剪贴板图片', { type: file.type }));
+  if (!images.length) return;
+  if (!clipboard.getData('text/plain')) event.preventDefault();
+  attachmentDrafts.add(activeId, images);
+});
+
 $('#chat-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const raw = prompt.value;
@@ -2812,7 +2928,9 @@ $('#chat-form').addEventListener('submit', async (event) => {
   let conversation = currentConversation();
   const existing = matchingPendingSend(conversation?.id ?? null, text);
   const model = selectedModel(conversation);
-  if (!text || raw.length > maxPromptLength || prompt.disabled || !model || (existing && !existing.rejected) || (conversation && conversationBusy(conversation))
+  const attachments = attachmentDrafts.items(activeId);
+  if ((!text && !attachments.length) || !attachmentDrafts.ready(activeId, model?.supports_image_input === true) ||
+    raw.length > maxPromptLength || prompt.disabled || !model || (existing && !existing.rejected) || (conversation && conversationBusy(conversation))
     || (!conversation && (activeId !== null || creatingConversation))) return;
   if (!validateChatContext([...(conversation?.messages || []), { role: 'user', content: text }])) return;
   const reasoningEffort = selectedReasoningEffort(model, conversation);
@@ -2824,7 +2942,7 @@ $('#chat-form').addEventListener('submit', async (event) => {
     createError = '';
     updateComposer();
     try {
-      const title = Array.from(text.replace(/\s+/g, ' ')).slice(0, 28).join('');
+      const title = Array.from((text || attachments[0]?.name || '附件').replace(/\s+/g, ' ')).slice(0, 28).join('');
       const data = await api('/api/conversations', { title });
       if (epoch !== authEpoch || !currentUser) return;
       conversation = {
@@ -2843,6 +2961,7 @@ $('#chat-form').addEventListener('submit', async (event) => {
       }
     }
     conversations.unshift(conversation);
+    attachmentDrafts.moveToConversation(conversation.id, attachments);
     if (creation.draftVersion === newDraftVersion) {
       defaultModel = models[0] ?? null;
       defaultReasoningEffort = undefined;
@@ -2855,6 +2974,7 @@ $('#chat-form').addEventListener('submit', async (event) => {
   }
   const send: PendingSend = {
     content: text, raw, model, reasoningEffort, requestId: makeId(), error: '',
+    attachments: attachments.length ? attachments : undefined,
     parentId: conversation.messages.at(-1)?.id ?? conversation.current_message_id,
   };
   writeDraft(conversation.id, raw);
@@ -2881,7 +3001,7 @@ retryButton.addEventListener('click', () => {
     return;
   }
   if (activeId === null || !conversation) {
-    if (activeId === null && createError && prompt.value.trim()) $('#chat-form').requestSubmit();
+    if (activeId === null && createError && (prompt.value.trim() || attachmentDrafts.hasFiles(null))) $('#chat-form').requestSubmit();
     return;
   }
   if (!conversationBusy(conversation)) {

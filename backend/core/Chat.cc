@@ -3,12 +3,14 @@
 #include "http/HttpRouter.hpp"
 #include "src/AuthRoutes.hpp"
 #include "src/AdminRoutes.hpp"
+#include "src/ChatAttachmentRoutes.hpp"
 #include "src/ChatRoutes.hpp"
 #include "src/ChatWorkers.hpp"
 #include "src/Frontend.hpp"
 #include "src/HttpSupport.hpp"
 #include "src/LibraryRoutes.hpp"
 #include "auth/Auth.hpp"
+#include "attachments/Store.hpp"
 #include "common/BuildInfo.hpp"
 #include "db/src/Support.hpp"
 #include "history/History.hpp"
@@ -175,18 +177,24 @@ int RunChatServer(const ServerConfig &config)
     if (std::holds_alternative<db::Error>(connection.Query("SELECT storage_key FROM library_items LIMIT 0")) ||
         std::holds_alternative<db::Error>(connection.Query("SELECT storage_id FROM library_quota_guard LIMIT 0")))
       throw std::runtime_error("Import backend/db/migrations/20261206-storage.sql before starting");
+    for (const auto *table : {"chat_attachments", "chat_message_attachments"})
+      if (std::holds_alternative<db::Error>(connection.Query(std::string("SELECT 1 FROM ") + table + " LIMIT 0")))
+        throw std::runtime_error("Import backend/db/migrations/20261206-chat-attachments.sql before starting");
   }
   notify::Service notifications(config.notifications, config.host, config.port);
   auth::Auth auth(mysql, redis, config.auth, &notifications);
   history::History history(mysql, config.generation_lease);
   library::Library library(mysql, config.library, notifications);
+  attachments::Store attachment_store(mysql, config.library.storage_dir);
   quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota", config.personal_token_quota,
                       config.site_token_quota, &notifications);
   chat::detail::ChatWorkers business(config.business_threads, config.business_queue_size);
   chat::detail::ChatWorkers turnstile(config.auth.turnstile.enabled ? 2 : 0, 8);
+  chat::detail::ChatWorkers attachment_workers(1, 8);
   chat::detail::ChatWorkers workers(config.worker_threads, config.model_queue_size, true);
   chat::SubmitTask business_tasks = [&business](auto task) { return business.Submit(std::move(task)); };
   chat::SubmitTask turnstile_tasks = [&turnstile](auto task) { return turnstile.Submit(std::move(task)); };
+  chat::SubmitTask attachment_tasks = [&attachment_workers](auto task) { return attachment_workers.Submit(std::move(task)); };
   chat::SubmitModelTask model_tasks = [&workers](auto task, auto authorize, const auto &response, bool stream)
   { return workers.Submit(std::move(task), authorize, response, stream); };
   chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins,
@@ -194,7 +202,8 @@ int RunChatServer(const ServerConfig &config)
   HttpRouter router;
   chat::RegisterAuthRoutes(router, auth, business_tasks, turnstile_tasks, http, config.auth);
   chat::RegisterAdminRoutes(router, auth, business_tasks, turnstile_tasks, http, config.auth.turnstile.enabled);
-  chat::RegisterChatRoutes(router, auth, history, models, quota, business_tasks, model_tasks, http);
+  chat::RegisterChatRoutes(router, auth, history, models, quota, attachment_store, business_tasks, model_tasks, http);
+  chat::RegisterChatAttachmentRoutes(router, auth, attachment_store, business_tasks, attachment_tasks, http);
   chat::RegisterLibraryRoutes(router, auth, library, business_tasks, http, config);
   if (config.enable_test_routes)
   {

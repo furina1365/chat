@@ -47,7 +47,16 @@ namespace ai
     Json body{{"model", config_.model}, {"stream", stream}};
     Json messages = Json::array();
     for (const auto &message : request.messages)
-      messages.push_back({{"role", RoleName(message.role)}, {"content", message.content}});
+    {
+      Json content = message.content;
+      if (!message.images.empty())
+      {
+        content = Json::array({Json{{"type", "input_text"}, {"text", message.content}}});
+        for (const auto &image : message.images)
+          content.push_back({{"type", "input_image"}, {"image_url", image.DataUrl()}});
+      }
+      messages.push_back({{"role", RoleName(message.role)}, {"content", std::move(content)}});
+    }
     body["input"] = std::move(messages);
     if (config_.max_output_tokens) body["max_output_tokens"] = *config_.max_output_tokens;
     if (config_.temperature) body["temperature"] = *config_.temperature;

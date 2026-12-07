@@ -1,0 +1,36 @@
+$kind: http-request
+url: '{{base_url}}/api/chat'
+method: POST
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{attachment_conversation_a}}",
+      "request_id": "attachment_text_turn",
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "stream": false,
+      "attachments": [
+        {
+          "id": "{{attachment_text_id}}",
+          "mode": "text"
+        }
+      ]
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("模型收到了实际代码", () => {
+      const body = pm.response.json();
+      pm.expect(body.reply).to.eql("附件正文已读取");
+      pm.variables.set("attachment_text_message", body.user_message_id);
+    });
+settings:
+  disableCookies: true
+order: 13000

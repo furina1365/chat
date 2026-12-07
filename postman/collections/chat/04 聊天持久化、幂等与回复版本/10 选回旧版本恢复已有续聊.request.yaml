@@ -17,6 +17,10 @@ scripts:
   - type: afterResponse
     code: |-
       pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("恢复分支保留原消息时间", () => {
+        pm.expect(pm.response.json().messages[0].created_at)
+          .to.eql(JSON.parse(pm.variables.get("first_reply")).user_created_at);
+      });
       pm.test("恢复原分支", () => { const b=pm.response.json(); pm.expect(b.messages).to.have.lengthOf(6); pm.expect(b.conversation.current_message_id).to.eql(pm.variables.get("last_stream_id")); pm.expect(b.messages[1].versions).to.eql({index:1,total:2,previous_id:null,next_id:pm.variables.get("regenerated_assistant")}); });
     language: text/javascript
 settings:

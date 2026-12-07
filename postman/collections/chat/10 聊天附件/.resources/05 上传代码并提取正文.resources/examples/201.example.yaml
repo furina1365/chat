@@ -1,0 +1,36 @@
+$kind: http-example
+name: 201 Created
+request:
+  method: POST
+  url: '{{base_url}}/api/chat/attachments?name=example.ts&request_id=attachment_example_code'
+  headers:
+  - key: Cookie
+    value: '{{attachment_cookie_a}}'
+  - key: Content-Type
+    value: application/octet-stream
+  - key: X-Chat-Request
+    value: '1'
+  body:
+    type: text
+    content: export const attachmentProof = 'postman-file-body-146';
+response:
+  statusCode: 201
+  statusText: Created
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "attachment": {
+          "id": "42",
+          "name": "example.ts",
+          "mime_type": "text/plain",
+          "size": 55,
+          "text_available": true
+        }
+      }
+order: 1000

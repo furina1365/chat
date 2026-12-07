@@ -1,0 +1,30 @@
+$kind: http-request
+url: '{{base_url}}/api/chat/attachments?name=screenshot.png&request_id=attachment_example_image'
+method: POST
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+  Content-Type: application/octet-stream
+  X-Chat-Request: '1'
+queryParams:
+- key: name
+  value: screenshot.png
+- key: request_id
+  value: attachment_example_image
+body:
+  type: file
+  content:
+    src: postman/fixtures/chat-attachment.png
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 201", () => pm.response.to.have.status(201));
+    pm.test("记录可分析的图片附件", () => {
+      const file = pm.response.json().attachment;
+      pm.expect(file.id).to.match(/^[1-9][0-9]*$/);
+      pm.expect(file).to.deep.include({ name: "screenshot.png", mime_type: "image/png", text_available: false });
+      pm.variables.set("attachment_image_id", file.id);
+    });
+settings:
+  disableCookies: true
+order: 11000

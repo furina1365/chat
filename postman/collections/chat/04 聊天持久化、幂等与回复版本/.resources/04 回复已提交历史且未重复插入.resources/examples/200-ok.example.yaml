@@ -20,8 +20,8 @@ response:
       {
         "conversation": {"id": "101", "title": "新对话", "current_message_id": "202", "active_message_id": null},
         "messages": [
-          {"id": "201", "role": "user", "content": "你好", "state": "completed"},
-          {"id": "202", "role": "assistant", "content": "你好世界", "reasoning": "先整理思路。", "state": "completed", "finish_reason": "stop", "provider": "deepseek", "model": "deepseek-v4-flash"}
+          {"id": "201", "role": "user", "created_at": 1733200001000, "content": "你好", "state": "completed"},
+          {"id": "202", "role": "assistant", "created_at": 1733200001000, "content": "你好世界", "reasoning": "先整理思路。", "state": "completed", "finish_reason": "stop", "provider": "deepseek", "model": "deepseek-v4-flash"}
         ]
       }
 order: 1000

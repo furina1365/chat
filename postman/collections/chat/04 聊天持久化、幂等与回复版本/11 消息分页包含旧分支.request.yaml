@@ -8,6 +8,9 @@ scripts:
   - type: afterResponse
     code: |-
       pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("分页返回消息时间", () => {
+        pm.expect(pm.response.json().items.every(item => Number.isSafeInteger(item.created_at))).to.eql(true);
+      });
       pm.test("消息游标", () => { const b=pm.response.json(); pm.expect(b.items).to.have.lengthOf(2); pm.expect(b.next_before).to.be.a("string"); pm.variables.set("message_before",b.next_before); pm.variables.set("message_page_ids",JSON.stringify(b.items.map(m=>m.id))); });
     language: text/javascript
 settings:

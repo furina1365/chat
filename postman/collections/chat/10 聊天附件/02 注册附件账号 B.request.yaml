@@ -1,0 +1,31 @@
+$kind: http-request
+url: '{{base_url}}/api/auth/register'
+method: POST
+headers:
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "username": "pm_att_b_{{attachment_suffix_b}}",
+      "password": "AttachmentPm_{{attachment_suffix_b}}!"
+    }
+scripts:
+- type: beforeRequest
+  language: text/javascript
+  code: |-
+    const suffix = pm.variables.replaceIn("{{$randomUUID}}").replace(/-/g, "").slice(0, 12);
+    pm.variables.set("attachment_suffix_b", suffix);
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 201", () => pm.response.to.have.status(201));
+    pm.test("记录账号会话", () => {
+      const cookie = pm.response.headers.get("Set-Cookie");
+      pm.expect(cookie).to.include("HttpOnly");
+      pm.variables.set("attachment_cookie_b", cookie.split(";")[0]);
+    });
+settings:
+  disableCookies: true
+order: 2000

@@ -1,0 +1,26 @@
+$kind: http-request
+url: '{{base_url}}/api/conversations'
+method: POST
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "title": "附件对话"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 201", () => pm.response.to.have.status(201));
+    pm.test("记录附件对话", () => {
+      const id = pm.response.json().conversation.id;
+      pm.expect(id).to.match(/^[1-9][0-9]*$/);
+      pm.variables.set("attachment_conversation_a", id);
+    });
+settings:
+  disableCookies: true
+order: 3000

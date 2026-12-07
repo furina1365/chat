@@ -8,6 +8,10 @@ scripts:
   - type: afterResponse
     code: |-
       pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("上下文返回原消息时间", () => {
+        pm.expect(pm.response.json().items[0].created_at)
+          .to.eql(JSON.parse(pm.variables.get("first_reply")).user_created_at);
+      });
       pm.test("上下文沿当前分支", () => { const b=pm.response.json(); pm.expect(b.items).to.have.lengthOf(6); pm.expect(b.items[0].id).to.eql(pm.variables.get("first_user")); pm.expect(b.items[5].id).to.eql(pm.variables.get("last_stream_id")); pm.expect(b.items.map(m=>m.id)).not.to.include(pm.variables.get("regenerated_assistant")); });
     language: text/javascript
 settings:

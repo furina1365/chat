@@ -4,6 +4,7 @@
 #include "http/HttpResponse.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <nlohmann/json.hpp>
 
 namespace chat::detail
@@ -12,8 +13,11 @@ using Json = nlohmann::json;
 
 inline Json TurnMetadata(history::ConversationId conversation, const history::Turn &turn)
 {
+  const auto sent_at = std::chrono::duration_cast<std::chrono::milliseconds>(
+      turn.user_message.created_at.time_since_epoch()).count();
   return {{"conversation_id", std::to_string(conversation)},
           {"user_message_id", std::to_string(turn.user_message.id)},
+          {"user_created_at", sent_at},
           {"assistant_message_id", std::to_string(turn.assistant_message.id)}};
 }
 

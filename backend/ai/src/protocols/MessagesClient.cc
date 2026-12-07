@@ -41,7 +41,15 @@ namespace ai
       }
       else
       {
-        messages.push_back({{"role", role}, {"content", message.content}});
+        Json content = message.content;
+        if (!message.images.empty())
+        {
+          content = Json::array({Json{{"type", "text"}, {"text", message.content}}});
+          for (const auto &image : message.images)
+            content.push_back({{"type", "image"}, {"source", {
+                {"type", "base64"}, {"media_type", image.mime_type}, {"data", image.base64}}}});
+        }
+        messages.push_back({{"role", role}, {"content", std::move(content)}});
         conversation_started = true;
       }
     }

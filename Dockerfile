@@ -27,6 +27,7 @@ LABEL org.opencontainers.image.title="chat" \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates libcurl4t64 libicu74 libmysqlclient21 libssl3t64 libstdc++6 \
+        poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 server \
     && useradd --uid 10001 --gid server --no-create-home --shell /usr/sbin/nologin server \

@@ -16,6 +16,7 @@ namespace ai
     ModelClient &operator=(const ModelClient &) = delete;
 
     bool SupportsReasoningEffort() const;
+    bool SupportsImageInput() const { return config_.supports_image_input; }
     bool SupportsPrefixCompletion(bool reasoning_only) const;
 
     // 调用均阻塞调用线程且不保存会话；可并发使用同一客户端。

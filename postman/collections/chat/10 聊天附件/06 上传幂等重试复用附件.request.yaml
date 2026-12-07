@@ -1,0 +1,26 @@
+$kind: http-request
+url: '{{base_url}}/api/chat/attachments?name=example.ts&request_id=attachment_example_code'
+method: POST
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+  Content-Type: application/octet-stream
+  X-Chat-Request: '1'
+queryParams:
+- key: name
+  value: example.ts
+- key: request_id
+  value: attachment_example_code
+body:
+  type: text
+  content: export const attachmentProof = 'postman-file-body-146';
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 201", () => pm.response.to.have.status(201));
+    pm.test("附件 ID 保持一致", () => {
+      pm.expect(pm.response.json().attachment.id).to.eql(pm.variables.get("attachment_text_id"));
+    });
+settings:
+  disableCookies: true
+order: 6000

@@ -1,0 +1,33 @@
+$kind: http-request
+url: '{{base_url}}/api/chat'
+method: POST
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{attachment_conversation_a}}",
+      "request_id": "attachment_followup",
+      "provider": "deepseek",
+      "model": "deepseek-v4-flash",
+      "stream": false,
+      "attachments": [
+        {
+          "id": "{{attachment_text_id}}",
+          "mode": "text"
+        }
+      ],
+      "content": "再看一次截图。"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 409", () => pm.response.to.have.status(409));
+    pm.test("附件参与聊天请求的幂等校验", () => pm.expect(pm.response.json().code).to.eql("conflict"));
+settings:
+  disableCookies: true
+order: 17000

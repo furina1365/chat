@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <string_view>
 
 namespace
@@ -239,6 +240,7 @@ TEST(ChatGenerationResult, PublishesMetadataWithTextOnlyInTheJsonReply)
 {
   history::Turn turn;
   turn.user_message.id = 21;
+  turn.user_message.created_at = history::TimePoint(std::chrono::milliseconds(1733200001000));
   turn.assistant_message.id = 22;
   history::Completion completion;
   completion.content = "answer";
@@ -256,6 +258,7 @@ TEST(ChatGenerationResult, PublishesMetadataWithTextOnlyInTheJsonReply)
       const auto result = stream ? ReadFinalEvent(response, "done") : ReadReply(response, "200 OK");
       Json expected{
         {"conversation_id", "7"}, {"user_message_id", "21"}, {"assistant_message_id", "22"},
+        {"user_created_at", 1733200001000},
         {"finish_reason", finish}, {"truncated", std::string_view(finish) == "length"},
       };
       if (!stream)

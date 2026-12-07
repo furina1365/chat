@@ -39,6 +39,7 @@ scripts:
        const text=events.filter(e=>e.type==='delta').map(e=>e.data.text).join('');
        pm.expect(text).to.be.a('string').and.not.empty;
        pm.variables.set('last_stream_id',meta.assistant_message_id);
+       pm.variables.set('last_stream_created_at',meta.user_created_at);
        pm.variables.set('last_stream_text',text);
       });
     language: text/javascript

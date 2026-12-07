@@ -1,0 +1,26 @@
+$kind: http-request
+url: '{{base_url}}/api/chat/attachments/extract'
+method: POST
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "id": "{{attachment_text_id}}"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("保留原 ID 和正文可用状态", () => {
+      const file = pm.response.json().attachment;
+      pm.expect(file.id).to.eql(pm.variables.get("attachment_text_id"));
+      pm.expect(file.text_available).to.eql(true);
+    });
+settings:
+  disableCookies: true
+order: 10000

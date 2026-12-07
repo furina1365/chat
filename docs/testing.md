@@ -77,7 +77,7 @@ cmake --build build-proactor -j
 
 ## 3. 接口冒烟测试
 
-Postman 契约回归采用本地 Git 原生（v3）集合（[chat](../postman/collections/chat/) 与 [chat-turnstile](../postman/collections/chat-turnstile/)）以及 OpenAPI 3.1 定义（[chat.openapi.yaml](../postman/specs/chat.openapi.yaml)），覆盖全部 46 个后端路由（含资料库、管理端、短期访问凭证、继续生成、停止生成、思考强度与会话续期）。静态校验执行 `python3 scripts/check-api-contract.py`，隔离实测执行 `python3 scripts/test-postman.py --reactor <bin> --proactor <bin> --suite all`；详细用法见 [Postman 说明](../postman/README.md)。
+Postman 契约回归采用本地 Git 原生（v3）集合（[chat](../postman/collections/chat/) 与 [chat-turnstile](../postman/collections/chat-turnstile/)）以及 OpenAPI 3.1 定义（[chat.openapi.yaml](../postman/specs/chat.openapi.yaml)），覆盖 52 个路由，包括聊天附件和资料库。静态校验执行 `python3 scripts/check-api-contract.py`，隔离实测执行 `python3 scripts/test-postman.py --reactor <bin> --proactor <bin> --suite all`。详细用法见 [Postman 说明](../postman/README.md)。
 
 前置条件为服务已启动、注册已开放、模型上游可用，并安装 Bash、curl、jq、Python 3。以下无令牌命令要求隔离测试实例设置 `auth.turnstile.enabled=false`。命令在同一个 Bash 会话执行，默认访问本机 HTTP，执行一次非流式生成和一次流式生成。
 

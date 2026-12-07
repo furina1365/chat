@@ -1,0 +1,20 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: GET
+  url: '{{base_url}}/api/chat/attachments/content?id={{attachment_text_id}}'
+  headers:
+  - key: Cookie
+    value: '{{attachment_cookie_a}}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: text/plain
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: text
+    content: export const attachmentProof = 'postman-file-body-146';
+order: 1000

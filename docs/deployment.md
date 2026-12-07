@@ -55,11 +55,15 @@ mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/202
 mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261206-share-settings.sql
 # 升级到 Library 磁盘存储版本时执行
 mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261206-storage.sql
+# 升级到支持聊天附件的版本时执行
+mysql -h 127.0.0.1 -u example_db_admin -p example_db < backend/db/migrations/20261206-chat-attachments.sql
 ```
 
 升级前的回复可查看、重放和重新生成。续写需要原模型信息，从升级后生成的回复开始记录。
 
 Library 在 MySQL 保存条目元数据与相对存储键，文件内容和文本正文写入 `library.storage_dir` 下按数据库区分的子目录。`storage_dir` 为非空路径，默认 `data/library`，相对路径从服务工作目录解析。运行服务的账号需能读写该目录。备份和恢复时应同时包含 MySQL 数据库和对应的 Library 内容目录。
+
+聊天附件原文件保存在 `library.storage_dir/chat-attachments/` 下按数据库区分的子目录，随该持久卷备份。Docker 镜像内置 PDF 和 OCR 工具。直接运行二进制时，安装 `poppler-utils`、`tesseract-ocr`、`tesseract-ocr-eng`、`tesseract-ocr-chi-sim` 和 `util-linux`，并确保服务进程可使用临时目录。反向代理对 `POST /api/chat/attachments` 需允许 5 MiB 请求正文。
 
 `config.json` 的 `library` 配置组还可设置单账号容量 `account_quota_mib`（默认 256）、全站容量 `site_quota_mib`（默认 2048）、新条目保留秒数 `retention_seconds`（默认 600，设为 0 时由用户手动删除）和分享链接有效秒数 `share_ttl_seconds`（默认 600）。条目保存后会记录自己的清理时间，倒计时结束时停止访问并由服务清理。反向代理需允许 `POST /api/library/items` 的 8 MiB 请求正文，可参考 `nginx.conf.example`。
 
@@ -211,6 +215,9 @@ docker compose -f compose.standalone.yaml exec -T mysql \
 docker compose -f compose.standalone.yaml exec -T mysql \
   sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' \
   < backend/db/migrations/20261206-storage.sql
+docker compose -f compose.standalone.yaml exec -T mysql \
+  sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' \
+  < backend/db/migrations/20261206-chat-attachments.sql
 
 # 若此前在 .env 中固定了 CHAT_IMAGE_TAG，请同步更新为新版本标签
 docker compose -f compose.standalone.yaml pull server

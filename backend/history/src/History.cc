@@ -1,5 +1,6 @@
 #include "history/History.hpp"
 #include "GenerationState.hpp"
+#include "attachments/Catalog.hpp"
 #include "common/Crypto.hpp"
 #include <algorithm>
 #include <set>
@@ -11,6 +12,80 @@ namespace
 {
 const std::string conversation_columns = "id,user_id,title,current_message_id,created_at,updated_at,active_message_id";
 const std::string message_columns = "id,conversation_id,parent_id,role,state,content,reasoning,finish_reason,error,created_at,updated_at,generation_id,model_provider,model_name,reasoning_effort,reasoning_prefix_unsupported,sequence";
+
+void PopulateAttachments(db::MySql::Connection &connection, std::vector<Message> &messages)
+{
+  std::vector<MessageId> questions;
+  for (const auto &message : messages)
+    if (message.role == Role::User) questions.push_back(message.id);
+  auto files = attachments::ForMessages(connection, questions);
+  for (auto &message : messages)
+    if (auto found = files.find(message.id); found != files.end())
+      message.attachments = std::move(found->second);
+}
+
+void ReadAttachments(db::MySql::Connection &connection, Message &question)
+{
+  auto files = attachments::ForMessages(connection, {question.id});
+  if (auto found = files.find(question.id); found != files.end())
+    question.attachments = std::move(found->second);
+}
+
+void RequireImageSupport(bool supported)
+{
+  if (!supported) throw Error{ErrorCode::InvalidRequest, "当前模型无法直接读取图片，请切换模型或提取文字后发送。"};
+}
+
+bool HasImages(const Message &question)
+{
+  return std::any_of(question.attachments.begin(), question.attachments.end(), [](const auto &item) {
+    return item.mode == attachments::Mode::Image;
+  });
+}
+
+void ValidateAttachments(db::MySql::Connection &connection, UserId user, ConversationId conversation,
+                         std::vector<attachments::Selection> selections, bool supports_images)
+{
+  if (selections.size() > attachments::MaxPerMessage)
+    throw Error{ErrorCode::InvalidRequest, "每条消息最多添加四个附件。"};
+  std::sort(selections.begin(), selections.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
+  std::uint64_t previous = 0, text_bytes = 0, image_bytes = 0;
+  for (const auto &selection : selections)
+  {
+    if (selection.id == previous)
+      throw Error{ErrorCode::InvalidRequest, "同一附件只能添加一次。"};
+    previous = selection.id;
+    const auto stored = attachments::FindOwned(connection, user, selection.id, true);
+    if (!stored || (stored->conversation && *stored->conversation != conversation))
+      throw Error{ErrorCode::NotFound, "附件不存在、已过期或不在当前对话中。"};
+    if (selection.mode == attachments::Mode::Image)
+    {
+      RequireImageSupport(supports_images);
+      if (!attachments::IsImage(stored->item.mime_type))
+        throw Error{ErrorCode::InvalidRequest, "仅 PNG 和 JPEG 支持图片发送。"};
+      image_bytes += stored->item.size;
+    }
+    else
+    {
+      if (!stored->text_size)
+        throw Error{ErrorCode::InvalidRequest, "附件还没有可发送的正文，请先提取文字。"};
+      text_bytes += stored->text_size;
+    }
+  }
+  if (text_bytes > attachments::MaxTurnTextBytes)
+    throw Error{ErrorCode::InvalidRequest, "这条消息的附件正文合计超过 192 KiB，请分开询问。"};
+  if (image_bytes > attachments::MaxTurnImageBytes)
+    throw Error{ErrorCode::InvalidRequest, "这条消息的图片合计超过 12 MiB，请分开发送。"};
+}
+
+std::string MessageDigest(const std::string &content, const std::vector<attachments::Selection> &selections)
+{
+  if (selections.empty()) return crypto::Hash("message:" + content);
+  auto fingerprint = "attachment_message:" + std::to_string(content.size()) + ":" + content;
+  for (const auto &selection : selections)
+    fingerprint += ":" + std::to_string(selection.id) + ":" + attachments::ModeName(selection.mode);
+  return crypto::Hash(fingerprint);
+}
 }
 bool Message::CanContinue() const
 {
@@ -51,6 +126,7 @@ struct History::Impl
       messages.push_back(std::move(message));
     }
     std::reverse(messages.begin(), messages.end());
+    PopulateAttachments(connection, messages);
     return messages;
   }
   ConversationView View(db::MySql::Connection &connection, const Row &row)
@@ -111,7 +187,9 @@ struct History::Impl
     }
     auto answer = Read(connection, conversation, db::Number(request, 2));
     RestoreReplaySnapshot(answer, request_id, request);
-    return Turn{Read(connection, conversation, db::Number(request, 1)), std::move(answer), false};
+    auto question = Read(connection, conversation, db::Number(request, 1));
+    ReadAttachments(connection, question);
+    return Turn{std::move(question), std::move(answer), false};
   }
   void Remember(db::MySql::Connection &connection, ConversationId conversation,
                 const std::string &request_id, const std::string &hash, MessageId question, MessageId answer)
@@ -122,12 +200,12 @@ struct History::Impl
   }
   Turn Start(UserId user, ConversationId conversation, const std::string &request_id,
              const std::string &content, std::optional<MessageId> regenerate, const GenerationModel &model,
-             const AllowNewTurn &allow_new)
+             const AllowNewTurn &allow_new, const std::vector<attachments::Selection> &files, bool supports_images)
   {
     ValidateRequestId(request_id);
     if (!regenerate)
-      ValidateNewMessage(content);
-    auto hash = crypto::Hash(regenerate ? "regenerate:" + std::to_string(*regenerate) : "message:" + content);
+      ValidateNewMessage(content, !files.empty());
+    auto hash = regenerate ? crypto::Hash("regenerate:" + std::to_string(*regenerate)) : MessageDigest(content, files);
     auto connection = db::Take(mysql.Acquire());
     db::Take(connection.Begin());
     auto row = Owner(connection, user, conversation, true);
@@ -148,15 +226,23 @@ struct History::Impl
     {
       question = Read(connection, conversation, *regenerate);
       if (question.role != Role::User) throw Error{ErrorCode::InvalidRequest, "只能为用户问题重新生成回复。"};
+      ReadAttachments(connection, question);
+      if (HasImages(question)) RequireImageSupport(supports_images);
     }
     else if (previous_current && Read(connection, conversation, *previous_current).role != Role::Assistant)
       throw Error{ErrorCode::Conflict, "上一条消息还没有回复，请先重试。"};
+    ValidateAttachments(connection, user, conversation, files, supports_images);
     CheckAdmission(allow_new, model, hash, already_admitted);
     auto now = db::NowMs();
     if (!regenerate)
     {
       auto inserted = db::Take(connection.Execute("INSERT INTO messages(conversation_id,parent_id,role,state,content,reasoning,created_at,updated_at) VALUES(?,?,'user','completed',?,'',?,?)", {conversation, Id(previous_current), content, now, now}));
       question = Read(connection, conversation, inserted.insert_id);
+      if (!files.empty())
+      {
+        attachments::Bind(connection, conversation, question.id, files);
+        ReadAttachments(connection, question);
+      }
     }
     auto inserted = db::Take(connection.Execute(
         "INSERT INTO messages(conversation_id,parent_id,role,state,content,reasoning,created_at,updated_at,"
@@ -174,7 +260,7 @@ struct History::Impl
   }
   Turn Continue(UserId user, ConversationId conversation, MessageId message, const std::string &revision,
                 const std::string &request_id, const std::function<bool(const Message &)> &supports_prefix,
-                const AllowNewTurn &allow_new)
+                const AllowNewTurn &allow_new, const std::function<bool()> &supports_images)
   {
     ValidateRequestId(request_id);
     ValidateRequestId(revision);
@@ -194,6 +280,8 @@ struct History::Impl
     auto question = Read(connection, conversation, *answer.parent_id);
     if (question.role != Role::User)
       throw Error{ErrorCode::InvalidRequest, "此回复缺少原问题。"};
+    ReadAttachments(connection, question);
+    if (HasImages(question)) RequireImageSupport(supports_images && supports_images());
 
     CheckAdmission(allow_new, answer.generation_model, hash, already_admitted);
     if (answer.state == MessageState::Completed)
@@ -274,7 +362,11 @@ struct History::Impl
         "DELETE FROM turn_requests WHERE conversation_id=? AND request_id=?", {conversation, generation_id}));
     db::Take(connection.Execute("DELETE FROM messages WHERE conversation_id=? AND id=?", {conversation, message}));
     if (base.created_question)
+    {
+      if (!turn.user_message.attachments.empty())
+        attachments::ReleaseDrafts(connection, turn.user_message.id);
       db::Take(connection.Execute("DELETE FROM messages WHERE conversation_id=? AND id=?", {conversation, turn.user_message.id}));
+    }
     db::Take(connection.Execute(
         "UPDATE conversations SET current_message_id=?,active_message_id=NULL,generation_deadline=NULL,"
         "updated_at=CASE WHEN updated_at=? THEN ? ELSE updated_at END WHERE id=?",
@@ -468,6 +560,7 @@ Result<MessagePage> History::ListMessages(UserId user, ConversationId conversati
     for (std::size_t i = 0; i < std::min(limit, rows.values.size()); ++i) page.items.push_back(ReadMessage(rows.values[i]));
     if (rows.values.size() > limit) page.next_before = page.items.back().id;
     std::reverse(page.items.begin(), page.items.end());
+    PopulateAttachments(connection, page.items);
     return page;
   });
 }
@@ -482,17 +575,18 @@ Result<std::vector<Message>> History::Context(UserId user, ConversationId conver
 }
 Result<Turn> History::BeginTurn(UserId user, ConversationId conversation, const std::string &request,
                                 const std::string &content, const GenerationModel &model,
-                                const AllowNewTurn &allow_new)
-{ return Guard<Turn>([&] { return impl_->Start(user, conversation, request, content, std::nullopt, model, allow_new); }); }
+                                const AllowNewTurn &allow_new, const std::vector<attachments::Selection> &files,
+                                bool supports_images)
+{ return Guard<Turn>([&] { return impl_->Start(user, conversation, request, content, std::nullopt, model, allow_new, files, supports_images); }); }
 Result<Turn> History::Regenerate(UserId user, ConversationId conversation, MessageId question,
                                  const std::string &request, const GenerationModel &model,
-                                 const AllowNewTurn &allow_new)
-{ return Guard<Turn>([&] { return impl_->Start(user, conversation, request, "", question, model, allow_new); }); }
+                                 const AllowNewTurn &allow_new, bool supports_images)
+{ return Guard<Turn>([&] { return impl_->Start(user, conversation, request, "", question, model, allow_new, {}, supports_images); }); }
 Result<Turn> History::Continue(UserId user, ConversationId conversation, MessageId message,
                                const std::string &revision, const std::string &request,
                                const std::function<bool(const Message &)> &supports_prefix,
-                               const AllowNewTurn &allow_new)
-{ return Guard<Turn>([&] { return impl_->Continue(user, conversation, message, revision, request, supports_prefix, allow_new); }); }
+                               const AllowNewTurn &allow_new, const std::function<bool()> &supports_images)
+{ return Guard<Turn>([&] { return impl_->Continue(user, conversation, message, revision, request, supports_prefix, allow_new, supports_images); }); }
 Status History::RestoreUnadmittedTurn(const GenerationRef &generation, const Turn &turn)
 {
   return Guard<std::monostate>([&] {

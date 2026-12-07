@@ -306,6 +306,10 @@ components:
           items:
             type: string
             enum: [high, max]
+        supports_image_input:
+          type: boolean
+          const: true
+          description: 模型可直接读取原图时返回
     ModelsResponse:
       type: object
       additionalProperties: false
@@ -353,7 +357,7 @@ components:
     Message:
       type: object
       additionalProperties: false
-      required: [id, role, parent_id, state, content, reasoning, finish_reason, error, interrupted, truncated]
+      required: [id, role, parent_id, created_at, state, content, reasoning, finish_reason, error, interrupted, truncated]
       properties:
         id:
           type: string
@@ -363,6 +367,10 @@ components:
           enum: [user, assistant]
         parent_id:
           type: ["string", "null"]
+        created_at:
+          type: integer
+          format: int64
+          description: 消息创建时间（Unix 毫秒）
         state:
           type: string
           enum: [generating, completed, interrupted, failed]
@@ -390,6 +398,11 @@ components:
           description: 当前回复支持继续生成时返回的版本标识
         versions:
           $ref: "#/components/schemas/MessageVersions"
+        attachments:
+          type: array
+          maxItems: 4
+          items:
+            $ref: "#/components/schemas/ChatAttachment"
     ConversationViewResponse:
       type: object
       additionalProperties: false
@@ -406,7 +419,7 @@ components:
       additionalProperties: false
       required: [conversation_id, request_id]
       description: >-
-        发起新提问（`content`）、重新生成（`regenerate_message_id`）或继续生成
+        发起新提问（`content`、`attachments` 或两者同时提供）、重新生成（`regenerate_message_id`）或继续生成
         （`continue_message_id` + `continue_from`），三选一。
       properties:
         conversation_id:
@@ -427,6 +440,12 @@ components:
           enum: [high, max]
         content:
           type: string
+        attachments:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items:
+            $ref: "#/components/schemas/ChatAttachmentSelection"
         regenerate_message_id:
           type: string
           pattern: "^[1-9][0-9]*$"
@@ -435,15 +454,94 @@ components:
           pattern: "^[1-9][0-9]*$"
         continue_from:
           type: string
+      oneOf:
+        - required: [provider, model]
+          anyOf:
+            - required: [content]
+            - required: [attachments]
+          not:
+            anyOf:
+              - required: [regenerate_message_id]
+              - required: [continue_message_id]
+              - required: [continue_from]
+        - required: [provider, model, regenerate_message_id]
+          not:
+            anyOf:
+              - required: [content]
+              - required: [attachments]
+              - required: [continue_message_id]
+              - required: [continue_from]
+        - required: [continue_message_id, continue_from]
+          not:
+            anyOf:
+              - required: [content]
+              - required: [attachments]
+              - required: [regenerate_message_id]
+              - required: [provider]
+              - required: [model]
+              - required: [reasoning_effort]
+    ChatAttachmentId:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id:
+          type: string
+          pattern: "^[1-9][0-9]*$"
+    ChatAttachmentSelection:
+      type: object
+      additionalProperties: false
+      required: [id, mode]
+      properties:
+        id:
+          type: string
+          pattern: "^[1-9][0-9]*$"
+        mode:
+          type: string
+          enum: [text, image]
+    ChatAttachment:
+      type: object
+      additionalProperties: false
+      required: [id, name, mime_type, size, text_available]
+      properties:
+        id:
+          type: string
+          pattern: "^[1-9][0-9]*$"
+        name:
+          type: string
+        mime_type:
+          type: string
+          enum: [text/plain, application/pdf, image/png, image/jpeg]
+        size:
+          type: integer
+          minimum: 1
+          maximum: 5242880
+        text_available:
+          type: boolean
+        mode:
+          type: string
+          enum: [text, image]
+          description: 历史消息记录此附件的发送方式
+    ChatAttachmentResponse:
+      type: object
+      additionalProperties: false
+      required: [attachment]
+      properties:
+        attachment:
+          $ref: "#/components/schemas/ChatAttachment"
     ChatJsonResponse:
       type: object
       additionalProperties: false
-      required: [conversation_id, user_message_id, assistant_message_id, reply, reasoning, finish_reason, truncated]
+      required: [conversation_id, user_message_id, user_created_at, assistant_message_id, reply, reasoning, finish_reason, truncated]
       properties:
         conversation_id:
           type: string
         user_message_id:
           type: string
+        user_created_at:
+          type: integer
+          format: int64
+          description: 用户消息的发送时间（Unix 毫秒）
         assistant_message_id:
           type: string
         reply:
@@ -644,6 +742,36 @@ components:
         type: string
         const: nosniff
   responses:
+    ChatAttachmentInvalid:
+      description: 附件参数或请求体无效
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ChatAttachmentNotFound:
+      description: 附件不存在、已过期或不属于当前账号
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ChatAttachmentUnavailable:
+      description: 附件存储、提取工具或处理队列暂不可用
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ChatAttachmentTooLarge:
+      description: 文件、图片尺寸或提取后的内容超过限制
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ChatAttachmentUnreadable:
+      description: 文件无法解析或未识别到正文
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     LibraryInvalidRequest:
       description: 查询参数或请求体无效（`invalid_request`）
       content:
@@ -2047,7 +2175,7 @@ paths:
     get:
       tags: [Chat]
       operationId: listModels
-      summary: 查询当前站点的可用模型列表及支持的思考强度
+      summary: 查询可用模型及其思考强度、图像输入能力
       security:
         - sessionCookie: []
       parameters:
@@ -2270,7 +2398,7 @@ paths:
     post:
       tags: [Chat]
       operationId: deleteConversation
-      summary: 删除对话及其所有消息和幂等记录
+      summary: 删除对话及其消息、已发送附件和幂等记录
       security:
         - sessionCookie: []
       parameters:
@@ -2393,6 +2521,195 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/chat/attachments:
+    post:
+      tags: [Chat]
+      operationId: uploadChatAttachment
+      summary: 上传用于聊天的私有附件
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: name
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: request_id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{1,80}$"
+      requestBody:
+        required: true
+        description: 原始文件字节，上限 5 MiB
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "201":
+          description: 上传完成或返回已有上传
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatAttachmentResponse"
+        "400":
+          $ref: "#/components/responses/ChatAttachmentInvalid"
+        "401":
+          description: 未登录
+        "403":
+          description: 请求来源或 CSRF 校验失败
+        "409":
+          description: 上传标识冲突、登录会话变化或存储容量不足
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          $ref: "#/components/responses/ChatAttachmentTooLarge"
+        "415":
+          description: 文件格式不受支持
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ChatAttachmentUnreadable"
+        "503":
+          $ref: "#/components/responses/ChatAttachmentUnavailable"
+  /api/chat/attachments/content:
+    get:
+      tags: [Chat]
+      operationId: readChatAttachment
+      summary: 读取当前账号的聊天附件
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[1-9][0-9]*$"
+      responses:
+        "200":
+          description: 原始文件。图片可内联显示，其他类型以文件下载。
+          headers:
+            Content-Disposition:
+              $ref: "#/components/headers/LibraryContentDisposition"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/LibraryNoSniff"
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            text/plain:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/ChatAttachmentInvalid"
+        "401":
+          description: 未登录
+        "403":
+          description: 请求来源校验失败
+        "404":
+          $ref: "#/components/responses/ChatAttachmentNotFound"
+        "409":
+          description: 登录会话变化
+        "503":
+          $ref: "#/components/responses/ChatAttachmentUnavailable"
+  /api/chat/attachments/extract:
+    post:
+      tags: [Chat]
+      operationId: extractChatAttachmentText
+      summary: 提取截图或扫描 PDF 的文字
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatAttachmentId"
+      responses:
+        "200":
+          description: 正文可用，并保存提取结果供后续生成使用
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatAttachmentResponse"
+        "400":
+          $ref: "#/components/responses/ChatAttachmentInvalid"
+        "401":
+          description: 未登录
+        "403":
+          description: 请求来源或 CSRF 校验失败
+        "404":
+          $ref: "#/components/responses/ChatAttachmentNotFound"
+        "409":
+          description: 登录会话变化
+        "413":
+          $ref: "#/components/responses/ChatAttachmentTooLarge"
+        "422":
+          $ref: "#/components/responses/ChatAttachmentUnreadable"
+        "503":
+          $ref: "#/components/responses/ChatAttachmentUnavailable"
+  /api/chat/attachments/discard:
+    post:
+      tags: [Chat]
+      operationId: discardChatAttachment
+      summary: 丢弃当前账号未发送的附件
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfHeader"
+        - $ref: "#/components/parameters/SessionBindingHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatAttachmentId"
+      responses:
+        "200":
+          description: 附件已丢弃
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          $ref: "#/components/responses/ChatAttachmentInvalid"
+        "401":
+          description: 未登录
+        "403":
+          description: 请求来源或 CSRF 校验失败
+        "404":
+          $ref: "#/components/responses/ChatAttachmentNotFound"
+        "409":
+          description: 附件已随消息发送或登录会话变化
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ChatAttachmentUnavailable"
   /api/chat/stop:
     post:
       tags: [Chat]
@@ -2454,12 +2771,12 @@ paths:
             text/event-stream:
               schema:
                 type: string
-                description: Server-Sent Events 文本流
+                description: Server-Sent Events 文本流。`meta` 和 `done` 包含用户消息的发送时间 `user_created_at`（Unix 毫秒）。
             application/json:
               schema:
                 $ref: "#/components/schemas/ChatJsonResponse"
         "400":
-          description: 请求参数错误、未知模型或不支持的思考强度
+          description: 请求参数错误、附件无法以所选模式发送、未知模型或不支持的思考强度
           content:
             application/json:
               schema:
@@ -2471,7 +2788,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: 对话或目标消息不存在
+          description: 对话、目标消息或附件不可用
           content:
             application/json:
               schema:

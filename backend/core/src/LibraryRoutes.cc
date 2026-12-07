@@ -1,6 +1,6 @@
 #include "LibraryRoutes.hpp"
 
-#include "HttpSupport.hpp"
+#include "FileHttp.hpp"
 #include "auth/Auth.hpp"
 #include "db/src/Support.hpp"
 #include "http/HttpRouter.hpp"
@@ -17,51 +17,6 @@ namespace
 {
 using detail::Json;
 using Response = std::shared_ptr<HttpResponse>;
-
-int HexDigit(char digit)
-{
-  if (digit >= '0' && digit <= '9') return digit - '0';
-  if (digit >= 'a' && digit <= 'f') return digit - 'a' + 10;
-  if (digit >= 'A' && digit <= 'F') return digit - 'A' + 10;
-  return -1;
-}
-
-std::string DecodeQuery(const std::string &value)
-{
-  std::string decoded;
-  for (std::size_t i = 0; i < value.size(); ++i)
-  {
-    if (value[i] == '%')
-    {
-      if (i + 2 >= value.size()) throw std::invalid_argument("query");
-      const auto high = HexDigit(value[i + 1]);
-      const auto low = HexDigit(value[i + 2]);
-      if (high < 0 || low < 0) throw std::invalid_argument("query");
-      decoded.push_back(static_cast<char>(high * 16 + low));
-      i += 2;
-    }
-    else
-      decoded.push_back(value[i] == '+' ? ' ' : value[i]);
-  }
-  return decoded;
-}
-
-void ValidateUtf8(const std::string &value)
-{
-  Json(value).dump();
-}
-
-std::string UploadName(const Json &query)
-{
-  auto name = DecodeQuery(detail::String(query, "name"));
-  if (name.empty() || name.size() > 255 ||
-      std::any_of(name.begin(), name.end(), [](unsigned char byte) {
-        return byte < 32 || byte == 127 || byte == '/' || byte == '\\';
-      }))
-    throw std::invalid_argument("name");
-  ValidateUtf8(name);
-  return name;
-}
 
 std::string TextPreview(std::string_view text)
 {
@@ -129,31 +84,12 @@ library::SharedItem ReadShare(library::Library &library, auth::Auth &auth, const
   }
 }
 
-std::string Attachment(const std::string &name)
-{
-  constexpr std::string_view digits = "0123456789ABCDEF";
-  std::string encoded = "attachment; filename=\"download\"; filename*=UTF-8''";
-  for (const unsigned char byte : name)
-  {
-    if ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
-        (byte >= '0' && byte <= '9') || byte == '.' || byte == '_' || byte == '-' || byte == '~')
-      encoded.push_back(static_cast<char>(byte));
-    else
-    {
-      encoded.push_back('%');
-      encoded.push_back(digits[byte >> 4]);
-      encoded.push_back(digits[byte & 15]);
-    }
-  }
-  return encoded;
-}
-
 void ReplyContent(const Response &response, const library::Content &content)
 {
   response->SetHeader("X-Content-Type-Options", "nosniff");
   if (content.item.kind == "file")
   {
-    response->SetHeader("Content-Disposition", Attachment(content.item.name));
+    response->SetHeader("Content-Disposition", detail::DownloadDisposition(content.item.name));
     response->Reply("200 OK", content.bytes, "application/octet-stream");
   }
   else
@@ -234,9 +170,9 @@ void RegisterLibraryRoutes(HttpRouter &router, auth::Auth &auth, library::Librar
   router.Add("GET", "/api/library/items", route(Access::Authenticated,
       [&library](const auto &context, const auto &request, const auto &response) {
         const auto query = detail::Query(request, {"q", "before"});
-        const auto search = DecodeQuery(query.value("q", std::string{}));
+        const auto search = detail::DecodeQuery(query.value("q", std::string{}));
         if (search.size() > 255) throw std::invalid_argument("search");
-        ValidateUtf8(search);
+        detail::ValidateUtf8(search);
         std::optional<std::uint64_t> before;
         if (query.contains("before")) before = detail::Id(query, "before");
         const auto page = library.List(context.user_id, search, before);
@@ -259,14 +195,14 @@ void RegisterLibraryRoutes(HttpRouter &router, auth::Auth &auth, library::Librar
         if ((kind != "file" && kind != "text") || key.empty() || key.size() > 80 ||
             key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != key.npos)
           throw std::invalid_argument("item");
-        auto name = kind == "file" || query.contains("name") ? UploadName(query) : std::string{};
+        auto name = kind == "file" || query.contains("name") ? detail::UploadName(query) : std::string{};
         const auto size = request.body.size();
         if (size > (kind == "text" ? library::MaxTextBytes : library::MaxFileBytes))
           return detail::ReplyError(response, "413 Payload Too Large", "payload_too_large", "Library 条目超过大小上限。");
         if (kind == "text")
         {
           if (request.body.empty()) throw std::invalid_argument("text");
-          ValidateUtf8(request.body);
+          detail::ValidateUtf8(request.body);
           if (name.empty()) name = TextPreview(request.body);
         }
         const auto item = library.Create(context.user_id, kind, name, key, request.body);

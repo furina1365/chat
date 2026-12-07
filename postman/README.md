@@ -6,7 +6,7 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| [specs/chat.openapi.yaml](specs/chat.openapi.yaml) | 全部 43 个生产 HTTP 接口的 OpenAPI 3.1 机器可读契约定义 |
+| [specs/chat.openapi.yaml](specs/chat.openapi.yaml) | 49 个生产 HTTP 接口的 OpenAPI 3.1 定义 |
 | [collections/chat/](collections/chat/) | 常规全量 v3 集合（按请求拆分 YAML、代表性 Saved Examples、`pm.test` 断言） |
 | [collections/chat-turnstile/](collections/chat-turnstile/) | 人机验证与短期访问凭证专项 v3 集合（`auth.turnstile.enabled=true`） |
 | [environments/local.environment.yaml](environments/local.environment.yaml) | 开发者本机联调默认环境（不含任何密钥） |
@@ -15,7 +15,7 @@
 
 ## 覆盖范围
 
-后端共 46 个 `/api/*` 路由（43 个生产路由 + 3 个 `server.enable_test_routes=true` 测试路由），由两套独立 v3 集合实现 46/46 全量实测覆盖：
+两套 v3 集合覆盖 52 个 `/api/*` 路由，包括 49 个生产路由和 3 个由 `server.enable_test_routes` 开启的测试路由。
 
 ### `collections/chat/`（`auth.turnstile.enabled=false`）
 | 文件夹 | 覆盖范围 |
@@ -29,6 +29,7 @@
 | `07 修改密码、清理与退出全部设备` | 删除对话、改密撤销全部会话、退出全部设备、账号隔离与退出当前设备 |
 | `08 管理端接口与会话隔离` | 全部 6 个管理接口（登录/状态/退出/用户搜索分页/启停用户/强制下线）及管理 Cookie 与普通用户 Cookie 隔离 |
 | `09 资料库` | 账号隔离、文件与文本上传和下载、上传幂等、搜索与游标、条目保留期限、分享权限继承、访客读取与链接撤销 |
+| `10 聊天附件` | 私有文件上传、读取和丢弃，文本模式与图片模式、正文和原图上游校验、历史追问、跨账号隔离 |
 
 ### `collections/chat-turnstile/`（`auth.turnstile.enabled=true` + 模拟 Siteverify）
 | 文件夹 | 覆盖范围 |
@@ -39,7 +40,7 @@
 
 每次新增、修改或删除任意后端 HTTP 接口，必须在同一变更中同步更新以下四处并通过校验：
 1. 后端路由实现；
-2. [specs/chat.openapi.yaml](specs/chat.openapi.yaml)（43 个生产接口 Schema 与状态码）；
+2. [specs/chat.openapi.yaml](specs/chat.openapi.yaml)（49 个生产接口的 Schema 与状态码）；
 3. [collections/chat/](collections/chat/) 或 [collections/chat-turnstile/](collections/chat-turnstile/)（请求 YAML、`pm.test` 断言、以及该生产接口的代表性 Saved Example）；
 4. [../docs/api.md](../docs/api.md)。
 

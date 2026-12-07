@@ -22,6 +22,12 @@ response:
           {
             "provider": "deepseek",
             "model": "deepseek-v4-flash",
+            "reasoning_efforts": ["high", "max"],
+            "supports_image_input": true
+          },
+          {
+            "provider": "deepseek",
+            "model": "deepseek-v4-pro",
             "reasoning_efforts": ["high", "max"]
           }
         ]

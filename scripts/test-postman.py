@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import ExitStack, contextmanager
 import hashlib
 import http.server
@@ -71,6 +72,8 @@ class MockModelServer:
 
     def _build_server(self) -> http.server.ThreadingHTTPServer:
         parent = self
+        fixture = ROOT / "postman/fixtures/chat-attachment.png"
+        expected_image = "data:image/png;base64," + base64.b64encode(fixture.read_bytes()).decode("ascii")
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_args):
@@ -89,7 +92,20 @@ class MockModelServer:
 
                 messages = body.get("messages", [])
                 last_msg = messages[-1] if messages else {}
-                prompt = str(last_msg.get("content", ""))
+                content = last_msg.get("content", "")
+                prompt = content if isinstance(content, str) else " ".join(
+                    part.get("text", "") for part in content if part.get("type") == "text"
+                )
+                proof = "export const attachmentProof = 'postman-file-body-146';" in prompt
+                reply_text = "你好世界"
+                if isinstance(content, list):
+                    images = [part["image_url"]["url"] for part in content if part.get("type") == "image_url"]
+                    if images == [expected_image] and "请查看截图。" in prompt and proof:
+                        reply_text = "图片与文字已读取"
+                    elif images == [expected_image] and "再看一次截图。" in prompt:
+                        reply_text = "图片已读取"
+                elif proof and "请阅读并概述这些附件的主要内容。" in prompt:
+                    reply_text = "附件正文已读取"
                 is_continuation = self.path.endswith("/beta/chat/completions")
                 stream = bool(body.get("stream", False))
 
@@ -150,7 +166,7 @@ class MockModelServer:
                     if not stream:
                         reply = {
                             "choices": [{
-                                "message": {"content": "你好世界", "reasoning_content": "先整理思路。"},
+                                "message": {"content": reply_text, "reasoning_content": "先整理思路。"},
                                 "finish_reason": "stop",
                             }],
                             "usage": {"prompt_tokens": 10, "completion_tokens": 8, "total_tokens": 18},
@@ -159,7 +175,7 @@ class MockModelServer:
                         return
 
                     self._send_sse({"choices": [{"index": 0, "delta": {"reasoning_content": "先整理思路。"}, "finish_reason": None}]})
-                    for piece in ("你好", "世界"):
+                    for piece in (("你好", "世界") if reply_text == "你好世界" else (reply_text,)):
                         self._send_sse({"choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}]})
                         time.sleep(0.01)
                     self._send_sse({
@@ -486,6 +502,7 @@ def running_server(
             "api": "openai-completions",
             "base_url": f"http://{HOST}:{model_port}/v1",
             "model": "deepseek-v4-flash",
+            "supports_image_input": True,
             "max_output_tokens": 512,
             "temperature": None,
             "top_p": None,
@@ -497,6 +514,7 @@ def running_server(
             "max_sse_event_bytes": 262144,
             "api_key": "fixture-key",
         }]
+        config["models"].append({**config["models"][0], "model": "deepseek-v4-pro", "supports_image_input": False})
 
         config_path = tmp_path / "config.json"
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -527,7 +545,7 @@ def running_server(
 
 
 SUITE_EXPECTED_UPSTREAM_CALLS = {
-    "chat": 7,
+    "chat": 10,
     "turnstile": 2,
 }
 

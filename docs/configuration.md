@@ -200,7 +200,7 @@
 | `openai-responses` | `/responses` | 接收公开思考摘要 |
 | `anthropic-messages` | `/messages` | 接收 `thinking` 文本，不展示签名或加密字段 |
 
-> 思考内容单独持久化并在 UI 折叠展示，不会混入下一轮正文上下文。当前仅支持文字对话。
+思考内容单独持久化，界面可展开查看。发给模型的历史只包含对话正文和本轮引用的附件。
 
 ### 模型条目字段
 
@@ -229,7 +229,8 @@
 | `model` | 是 | — | 上游模型名称 |
 | `api` | 是 | — | `openai-completions` / `openai-responses` / `anthropic-messages` |
 | `base_url` | 是 | — | HTTP/HTTPS 根地址（含 `/v1` 等前缀，不可包含凭据、query 或 fragment） |
-| `api_key` | 是 | — | 上游认证密钥，仅保存在服务端；`GET /api/models` 返回 `provider`、`model` 和可用的 `reasoning_efforts` |
+| `api_key` | 是 | — | 上游认证密钥，仅保存在服务端 |
+| `supports_image_input` | 否 | 自动 | DeepSeek 官方地址上的 `deepseek-flash` 和两个兼容 Flash 名称默认支持图片。其他端点应在确认模型与协议支持图像输入后设置为 `true`。 |
 | `max_output_tokens` | 否 | `null`（Messages 默认 `4096`） | 正整数；`null` 或缺省时不发送（Anthropic Messages 协议必传，未设时自动用 `4096`） |
 | `temperature` | 否 | `null` | `0`–`2`（`anthropic-messages` 为 `0`–`1`，且不可与 `top_p` 同时设置） |
 | `top_p` | 否 | `null` | `0`–`1`；生成参数均由服务端托管，浏览器请求无法覆盖 |

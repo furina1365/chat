@@ -8,6 +8,10 @@ scripts:
   - type: afterResponse
     code: |-
       pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("流式发送时间在历史中一致", () => {
+        const { messages } = pm.response.json();
+        pm.expect(messages[messages.length - 2].created_at).to.eql(Number(pm.variables.get("last_stream_created_at")));
+      });
       pm.test("流式内容持久化", () => { const b=pm.response.json(),last=b.messages[b.messages.length-1]; pm.expect(b.messages).to.have.lengthOf(6); pm.expect(last.id).to.eql(pm.variables.get("last_stream_id")); pm.expect(last.content).to.eql(pm.variables.get("last_stream_text")); pm.expect(last.state).to.eql("completed"); });
     language: text/javascript
 settings:

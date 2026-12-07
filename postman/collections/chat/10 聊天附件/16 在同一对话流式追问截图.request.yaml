@@ -1,0 +1,37 @@
+$kind: http-request
+url: '{{base_url}}/api/chat'
+method: POST
+headers:
+  Cookie: '{{attachment_cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{attachment_conversation_a}}",
+      "request_id": "attachment_followup",
+      "provider": "deepseek",
+      "model": "deepseek-v4-flash",
+      "stream": true,
+      "attachments": [
+        {
+          "id": "{{attachment_image_id}}",
+          "mode": "image"
+        }
+      ],
+      "content": "再看一次截图。"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("追问再次将原图发给模型", () => {
+      pm.expect(pm.response.headers.get("Content-Type")).to.include("text/event-stream");
+      pm.expect(pm.response.text()).to.include("图片已读取");
+      pm.expect(pm.response.text()).to.include("event: done");
+    });
+settings:
+  disableCookies: true
+order: 16000

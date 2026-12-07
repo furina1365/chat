@@ -21,6 +21,10 @@ scripts:
   - type: afterResponse
     code: |-
       pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("包含原消息的发送时间", () => {
+        const sent = pm.response.json().user_created_at;
+        pm.expect(Number.isSafeInteger(sent) && sent > 0).to.eql(true);
+      });
       pm.test("完整 JSON 回复契约", () => { const b=pm.response.json(); pm.expect(b.conversation_id).to.eql(pm.variables.get("conversation_id")); [b.user_message_id,b.assistant_message_id].forEach(id=>pm.expect(id).to.match(/^[1-9][0-9]*$/)); pm.expect(b.reply).to.be.a("string").and.not.empty; pm.expect(b.reasoning).to.be.a("string"); pm.expect(b.finish_reason).to.be.oneOf(["stop","length","refusal","other"]); pm.expect(b.truncated).to.eql(b.finish_reason==="length"); });
       pm.variables.set('first_reply',JSON.stringify(pm.response.json())); pm.variables.set('first_assistant',pm.response.json().assistant_message_id); pm.variables.set('first_user',pm.response.json().user_message_id);
     language: text/javascript

@@ -1,7 +1,9 @@
 #pragma once
 #include "Api.hpp"
 #include "auth/Types.hpp"
+#include "db/Types.hpp"
 #include "history/Types.hpp"
+#include "library/FileStore.hpp"
 #include "notify/Notify.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -28,6 +30,28 @@ using Json = nlohmann::json;
 inline void ReplyError(const std::shared_ptr<HttpResponse> &response, const std::string &status,
                        const std::string &code, const std::string &message)
 { response->Reply(status, Json{{"code", code}, {"error", message}}.dump()); }
+inline void AttachmentError(const std::shared_ptr<HttpResponse> &response, const attachments::Error &error)
+{
+  switch (error.code)
+  {
+    case attachments::ErrorCode::NotFound:
+      return ReplyError(response, "404 Not Found", "attachment_not_found", error.message);
+    case attachments::ErrorCode::Conflict:
+      return ReplyError(response, "409 Conflict", "attachment_conflict", error.message);
+    case attachments::ErrorCode::UnsupportedFormat:
+      return ReplyError(response, "415 Unsupported Media Type", "attachment_format_unsupported", error.message);
+    case attachments::ErrorCode::TooLarge:
+      return ReplyError(response, "413 Payload Too Large", "attachment_too_large", error.message);
+    case attachments::ErrorCode::Unreadable:
+      return ReplyError(response, "422 Unprocessable Content", "attachment_unreadable", error.message);
+    case attachments::ErrorCode::NoText:
+      return ReplyError(response, "422 Unprocessable Content", "attachment_no_text", error.message);
+    case attachments::ErrorCode::Quota:
+      return ReplyError(response, "409 Conflict", "attachment_quota_exceeded", error.message);
+    case attachments::ErrorCode::Unavailable:
+      return ReplyError(response, "503 Service Unavailable", "attachment_unavailable", error.message);
+  }
+}
 inline bool PopulateServiceErrorEvent(notify::Event &event, const HttpRequest *request,
                                       notify::SourceLocation location, int http_status,
                                       const std::string &db_code, const std::string &sql_state,
@@ -270,11 +294,17 @@ inline Json Conversation(const history::Conversation &value)
           {"active_message_id", value.active_message_id ? Json(std::to_string(*value.active_message_id)) : Json(nullptr)},
           {"created_at", Millis(value.created_at)}, {"updated_at", Millis(value.updated_at)}};
 }
+inline Json Attachment(const attachments::Item &file)
+{
+  return {{"id", std::to_string(file.id)}, {"name", file.name}, {"mime_type", file.mime_type},
+          {"size", file.size}, {"text_available", file.text_available}};
+}
 inline Json Message(const history::Message &value)
 {
   auto state = value.state == history::MessageState::Completed ? "completed" : value.state == history::MessageState::Interrupted ? "interrupted" : value.state == history::MessageState::Failed ? "failed" : "generating";
   Json result = {{"id", std::to_string(value.id)}, {"role", value.role == history::Role::User ? "user" : "assistant"},
           {"parent_id", value.parent_id ? Json(std::to_string(*value.parent_id)) : Json(nullptr)},
+          {"created_at", Millis(value.created_at)},
           {"state", state}, {"content", value.content}, {"reasoning", value.reasoning}, {"finish_reason", value.finish_reason},
           {"error", value.error}, {"interrupted", value.state != history::MessageState::Completed},
           {"truncated", value.finish_reason == "length"}};
@@ -289,6 +319,17 @@ inline Json Message(const history::Message &value)
     result["versions"] = {{"index", value.versions->index}, {"total", value.versions->total},
         {"previous_id", value.versions->previous_id ? Json(std::to_string(*value.versions->previous_id)) : Json(nullptr)},
         {"next_id", value.versions->next_id ? Json(std::to_string(*value.versions->next_id)) : Json(nullptr)}};
+  if (!value.attachments.empty())
+  {
+    auto files = Json::array();
+    for (const auto &entry : value.attachments)
+    {
+      auto file = Attachment(entry.item);
+      file["mode"] = attachments::ModeName(entry.mode);
+      files.push_back(std::move(file));
+    }
+    result["attachments"] = std::move(files);
+  }
   return result;
 }
 inline Json ConversationView(const history::ConversationView &view)
@@ -360,6 +401,20 @@ template<class F> void Safely(const std::shared_ptr<HttpResponse> &response, F a
   try { action(); }
   catch (const auth::Error &error) { AuthError(response, error, notifications, request); }
   catch (const history::Error &error) { HistoryError(response, error, notifications, request); }
+  catch (const attachments::Error &error) { AttachmentError(response, error); }
+  catch (const library::StorageError &)
+  { AttachmentError(response, {attachments::ErrorCode::Unavailable, "暂时无法读取或保存附件。"}); }
+  catch (const db::Error &error)
+  {
+    if (notifications)
+    {
+      notify::Event event;
+      if (PopulateServiceErrorEvent(event, request, error.location, 503, db::FormatDbCode(error), error.sql_state,
+                                    error.origin, false, "http"))
+        notifications->Report(std::move(event));
+    }
+    ReplyError(response, "503 Service Unavailable", "unavailable", "数据服务暂不可用，请重试。");
+  }
   catch (const Json::exception &) { ReplyError(response, "400 Bad Request", "invalid_request", "请求参数无效。"); }
   catch (const std::invalid_argument &) { ReplyError(response, "400 Bad Request", "invalid_request", "请求参数无效。"); }
   catch (const std::out_of_range &) { ReplyError(response, "400 Bad Request", "invalid_request", "请求参数无效。"); }

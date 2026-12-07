@@ -44,7 +44,7 @@ async function longPaste(page) {
   assert.equal((await sent).postDataJSON().content, exact);
   await page.locator('#messages[aria-busy="false"] .assistant').waitFor();
   await page.reload();
-  assert.equal(await page.locator('#messages .user').textContent(), exact);
+  assert.equal(await page.locator('#messages .user-message-text').textContent(), exact);
 }
 
 async function recentHistory(page) {
