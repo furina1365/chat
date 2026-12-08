@@ -344,14 +344,14 @@ function loadAuthConfig(refresh = false): Promise<AuthConfig> {
   return authConfigRequest;
 }
 
-async function chatTurnstileToken(siteKey: string, signal: AbortSignal): Promise<string> {
+async function renewChatCredential(siteKey: string, signal: AbortSignal, entry: boolean) {
   signal.throwIfAborted();
   let turnstile: TurnstileApi | undefined;
   let widgetId: string | undefined;
   let timeout: number | undefined;
   let cancel: (() => void) | undefined;
   try {
-    return await new Promise<string>((resolve, reject) => {
+    const token = await new Promise<string>((resolve, reject) => {
       cancel = () => reject(signal.reason);
       signal.addEventListener('abort', cancel, { once: true });
       const timedOut = () => reject(new Error('人机验证超时，请重试。'));
@@ -361,9 +361,9 @@ async function chatTurnstileToken(siteKey: string, signal: AbortSignal): Promise
         turnstile = widget;
         widgetId = widget.render($('#chat-turnstile-widget'), {
           sitekey: siteKey, action: 'chat_credential', size: window.innerWidth < 360 ? 'compact' : 'flexible',
-          appearance: 'interaction-only', retry: 'never',
+          appearance: entry ? 'always' : 'interaction-only', retry: 'never',
           'before-interactive-callback': () => {
-            if (!signal.aborted) showChatVerification('请完成人机验证。');
+            if (!entry && !signal.aborted) showChatVerification('请完成人机验证。');
           },
           'refresh-expired': 'manual', 'refresh-timeout': 'manual', 'response-field': false,
           callback: resolve,
@@ -371,8 +371,12 @@ async function chatTurnstileToken(siteKey: string, signal: AbortSignal): Promise
           'expired-callback': () => reject(new Error('人机验证已过期，请重试。')),
           'timeout-callback': timedOut,
         });
+        if (entry) chatTurnstileStatus.textContent = '';
       }).catch(reject);
     });
+    signal.throwIfAborted();
+    if (!entry && !chatTurnstile.classList.contains('checking')) chatTurnstileStatus.textContent = '正在校验…';
+    return await api('/api/auth/chat-credential', { turnstile_token: token }, signal);
   } finally {
     clearTimeout(timeout);
     if (cancel) signal.removeEventListener('abort', cancel);
@@ -417,17 +421,14 @@ async function requestChatCredential(controller: AbortController, entry: boolean
 
   if (entry) {
     chatEntry.hidden = false;
-    showChatVerification('正在进行人机验证…');
+    showChatVerification('正在加载人机验证…');
   } else {
     chatTurnstile.classList.add('checking');
     chatTurnstile.setAttribute('aria-hidden', 'true');
     chatTurnstile.hidden = false;
     chatTurnstileRetry.hidden = true;
   }
-  const token = await chatTurnstileToken(status.site_key, signal);
-  signal.throwIfAborted();
-  if (!chatTurnstile.classList.contains('checking')) chatTurnstileStatus.textContent = '正在校验…';
-  const issued = await api('/api/auth/chat-credential', { turnstile_token: token }, signal);
+  const issued = await renewChatCredential(status.site_key, signal, entry);
   signal.throwIfAborted();
   scheduleChatCredentialCheck(issued.expires_in * 1000);
   chatCredentialUpdates?.postMessage(currentSessionId);
