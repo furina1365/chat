@@ -35,11 +35,14 @@ jobs:
 
       - name: Build Qt client
         run: |
-          cmake -S qt-client -B build-qt -DCMAKE_BUILD_TYPE=Release
+          cmake -S qt-client -B build-qt -DCMAKE_BUILD_TYPE=Release -DCHAT_QT_BUILD_TESTS=ON
           cmake --build build-qt --parallel 4
 
       - name: Smoke test the client executable
         run: QT_QPA_PLATFORM=offscreen ./build-qt/chat-qt --help
+
+      - name: Run Qt client regression tests
+        run: ctest --test-dir build-qt -L '^qt$' --no-tests=error --output-on-failure
 
       - name: Package Qt client
         env:
