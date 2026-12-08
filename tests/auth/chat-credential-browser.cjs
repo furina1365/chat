@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const { chromium } = require('playwright-core');
 
 const [url, executablePath, ttl, sessionUrl] = process.argv.slice(2);
@@ -18,6 +19,9 @@ function installTurnstileFixture() {
     render(container, options) {
       const widget = document.createElement('div');
       widget.id = crypto.randomUUID();
+      if (options.action === 'chat_credential') {
+        widget.style.width = options.size === 'compact' ? '150px' : 'max(100%, 300px)';
+      }
       if (options.action === 'chat_credential' && window.chatTestAutomaticVerification) {
         container.append(widget);
         queueMicrotask(() => options.callback(crypto.randomUUID()));
@@ -25,6 +29,10 @@ function installTurnstileFixture() {
       }
       if (options.action === 'chat_credential' && window.chatTestAwaitingInteraction) {
         widget.hidden = options.appearance === 'interaction-only';
+        widget.addEventListener('test-turnstile-interactive', () => {
+          widget.hidden = false;
+          options['before-interactive-callback']?.();
+        }, { once: true });
       } else {
         options['before-interactive-callback']?.();
       }
@@ -66,7 +74,7 @@ async function openPage(context, sdkBlocked = false, configure, waitForPrompt = 
     if (path === '/api/chat/stop') trace.stop.push(request.postDataJSON());
   });
   await configure?.(page);
-  await page.goto(url);
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
   if (waitForPrompt) await completeEntry(page);
   return { page, trace };
 }
@@ -90,6 +98,27 @@ async function idle(page) {
 
 function challenge(page, label = '通过测试验证') {
   return page.locator('#chat-turnstile').getByRole('button', { name: label, exact: true }).click();
+}
+
+async function withPendingCredentialPost(page, check, finish = (route) => route.continue()) {
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const endpoint = '**/api/auth/chat-credential';
+  const delayPost = async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await pending;
+    await finish(route);
+  };
+  await page.route(endpoint, delayPost);
+  try {
+    const submitted = page.waitForRequest((request) => request.method() === 'POST'
+      && new URL(request.url()).pathname === '/api/auth/chat-credential');
+    await Promise.all([submitted, challenge(page)]);
+    await check();
+  } finally {
+    release();
+    await page.unroute(endpoint, delayPost);
+  }
 }
 
 function status(page, pattern) {
@@ -148,20 +177,185 @@ async function entryBeforeChat(context) {
   const { page, trace } = await openPage(context, false, (tab) => tab.addInitScript(() => {
     window.chatTestAwaitingInteraction = true;
   }), false);
-  const widget = page.locator('#chat-entry #chat-turnstile-widget > div');
+  const entry = page.locator('#chat-entry');
+  const widget = entry.locator('#chat-turnstile-widget > div');
+  const notice = entry.locator('#chat-turnstile-status');
   await widget.waitFor({ state: 'attached', timeout: 2500 });
   assert.ok(await widget.isVisible(), 'Turnstile should be visible before it asks for interaction');
-  assert.equal(await page.locator('#chat-turnstile-status').textContent(), '');
   assert.equal(await page.locator('#prompt').isVisible(), false);
+  assert.equal(trace.signed, 0);
   assert.equal(trace.chat.length, 0);
-  await challenge(page);
-  await page.locator('#prompt:enabled').waitFor();
-  assert.equal(await page.locator('#chat-entry').isVisible(), false);
+  await widget.dispatchEvent('test-turnstile-interactive');
+  assert.equal(await notice.textContent(), '');
+  assert.equal(await notice.evaluate((element) => getComputedStyle(element).display), 'none');
+
+  await withPendingCredentialPost(page, async () => {
+    assert.ok(await widget.isVisible(), 'Turnstile should remain visible while credential issuance is pending');
+    assert.equal(await notice.textContent(), '');
+    assert.equal(await page.locator('#prompt').isVisible(), false);
+    assert.equal(trace.chat.length, 0);
+  });
+  await page.locator('#prompt:enabled:visible').waitFor();
+  await entry.waitFor({ state: 'hidden' });
+  await page.locator('#chat-turnstile-widget > div').waitFor({ state: 'detached' });
   await send(page, 'first message after entry verification');
   await reply(page);
   assert.equal(trace.chat.length, 1);
   assert.equal(trace.signed, 1);
   await page.close();
+}
+
+async function entryFitsNarrowViewport(context) {
+  const { page, trace } = await openPage(context, false,
+    (tab) => tab.setViewportSize({ width: 320, height: 640 }), false);
+  const container = page.locator('#chat-entry #chat-turnstile-widget');
+  const widget = container.locator('div').first();
+  await widget.waitFor();
+  const [widgetBox, containerBox] = await Promise.all([widget.boundingBox(), container.boundingBox()]);
+  assert.ok(widgetBox && containerBox);
+  assert.equal(widgetBox.width, 150, 'The narrow entry should render the compact Turnstile widget');
+  assert.ok(widgetBox.x >= containerBox.x && widgetBox.x + widgetBox.width <= containerBox.x + containerBox.width);
+  await completeEntry(page);
+  await send(page, 'first message on a narrow screen');
+  await reply(page);
+  assert.equal(trace.signed, 1);
+  assert.equal(trace.chat.length, 1);
+  await page.close();
+}
+
+async function entryLoadsAndVerifiesAutomatically(context) {
+  let releaseSdk;
+  const sdkReady = new Promise((resolve) => { releaseSdk = resolve; });
+  const { page, trace } = await openPage(context, false, async (tab) => {
+    await tab.addInitScript(() => { window.chatTestAutomaticVerification = true; });
+    await tab.route(SDK, async (route) => {
+      await sdkReady;
+      await route.fallback();
+    });
+  }, false);
+  const entry = page.locator('#chat-entry');
+  try {
+    await entry.getByText('正在加载人机验证…', { exact: true }).waitFor({ timeout: 5000 });
+    assert.equal(await entry.locator('#chat-turnstile-widget > div').count(), 0);
+    assert.equal(await page.locator('#prompt').isVisible(), false);
+    assert.equal(trace.signed, 0);
+  } finally {
+    releaseSdk();
+  }
+  await page.locator('#prompt:enabled:visible').waitFor({ timeout: 5000 });
+  await entry.waitFor({ state: 'hidden' });
+  assert.equal(trace.signed, 1);
+  await send(page, 'first message after automatic entry verification');
+  await reply(page);
+  assert.equal(trace.chat.length, 1);
+  await page.close();
+}
+
+async function entryRetriesCredentialStatus(context) {
+  const { page, trace } = await openPage(context, false, (tab) =>
+    tab.route('**/api/auth/chat-credential', (route) => route.abort(), { times: 1 }), false);
+  const entry = page.locator('#chat-entry');
+  const retry = entry.locator('#chat-turnstile-retry');
+  const verify = entry.getByRole('button', { name: '通过测试验证', exact: true });
+  await entry.getByText('无法连接服务，请重试。', { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await verify.isVisible(), false);
+  assert.equal(await page.locator('#prompt').isVisible(), false);
+  assert.equal(trace.signed, 0);
+  assert.equal(trace.chat.length, 0);
+
+  await retry.click();
+  await verify.waitFor();
+  assert.equal(await retry.isVisible(), false);
+  assert.equal(await page.locator('#prompt').isVisible(), false);
+  await completeEntry(page);
+  await send(page, 'first message after retrying the credential status check');
+  await reply(page);
+  assert.equal(trace.signed, 1);
+  assert.equal(trace.chat.length, 1);
+  await page.close();
+}
+
+async function entryRetriesVerification(context) {
+  const { page, trace } = await openPage(context, false, undefined, false);
+  const entry = page.locator('#chat-entry');
+  const widget = entry.locator('#chat-turnstile-widget > div');
+  const retry = entry.locator('#chat-turnstile-retry');
+  for (const [action, error, posts] of [
+    ['模拟验证超时', /人机验证超时/, 0],
+    ['模拟验证服务不可用', /验证服务暂不可用/, 1],
+  ]) {
+    await challenge(page, action);
+    await entry.getByText(error).waitFor();
+    await widget.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('#prompt').isVisible(), false);
+    assert.equal(trace.signed, posts);
+    assert.equal(trace.chat.length, 0);
+    await retry.click();
+    await widget.waitFor();
+    assert.equal(await retry.isVisible(), false);
+  }
+  await challenge(page);
+  await page.locator('#prompt:enabled:visible').waitFor();
+  await send(page, 'first message after retrying entry verification');
+  await reply(page);
+  assert.equal(trace.signed, 2);
+  assert.equal(trace.chat.length, 1);
+  await page.close();
+}
+
+async function entryRecoversAfterLostCredentialResponse(context) {
+  const { page, trace } = await openPage(context, false, undefined, false);
+  const entry = page.locator('#chat-entry');
+  const verify = entry.getByRole('button', { name: '通过测试验证', exact: true });
+  await verify.waitFor();
+  let issuanceStatus;
+  await page.route('**/api/auth/chat-credential', async (route) => {
+    const response = await route.fetch();
+    issuanceStatus = response.status();
+    await route.abort();
+  }, { times: 1 });
+  await verify.click();
+  await entry.getByText('无法连接服务，请重试。', { exact: true }).waitFor();
+  await verify.waitFor({ state: 'detached' });
+  assert.equal(issuanceStatus, 200);
+  assert.equal(await page.locator('#prompt').isVisible(), false);
+  assert.equal(trace.chat.length, 0);
+
+  const [credential] = await Promise.all([
+    page.waitForResponse((response) => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/api/auth/chat-credential'),
+    entry.locator('#chat-turnstile-retry').click(),
+  ]);
+  assert.equal(credential.status(), 200);
+  assert.ok((await credential.json()).remaining_generations > 0);
+  await page.locator('#prompt:enabled:visible').waitFor({ timeout: 5000 });
+  await entry.waitFor({ state: 'hidden' });
+  await send(page, 'first message after recovering the issued credential');
+  await reply(page);
+  assert.equal(trace.signed, 1);
+  assert.equal(trace.chat.length, 1);
+  await page.close();
+}
+
+async function entryUsesSharedCredentialWhileIssuanceIsPending(context) {
+  const first = await openPage(context, false, undefined, false);
+  const second = await openPage(context, false, undefined, false);
+  const entry = first.page.locator('#chat-entry');
+  const prompt = first.page.locator('#prompt:enabled:visible');
+  await withPendingCredentialPost(first.page, async () => {
+    await entry.waitFor();
+    assert.equal(await prompt.isVisible(), false);
+    await completeEntry(second.page);
+    await prompt.waitFor({ timeout: 3000 });
+    await entry.waitFor({ state: 'hidden' });
+    await first.page.locator('#chat-turnstile-widget > div').waitFor({ state: 'detached' });
+  }, (route) => route.abort());
+  await send(first.page, 'the other tab verified while this one was waiting');
+  await reply(first.page);
+  assert.equal(first.trace.signed, 1);
+  assert.equal(second.trace.signed, 1);
+  assert.equal(first.trace.chat.length, 1);
+  await Promise.all([first.page.close(), second.page.close()]);
 }
 
 async function entryReusesAnotherTabsRenewal(context) {
@@ -251,9 +445,17 @@ async function windowsAndDraft(context) {
   assert.equal(a.trace.signed, 1);
 
   const b = await openPage(context);
+  await b.page.evaluate(() => { window.chatTestAwaitingInteraction = true; });
   await send(b.page, 'second window');
   await reply(b.page);
-  await b.page.locator('#chat-verification-inline #chat-turnstile:visible').waitFor();
+  const inline = b.page.locator('#chat-verification-inline');
+  const widget = inline.locator('#chat-turnstile-widget > div');
+  await widget.waitFor({ state: 'attached' });
+  assert.equal(await widget.isVisible(), false, 'Automatic renewal should wait for Turnstile to request interaction');
+  assert.ok(await b.page.locator('#prompt:enabled').isVisible());
+  await widget.dispatchEvent('test-turnstile-interactive');
+  await inline.getByText('请完成人机验证。', { exact: true }).waitFor();
+  await inline.getByRole('button', { name: '通过测试验证', exact: true }).waitFor();
   assert.equal(b.trace.signed, 0);
   await b.page.reload();
   await b.page.locator('#chat-entry').waitFor();
@@ -487,6 +689,34 @@ async function expiryDuringStream(context, stop) {
   await page.close();
 }
 
+async function entryRechecksExpiredCredential(context) {
+  const { page, trace } = await openPage(context);
+  const statusUrl = new URL('api/auth/chat-credential', url).href;
+  const statusRequest = { headers: { 'X-Chat-Request': '1' } };
+  const active = await context.request.get(statusUrl, statusRequest);
+  assert.equal(active.status(), 200);
+  const { remaining_generations: remaining, expires_in_ms: expiresIn } = await active.json();
+  assert.ok(remaining > 0 && expiresIn > 0);
+  assert.equal(trace.chat.length, 0);
+
+  await delay(expiresIn + 100);
+  const expired = await context.request.get(statusUrl, statusRequest);
+  assert.equal(expired.status(), 200);
+  assert.equal((await expired.json()).remaining_generations, 0);
+  assert.equal(trace.signed, 1);
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const entry = page.locator('#chat-entry');
+  await entry.getByRole('button', { name: '通过测试验证', exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await page.locator('#prompt').isVisible(), false);
+  await completeEntry(page);
+  await send(page, 'first message after the previous credential expired');
+  await reply(page);
+  assert.equal(trace.signed, 2);
+  assert.equal(trace.chat.length, 1);
+  await page.close();
+}
+
 async function main() {
   const browser = await chromium.launch({ executablePath, headless: true });
   try {
@@ -521,6 +751,12 @@ async function main() {
       return;
     }
     await run(entryBeforeChat);
+    await run(entryFitsNarrowViewport);
+    await run(entryLoadsAndVerifiesAutomatically);
+    await run(entryRetriesCredentialStatus);
+    await run(entryRetriesVerification);
+    await run(entryRecoversAfterLostCredentialResponse);
+    await run(entryUsesSharedCredentialWhileIssuanceIsPending);
     await run(entryReusesAnotherTabsRenewal);
     await run(entryKeepsTheBrowserHistoryDestination);
     await run(sendWhileStatusIsStale);
@@ -532,7 +768,11 @@ async function main() {
     await run(retryAfterAdmissionRollback);
     await run(replyActions);
     await run(replayAfterLostResponse);
-    await Promise.all([run((context) => expiryDuringStream(context, false)), run((context) => expiryDuringStream(context, true))]);
+    await Promise.all([
+      run((context) => expiryDuringStream(context, false)),
+      run((context) => expiryDuringStream(context, true)),
+      run(entryRechecksExpiredCredential),
+    ]);
   } finally {
     await browser.close();
   }

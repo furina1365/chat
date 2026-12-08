@@ -12,7 +12,7 @@
 sudo apt install ./chat-qt-vX.Y.Z-linux-$(dpkg --print-architecture).deb
 ```
 
-安装后可从应用菜单打开 **Chat Qt**，也可以在终端运行 `chat-qt`。发往 `master` 的 PR 会在同样的两种架构上自动编译客户端并检查打包。
+安装后可从应用菜单打开 **Chat Qt**，也可以在终端运行 `chat-qt`。发往 `master` 的 PR 会在同样的两种架构上自动编译客户端、运行回归测试并检查打包。
 
 ## 构建与运行
 
@@ -31,6 +31,28 @@ cmake --build build-qt-client --parallel 4
 在 VS Code 中，把 `${workspaceFolder}/build-qt-client/compile_commands.json` 加入工作区的 `C_Cpp.default.compileCommands`，即可让 C++ 扩展读取 Qt 客户端的编译参数。后端的编译数据库可以保留在同一个数组中。
 
 在 Ubuntu 上运行 `cmake --install build-qt-client --prefix "$HOME/.local"`，即可从应用菜单打开 **Chat Qt**，并在 Dock 中显示 Chat 图标。桌面会话的 `PATH` 需要包含 `~/.local/bin`。
+
+## 运行测试
+
+启用 Qt Test 后，CTest 会以无窗口模式运行组件测试和 Qt 窗口集成测试。窗口用例连接本机模拟 HTTP 服务。
+
+```bash
+cmake -S qt-client -B build-qt-client -DCHAT_QT_BUILD_TESTS=ON
+cmake --build build-qt-client --parallel 4
+ctest --test-dir build-qt-client -L '^qt$' --output-on-failure
+```
+
+| CTest 分组 | 覆盖范围 |
+| --- | --- |
+| `qt.config`、`qt.sse` | 服务器地址、配置文件、会话失效判断，以及 UTF-8 拆包、长事件和终止边界 |
+| `qt.widgets`、`qt.transcript`、`qt.appearance` | 模型回退、历史排序、Markdown、思考区和主题持久化 |
+| `qt.chat_entry` | Turnstile 提示、登录失败重试、会话失效和重新登录 |
+| `qt.chat_history` | 模型恢复、分页去重、读取失败重试、改名、删除和跨对话草稿 |
+| `qt.chat_reply` | 流式显示、停止、重试、断流后恢复、回复版本、重新生成、续写和复制 |
+| `qt.composer`、`qt.account` | 输入法、换行、长度上限、模型选择，以及用量、用户名、密码、邮箱和设备会话 |
+| `qt.webengine` | 在 Qt WebEngine 中渲染公式和 SVG、高亮代码，并验证 HTML 预览脚本的页面与网络隔离 |
+
+用 `ctest --test-dir build-qt-client -R '^qt\.account$' --output-on-failure` 可以单跑账号组。
 
 ## 连接服务
 

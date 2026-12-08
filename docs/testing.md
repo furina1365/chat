@@ -362,6 +362,10 @@ NODE_PATH=/tmp/chat-browser-deps/node_modules \
 
 要验证 Nginx 重写 Host、HTTPS Cookie 和浏览器跨源预检，同一次配置加入 `-DCHAT_TEST_NGINX="$(command -v nginx)"`。用 `-R '^browser\.proxy_origin$'` 可单独运行。测试在独立目录和回环端口启动 Nginx。
 
+### Qt 桌面客户端
+
+使用 Qt 客户端的独立构建目录启用 `CHAT_QT_BUILD_TESTS`，通过 CTest 的 `qt` 标签运行组件测试和窗口集成测试。[分组和运行命令](../qt-client/README.md#运行测试)
+
 ### 资料库
 
 在完成两种网络后端的测试构建后，单独运行资料库集成用例。
