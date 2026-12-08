@@ -2,7 +2,7 @@ interface WidgetOptions {
   sitekey: string;
   action: string;
   size: 'flexible' | 'compact';
-  appearance?: 'interaction-only';
+  appearance?: 'always' | 'interaction-only';
   'before-interactive-callback'?: () => void;
   retry: 'never';
   'refresh-expired': 'manual';

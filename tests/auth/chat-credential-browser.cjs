@@ -23,7 +23,11 @@ function installTurnstileFixture() {
         queueMicrotask(() => options.callback(crypto.randomUUID()));
         return widget.id;
       }
-      options['before-interactive-callback']?.();
+      if (options.action === 'chat_credential' && window.chatTestAwaitingInteraction) {
+        widget.hidden = options.appearance === 'interaction-only';
+      } else {
+        options['before-interactive-callback']?.();
+      }
       for (const [label, action] of [
         ['通过测试验证', () => options.callback(`${options.action === 'chat_credential' ? '' : options.action + '-'}${crypto.randomUUID()}`)],
         ['模拟验证超时', options['timeout-callback']],
@@ -141,8 +145,13 @@ async function registerAndSend(context) {
 }
 
 async function entryBeforeChat(context) {
-  const { page, trace } = await openPage(context, false, undefined, false);
-  await page.locator('#chat-entry').waitFor({ timeout: 2500 });
+  const { page, trace } = await openPage(context, false, (tab) => tab.addInitScript(() => {
+    window.chatTestAwaitingInteraction = true;
+  }), false);
+  const widget = page.locator('#chat-entry #chat-turnstile-widget > div');
+  await widget.waitFor({ state: 'attached', timeout: 2500 });
+  assert.ok(await widget.isVisible(), 'Turnstile should be visible before it asks for interaction');
+  assert.equal(await page.locator('#chat-turnstile-status').textContent(), '');
   assert.equal(await page.locator('#prompt').isVisible(), false);
   assert.equal(trace.chat.length, 0);
   await challenge(page);

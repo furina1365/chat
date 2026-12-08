@@ -1816,14 +1816,14 @@
     }));
     return authConfigRequest;
   }
-  async function chatTurnstileToken(siteKey, signal) {
+  async function renewChatCredential(siteKey, signal, entry) {
     signal.throwIfAborted();
     let turnstile;
     let widgetId;
     let timeout;
     let cancel;
     try {
-      return await new Promise((resolve, reject) => {
+      const token = await new Promise((resolve, reject) => {
         cancel = () => reject(signal.reason);
         signal.addEventListener("abort", cancel, { once: true });
         const timedOut = () => reject(new Error("\u4EBA\u673A\u9A8C\u8BC1\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002"));
@@ -1835,10 +1835,10 @@
             sitekey: siteKey,
             action: "chat_credential",
             size: window.innerWidth < 360 ? "compact" : "flexible",
-            appearance: "interaction-only",
+            appearance: entry ? "always" : "interaction-only",
             retry: "never",
             "before-interactive-callback": () => {
-              if (!signal.aborted) showChatVerification("\u8BF7\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002");
+              if (!entry && !signal.aborted) showChatVerification("\u8BF7\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002");
             },
             "refresh-expired": "manual",
             "refresh-timeout": "manual",
@@ -1851,8 +1851,12 @@
             "expired-callback": () => reject(new Error("\u4EBA\u673A\u9A8C\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5\u3002")),
             "timeout-callback": timedOut
           });
+          if (entry) chatTurnstileStatus.textContent = "";
         }).catch(reject);
       });
+      signal.throwIfAborted();
+      if (!entry && !chatTurnstile.classList.contains("checking")) chatTurnstileStatus.textContent = "\u6B63\u5728\u6821\u9A8C\u2026";
+      return await api("/api/auth/chat-credential", { turnstile_token: token }, signal);
     } finally {
       clearTimeout(timeout);
       if (cancel) signal.removeEventListener("abort", cancel);
@@ -1891,17 +1895,14 @@
     if (chatVerification?.controller === controller) chatVerification.renewing = true;
     if (entry) {
       chatEntry.hidden = false;
-      showChatVerification("\u6B63\u5728\u8FDB\u884C\u4EBA\u673A\u9A8C\u8BC1\u2026");
+      showChatVerification("\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026");
     } else {
       chatTurnstile.classList.add("checking");
       chatTurnstile.setAttribute("aria-hidden", "true");
       chatTurnstile.hidden = false;
       chatTurnstileRetry.hidden = true;
     }
-    const token = await chatTurnstileToken(status2.site_key, signal);
-    signal.throwIfAborted();
-    if (!chatTurnstile.classList.contains("checking")) chatTurnstileStatus.textContent = "\u6B63\u5728\u6821\u9A8C\u2026";
-    const issued = await api("/api/auth/chat-credential", { turnstile_token: token }, signal);
+    const issued = await renewChatCredential(status2.site_key, signal, entry);
     signal.throwIfAborted();
     scheduleChatCredentialCheck(issued.expires_in * 1e3);
     chatCredentialUpdates?.postMessage(currentSessionId);
