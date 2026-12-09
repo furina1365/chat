@@ -263,6 +263,10 @@ export function bindLibrary(apiBase: string, onSessionFailure: (code?: string) =
   const dropzone = $('#library-dropzone');
   const textDialog = $<HTMLDialogElement>('#library-text-dialog');
   const textForm = $<HTMLFormElement>('#library-text-form');
+  const previewDialog = $<HTMLDialogElement>('#library-preview-dialog');
+  const previewTitle = $('#library-preview-title');
+  const previewStatus = $('#library-preview-status');
+  const previewContent = $('#library-preview-content');
   const permissionDialog = $<HTMLDialogElement>('#library-permission-dialog');
   const permissionForm = $<HTMLFormElement>('#library-permission-form');
   const permissionAccess = $<HTMLSelectElement>('#library-permission-access');
@@ -287,6 +291,7 @@ export function bindLibrary(apiBase: string, onSessionFailure: (code?: string) =
   let session: LibrarySession | undefined;
   let limits: Pick<LibraryList, 'max_file_bytes' | 'max_text_bytes'> | undefined;
   let listRequest: AbortController | undefined;
+  let previewRequest: AbortController | undefined;
   let searchTimer: number | undefined;
   let next: string | null = null;
   let listLength = 0;
@@ -362,12 +367,48 @@ export function bindLibrary(apiBase: string, onSessionFailure: (code?: string) =
     }
   }
 
+  function clearPreview() {
+    previewRequest?.abort();
+    previewRequest = undefined;
+    previewTitle.textContent = '';
+    previewStatus.textContent = '';
+    previewContent.textContent = '';
+    previewContent.hidden = true;
+  }
+
+  async function previewText(item: LibraryItem) {
+    const owner = session;
+    if (!owner || page.hidden || previewDialog.open) return;
+    clearPreview();
+    const controller = new AbortController();
+    previewRequest = controller;
+    previewTitle.textContent = item.name;
+    previewStatus.textContent = '正在加载…';
+    previewDialog.showModal();
+    try {
+      const response = await ownerRequest(owner, `/api/library/content?id=${item.id}`, undefined, controller.signal);
+      const text = await readText(response);
+      if (previewRequest !== controller || !previewDialog.open) return;
+      previewContent.textContent = text;
+      previewContent.hidden = false;
+      previewContent.scrollTop = 0;
+      previewStatus.textContent = '';
+    } catch (error) {
+      if (previewRequest === controller && previewDialog.open) reportError(owner, error, previewStatus);
+    }
+  }
+
   function displayItem(item: LibraryItem) {
     const row = document.createElement('li');
     const description = document.createElement('div');
     description.className = 'library-item-description';
-    const name = document.createElement('strong');
-    name.textContent = item.name;
+    const expiresAt = item.expires_at;
+    const hasExpired = () => typeof expiresAt === 'number' && expiresAt <= listNow();
+    const name = item.kind === 'text'
+      ? libraryButton(item.name, 'library-item-preview', () => { if (!hasExpired()) void previewText(item); })
+      : document.createElement('strong');
+    if (name instanceof HTMLButtonElement) name.setAttribute('aria-haspopup', 'dialog');
+    else name.textContent = item.name;
     name.title = item.name;
     const metadata = document.createElement('span');
     metadata.className = 'library-muted';
@@ -378,8 +419,6 @@ export function bindLibrary(apiBase: string, onSessionFailure: (code?: string) =
     info.append(itemIcon(item.kind), description);
     const actions = document.createElement('div');
     actions.className = 'library-item-actions';
-    const expiresAt = item.expires_at;
-    const hasExpired = () => typeof expiresAt === 'number' && expiresAt <= listNow();
     const lifetime = document.createElement('div');
     lifetime.className = 'library-item-lifetime';
     const timeLabel = document.createElement('span');
@@ -918,6 +957,8 @@ export function bindLibrary(apiBase: string, onSessionFailure: (code?: string) =
     textDialog.close();
     textForm.reset();
     $('#library-text-status').textContent = '';
+    previewDialog.close();
+    clearPreview();
     pdfOpening = undefined;
     tools?.closeLibraryPdf();
     dragDepth = 0;
@@ -982,9 +1023,10 @@ export function bindLibrary(apiBase: string, onSessionFailure: (code?: string) =
   });
   retryList.addEventListener('click', () => void loadItems());
   more.addEventListener('click', () => void loadItems(true));
-  for (const dialog of [textDialog, shareDialog, deleteDialog, permissionDialog]) {
+  for (const dialog of [textDialog, previewDialog, shareDialog, deleteDialog, permissionDialog]) {
     dialog.querySelector('[data-library-close]')?.addEventListener('click', () => dialog.close());
   }
+  previewDialog.addEventListener('close', () => { if (!previewDialog.open) clearPreview(); });
   $('#library-save-text').addEventListener('click', () => {
     $('#library-text-status').textContent = '';
     textDialog.showModal();

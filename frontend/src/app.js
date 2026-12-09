@@ -508,6 +508,10 @@
     const dropzone = $("#library-dropzone");
     const textDialog = $("#library-text-dialog");
     const textForm = $("#library-text-form");
+    const previewDialog = $("#library-preview-dialog");
+    const previewTitle = $("#library-preview-title");
+    const previewStatus = $("#library-preview-status");
+    const previewContent = $("#library-preview-content");
     const permissionDialog = $("#library-permission-dialog");
     const permissionForm = $("#library-permission-form");
     const permissionAccess = $("#library-permission-access");
@@ -532,6 +536,7 @@
     let session;
     let limits;
     let listRequest;
+    let previewRequest;
     let searchTimer;
     let next = null;
     let listLength = 0;
@@ -605,12 +610,46 @@
         button2.disabled = hasExpired();
       }
     }
+    function clearPreview() {
+      previewRequest?.abort();
+      previewRequest = void 0;
+      previewTitle.textContent = "";
+      previewStatus.textContent = "";
+      previewContent.textContent = "";
+      previewContent.hidden = true;
+    }
+    async function previewText(item) {
+      const owner = session;
+      if (!owner || page.hidden || previewDialog.open) return;
+      clearPreview();
+      const controller = new AbortController();
+      previewRequest = controller;
+      previewTitle.textContent = item.name;
+      previewStatus.textContent = "\u6B63\u5728\u52A0\u8F7D\u2026";
+      previewDialog.showModal();
+      try {
+        const response = await ownerRequest(owner, `/api/library/content?id=${item.id}`, void 0, controller.signal);
+        const text = await readText(response);
+        if (previewRequest !== controller || !previewDialog.open) return;
+        previewContent.textContent = text;
+        previewContent.hidden = false;
+        previewContent.scrollTop = 0;
+        previewStatus.textContent = "";
+      } catch (error) {
+        if (previewRequest === controller && previewDialog.open) reportError(owner, error, previewStatus);
+      }
+    }
     function displayItem(item) {
       const row = document.createElement("li");
       const description = document.createElement("div");
       description.className = "library-item-description";
-      const name = document.createElement("strong");
-      name.textContent = item.name;
+      const expiresAt = item.expires_at;
+      const hasExpired = () => typeof expiresAt === "number" && expiresAt <= listNow();
+      const name = item.kind === "text" ? libraryButton(item.name, "library-item-preview", () => {
+        if (!hasExpired()) void previewText(item);
+      }) : document.createElement("strong");
+      if (name instanceof HTMLButtonElement) name.setAttribute("aria-haspopup", "dialog");
+      else name.textContent = item.name;
       name.title = item.name;
       const metadata = document.createElement("span");
       metadata.className = "library-muted";
@@ -621,8 +660,6 @@
       info.append(itemIcon(item.kind), description);
       const actions = document.createElement("div");
       actions.className = "library-item-actions";
-      const expiresAt = item.expires_at;
-      const hasExpired = () => typeof expiresAt === "number" && expiresAt <= listNow();
       const lifetime = document.createElement("div");
       lifetime.className = "library-item-lifetime";
       const timeLabel = document.createElement("span");
@@ -1143,6 +1180,8 @@
       textDialog.close();
       textForm.reset();
       $("#library-text-status").textContent = "";
+      previewDialog.close();
+      clearPreview();
       pdfOpening = void 0;
       tools?.closeLibraryPdf();
       dragDepth = 0;
@@ -1205,9 +1244,12 @@
     });
     retryList.addEventListener("click", () => void loadItems());
     more.addEventListener("click", () => void loadItems(true));
-    for (const dialog of [textDialog, shareDialog, deleteDialog2, permissionDialog]) {
+    for (const dialog of [textDialog, previewDialog, shareDialog, deleteDialog2, permissionDialog]) {
       dialog.querySelector("[data-library-close]")?.addEventListener("click", () => dialog.close());
     }
+    previewDialog.addEventListener("close", () => {
+      if (!previewDialog.open) clearPreview();
+    });
     $("#library-save-text").addEventListener("click", () => {
       $("#library-text-status").textContent = "";
       textDialog.showModal();

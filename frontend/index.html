@@ -8,7 +8,7 @@
   <title>Chat · 新对话</title>
   <link rel="icon" href="/favicon.svg?v=1823e183fa" type="image/svg+xml">
   <link rel="stylesheet" href="/vendor/katex.css?v=864f909fc1">
-  <link rel="stylesheet" href="/src/styles.css?v=c86d88fc3f">
+  <link rel="stylesheet" href="/src/styles.css?v=cd5fd7fa75">
   <link rel="stylesheet" href="/src/library-tools.css?v=3c174c6e9d">
 </head>
 
@@ -632,6 +632,18 @@
       </div>
     </form>
   </dialog>
+  <dialog class="auth-dialog library-dialog library-preview-dialog" id="library-preview-dialog" aria-labelledby="library-preview-title">
+    <div class="auth-card account-form">
+      <div class="auth-header-row">
+        <h2 class="library-dialog-name" id="library-preview-title"></h2>
+        <button class="icon-button" type="button" data-library-close aria-label="关闭" title="关闭" autofocus>
+          <svg aria-hidden="true"><use href="#icon-close" /></svg>
+        </button>
+      </div>
+      <p class="library-status" id="library-preview-status" role="status"></p>
+      <pre class="library-preview-content" id="library-preview-content" tabindex="0" aria-label="文本内容" hidden></pre>
+    </div>
+  </dialog>
   <dialog class="auth-dialog library-dialog" id="library-permission-dialog" aria-labelledby="library-permission-title">
     <form class="auth-card account-form" id="library-permission-form">
       <h2 id="library-permission-title">权限设置</h2>
@@ -693,7 +705,7 @@
     </form>
   </dialog>
   <script src="/vendor/markdown.js?v=fcb50a5e87"></script>
-  <script src="/src/app.js?v=aafd4f4f2c"></script>
+  <script src="/src/app.js?v=327292aff9"></script>
 </body>
 
 </html>

@@ -44,6 +44,25 @@ async function saveText(page) {
   await item(page, textName).waitFor();
 }
 
+async function previewText(page, closeWithEscape = false) {
+  const search = page.getByRole('searchbox');
+  await search.fill(textName);
+  const title = item(page, textName).getByRole('button', { name: textName, exact: true });
+  const dialog = page.getByRole('dialog', { name: textName, exact: true });
+  await title.click({ timeout: 3000 });
+  const content = dialog.locator('pre');
+  await content.waitFor();
+  assert.equal(await content.textContent(), exactText);
+  assert.equal(await content.locator('b').count(), 0);
+  assert.equal(await content.evaluate((element) => getComputedStyle(element).whiteSpace), 'pre-wrap');
+  if (closeWithEscape) await page.keyboard.press('Escape');
+  else await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await title.evaluate((element) => document.activeElement === element), true);
+  assert.equal(await search.inputValue(), textName);
+  await search.fill('');
+}
+
 async function openShareEditor(page, name) {
   await item(page, name).getByRole('button', { name: '分享', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '分享', exact: true });
@@ -466,7 +485,9 @@ async function browserLibrary() {
     args: ['--no-sandbox', '--no-proxy-server', '--host-resolver-rules=MAP library.test 127.0.0.1'],
   });
   try {
-    const desktop = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+    const desktop = await browser.newContext({
+      viewport: { width: 1180, height: 780 }, permissions: ['clipboard-read', 'clipboard-write'],
+    });
     const switching = await desktop.newPage();
     await openLogin(switching);
     const page = await desktop.newPage();
@@ -478,6 +499,7 @@ async function browserLibrary() {
     await setDefaultAccess(page, 'public', 'owner');
     await savePdfAfterFailure(page);
     await saveText(page);
+    await previewText(page, true);
     await item(page, textName).getByRole('button', { name: '复制文本', exact: true }).click();
     await page.getByRole('status').getByText('已复制文本。', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), exactText);
@@ -508,6 +530,7 @@ async function browserLibrary() {
     await openLogin(receiving);
     await login(receiving, first);
     await openLibrary(receiving);
+    await previewText(receiving);
     await receiving.getByRole('searchbox').fill('空文件');
     await item(receiving, '空文件.bin').waitFor();
     await item(receiving, '空文件.bin').getByText('剩余时间', { exact: true }).waitFor();
