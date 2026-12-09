@@ -8,7 +8,7 @@
   <title>Chat · 新对话</title>
   <link rel="icon" href="/favicon.svg?v=1823e183fa" type="image/svg+xml">
   <link rel="stylesheet" href="/vendor/katex.css?v=864f909fc1">
-  <link rel="stylesheet" href="/src/styles.css?v=cd5fd7fa75">
+  <link rel="stylesheet" href="/src/styles.css?v=edcbf2d0bc">
   <link rel="stylesheet" href="/src/library-tools.css?v=3c174c6e9d">
 </head>
 
@@ -355,7 +355,7 @@
           </button>
         </div>
       </header>
-      <div class="conversation-scroll" id="conversation-scroll">
+      <div class="conversation-scroll" id="conversation-scroll" tabindex="-1">
         <section class="welcome" id="welcome">
           <div class="welcome-heading">
             <span class="brand-mark welcome-mark" aria-hidden="true"><svg><use href="#icon-brand" /></svg></span>
@@ -365,6 +365,10 @@
         <section class="messages" id="messages" aria-label="对话消息" aria-busy="false"></section>
       </div>
       <div class="composer-area">
+        <button class="jump-to-latest" id="jump-to-latest" type="button" aria-controls="conversation-scroll" hidden>
+          <svg aria-hidden="true"><use href="#icon-chevron-down" /></svg>
+          跳到最新
+        </button>
         <div id="chat-verification-inline" class="chat-verification-inline">
           <div id="chat-turnstile" class="chat-verification" hidden>
             <p id="chat-turnstile-status" class="field-hint" role="status"></p>
@@ -705,7 +709,7 @@
     </form>
   </dialog>
   <script src="/vendor/markdown.js?v=fcb50a5e87"></script>
-  <script src="/src/app.js?v=327292aff9"></script>
+  <script src="/src/app.js?v=13e2cb2031"></script>
 </body>
 
 </html>
