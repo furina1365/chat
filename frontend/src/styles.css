@@ -3959,7 +3959,8 @@ html[data-theme="dark"] .auth-dialog::backdrop {
   gap: 3px;
 }
 
-.library-item-description strong {
+.library-item-description strong,
+.library-item-preview {
   min-width: 0;
   overflow: hidden;
   color: var(--text);
@@ -3967,6 +3968,20 @@ html[data-theme="dark"] .auth-dialog::backdrop {
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.library-item-preview {
+  justify-self: start;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  text-align: start;
+}
+
+.library-item-preview:hover {
+  text-decoration: underline;
 }
 
 .library-item-description progress {
@@ -4003,6 +4018,27 @@ html[data-theme="dark"] .auth-dialog::backdrop {
 .library-receiver-content h1 {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.library-preview-dialog {
+  width: min(calc(100% - 24px), 640px);
+}
+
+.library-preview-content {
+  max-height: min(55dvh, 36rem);
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  font: 14px/1.6 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#library-preview-status:empty {
+  display: none;
 }
 
 .library-share-content {
