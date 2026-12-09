@@ -1596,6 +1596,8 @@
   var streamFrame = null;
   var streamElement = null;
   var scrollArea = $("#conversation-scroll");
+  var jumpToLatestButton = $("#jump-to-latest");
+  var latestReply;
   var pending = /* @__PURE__ */ new Map();
   var pendingSends = /* @__PURE__ */ new Map();
   var pendingReplyActions = /* @__PURE__ */ new Map();
@@ -3664,6 +3666,7 @@
       turnElements.push(fallbackTurn);
     }
     syncChildren(messagesElement, turnElements);
+    trackLatestReply();
   }
   function renderPendingReply() {
     const nextStream = buildStreamElement();
@@ -3673,6 +3676,7 @@
     if (nextStream.parentElement !== target || target.lastElementChild !== nextStream) {
       target.append(nextStream);
     }
+    trackLatestReply();
   }
   function updateComposer() {
     const conversation = currentConversation();
@@ -3786,6 +3790,34 @@
   }
   if (typeof ResizeObserver !== "undefined") {
     new ResizeObserver(() => syncTurnMinHeight()).observe(scrollArea);
+  }
+  var latestReplyResize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateJumpToLatest) : void 0;
+  latestReplyResize?.observe(scrollArea);
+  latestReplyResize?.observe(messagesElement);
+  scrollArea.addEventListener("scroll", updateJumpToLatest, { passive: true });
+  jumpToLatestButton.addEventListener("click", () => {
+    const distance = latestReplyDistance();
+    if (distance <= 0) return;
+    const padding = parseFloat(getComputedStyle(messagesElement).paddingBottom) || 0;
+    scrollArea.focus({ preventScroll: true });
+    scrollArea.scrollBy({ top: distance + padding, behavior: "auto" });
+  });
+  function trackLatestReply() {
+    const last = messagesElement.lastElementChild?.lastElementChild;
+    const reply = last?.classList.contains("assistant") ? last : void 0;
+    if (latestReply === reply) return;
+    if (latestReply) latestReplyResize?.unobserve(latestReply);
+    latestReply = reply;
+    if (reply) latestReplyResize?.observe(reply);
+    updateJumpToLatest();
+  }
+  function latestReplyDistance() {
+    if (!latestReply || !scrollArea.clientHeight) return 0;
+    const viewportBottom = scrollArea.getBoundingClientRect().top + scrollArea.clientHeight;
+    return latestReply.getBoundingClientRect().bottom - viewportBottom;
+  }
+  function updateJumpToLatest() {
+    jumpToLatestButton.hidden = latestReplyDistance() <= 2;
   }
   function scrollToEnd(target = scrollArea) {
     target.scrollTo({ top: target.scrollHeight, behavior: "instant" });

@@ -1576,9 +1576,34 @@ html[data-theme="dark"] .message-content .hljs-type { color: #fde047; }
 
 .composer-area {
   flex-shrink: 0;
+  position: relative;
   width: min(calc(100% - 32px), 760px);
   margin: 0 auto;
   padding: 6px 0 max(12px, env(safe-area-inset-bottom));
+}
+
+.jump-to-latest {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 14px 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.jump-to-latest:hover {
+  background: var(--surface-hover);
 }
 
 .composer-box {

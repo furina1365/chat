@@ -118,25 +118,52 @@ async function main() {
     assert.equal(historyScroll.activeTurns, 0, 'finished history load should not add artificial bottom spacer');
     assert.ok(historyScroll.nearBottom <= 5, `expected historical open to sit at bottom, got ${JSON.stringify(historyScroll)}`);
 
-    // 5. Mobile 390x844 turn anchor & steady viewport check
-    const mobile = await context.newPage({ viewport: { width: 390, height: 844 } });
+    // 5. Mobile 390x844 turn anchor and jumping to the latest reply.
+    const mobileContext = await browser.newContext({
+      viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    });
+    await mobileContext.addCookies(await context.cookies(url));
+    const mobile = await mobileContext.newPage();
+    const jump = mobile.getByRole('button', { name: '跳到最新' });
     await mobile.goto(url);
     await mobile.locator('#prompt:enabled').waitFor();
+    await jump.waitFor({ state: 'hidden' });
     await mobile.locator('#prompt').fill('mobile-turn-1');
     await mobile.locator('#send').click();
     await mobile.locator('#messages[aria-busy="false"] .message.assistant').waitFor({ timeout: 5000 });
+    await jump.waitFor({ state: 'hidden' });
 
-    await mobile.locator('#prompt').fill('mobile-turn-2');
+    await mobile.locator('#prompt').fill('请给我一份 80 项出行准备清单。');
     await mobile.locator('#send').click();
     await mobile.locator('#messages .user').nth(1).waitFor({ timeout: 5000 });
+    await mobile.getByRole('heading', { name: '出行准备清单' }).waitFor();
     await waitTurnAnchored(mobile, 1);
+    await jump.waitFor({ state: 'hidden' });
     const mobileBefore = await mobile.evaluate(() => document.querySelector('#conversation-scroll').scrollTop);
     await releaseGate('release-mobile-2');
+    await jump.waitFor({ timeout: 5000 });
+    assert.equal(await mobile.locator('.streaming li').count(), 80);
+    await releaseGate('finish-mobile-2');
     await mobile.locator('#messages[aria-busy="false"] .message.assistant:not(.streaming)').nth(1).waitFor({ timeout: 10000 });
     const mobileAfter = await mobile.evaluate(() => document.querySelector('#conversation-scroll').scrollTop);
     assert.ok(Math.abs(mobileAfter - mobileBefore) <= 2,
       `expected mobile viewport to stay still on overflow: before=${mobileBefore}, after=${mobileAfter}`);
-    await mobile.close();
+
+    const summary = mobile.getByRole('heading', { name: '最后总结' });
+    const scroll = mobile.locator('#conversation-scroll');
+    assert.ok((await summary.boundingBox()).y > (await scroll.boundingBox()).height * 3);
+    await jump.tap();
+    await jump.waitFor({ state: 'hidden' });
+    const viewport = await scroll.boundingBox();
+    const end = await summary.boundingBox();
+    assert.ok(end.y >= viewport.y && end.y + end.height <= viewport.y + viewport.height,
+      'expected the final summary in the conversation viewport after one tap');
+    await scroll.evaluate((element, top) => element.scrollTo({ top, behavior: 'instant' }), mobileBefore);
+    await jump.waitFor();
+    await mobile.locator('#open-sidebar').tap();
+    await mobile.locator('#new-chat').click();
+    await jump.waitFor({ state: 'hidden' });
+    await mobileContext.close();
   } finally {
     await browser.close();
   }

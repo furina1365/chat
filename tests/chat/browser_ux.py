@@ -56,13 +56,20 @@ class GatedModel(BaseHTTPRequestHandler):
 
 
 class ScrollModel(GatedModel):
-    gate_names = ("release-turn-2", "release-mobile-2")
+    gate_names = ("release-turn-2", "release-mobile-2", "finish-mobile-2")
 
     def stream(self, prompt):
-        if prompt in ("long-turn-2", "mobile-turn-2"):
-            release = "release-turn-2" if prompt == "long-turn-2" else "release-mobile-2"
+        if prompt == "请给我一份 80 项出行准备清单。":
+            self.delta(content="## 出行准备清单\n\n")
+            self.server.gates["release-mobile-2"].wait(10)
+            items = ("核对证件和预订信息", "检查随身用品", "确认交通与住宿安排", "备份重要文件")
+            self.delta(content="".join(f"{index + 1}. {items[index % len(items)]}\n" for index in range(80)))
+            self.server.gates["finish-mobile-2"].wait(10)
+            self.delta(content="\n## 最后总结\n\n出发前再核对一次证件、行程和随身用品。")
+            return
+        if prompt == "long-turn-2":
             self.delta(content="Opening paragraph of turn 2 response.\n\n")
-            self.server.gates[release].wait(10)
+            self.server.gates["release-turn-2"].wait(10)
             for index in range(45):
                 self.delta(content=f"Paragraph {index}: streaming long output that overflows the visible chat viewport.\n\n")
                 time.sleep(0.01)
