@@ -1,0 +1,85 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "Chat 新贡献者导览 · 一条消息如何变成流式回复",
+  "description": "从本地启动和发送第一条消息出发，跟踪浏览器、C++ 服务、上游模型和 MySQL，再用现有集成测试验证回复持久化。",
+  "ref": "c8f6bb3ed6c41c3fa0ed819e2fa11cd7b3190ec9",
+  "steps": [
+    {
+      "file": "README.md",
+      "line": 202,
+      "title": "准备本地服务",
+      "description": "Chat 把 Web 界面、账号、聊天历史和资料库放在同一个 C++17 服务里，Qt 客户端也复用它的账号和聊天 API。按本节准备 MySQL 8、Redis 和模型配置，为新库导入 `backend/db/schema.sql`，再从仓库根目录启动 `server`。在默认本地地址 `http://127.0.0.1:53411` 登录，选一个模型，发一条纯文本消息。"
+    },
+    {
+      "directory": "frontend",
+      "title": "找到浏览器入口和编辑位置",
+      "description": "`index.html` 定义对话页的 `#chat-form` 并加载 `src/app.js`。交互源码在 `src/app.ts`，资料库交互在 `src/library.ts`，管理页入口是 `admin.html`。用 Node.js 22+ 在 `frontend/` 运行 `npm ci`、`npm run typecheck` 和 `npm run build`，让 C++ 服务拿到更新后的浏览器资源。"
+    },
+    {
+      "file": "backend/core/Chat.cc",
+      "line": 184,
+      "title": "看服务如何装配依赖",
+      "description": "`backend/main.cc` 读取配置后进入 `RunChatServer`。这里把 MySQL 交给聊天历史，把 MySQL 和 Redis 交给鉴权，把 Redis 交给额度账本，再注册 API 路由。业务线程池处理会话鉴权和请求准备，模型线程池执行上游调用。继续往下可以看到 GET 回退路由从 `frontend/` 提供页面和静态资源。"
+    },
+    {
+      "file": "frontend/src/app.ts",
+      "line": 2924,
+      "title": "从发送按钮找到请求的起点",
+      "description": "提交 `#chat-form` 时，浏览器读取草稿、附件和当前模型，并检查当前对话是否已有生成任务。第一条消息会先调用 `POST /api/conversations` 取得会话 ID。随后创建带有新 `requestId` 的 `PendingSend`，交给 `requestReply`。在开发者工具里发送第一条消息，可以按这个顺序找到两次请求。"
+    },
+    {
+      "file": "frontend/src/app.ts",
+      "line": 2683,
+      "title": "用 request_id 追踪一次生成",
+      "description": "`requestReply` 把发送、重新生成、续写映射为 `POST /api/chat` 的三种请求体。它们都带有 `conversation_id`、`request_id` 和 `stream: true`。`postChatRequest` 通过带会话 Cookie 的 `fetch` 发送 JSON，请求体中的 `request_id` 对应前端的 `requestId`。"
+    },
+    {
+      "file": "backend/core/src/ChatRoutes.cc",
+      "line": 482,
+      "title": "从 HTTP 路由进入聊天业务",
+      "description": "`RegisterChatRoutes` 用 `ApiHandler` 包装已认证路由，处理函数从会话上下文取得 `context.user_id`。`POST /api/chat` 读取会话与请求 ID，检查模型和新生成所需的额度，并按动作进入 `BeginTurn`、`Regenerate` 或 `Continue`。沿这次纯文本发送进入 `BeginTurn`，会走到下一步的 MySQL 事务。"
+    },
+    {
+      "file": "backend/history/src/History.cc",
+      "line": 201,
+      "title": "在调用模型前创建可追踪的历史",
+      "description": "`BeginTurn` 调用 `Start`，在事务中锁定当前用户的会话行，并查询 `turn_requests`。已完成的同一请求可以回放，仍在生成的同一请求会返回冲突。新请求写入用户消息、`generating` 状态的助手占位和请求记录，同时设置活跃消息及租约。排查重复回复时，先用会话 ID 和 `request_id` 核对这条请求记录。"
+    },
+    {
+      "file": "backend/core/src/ChatRoutes.cc",
+      "line": 553,
+      "title": "组装当前分支，再交给模型队列",
+      "description": "路由为本轮注册租约续期，从用户消息读取所在分支的上下文，组装模型请求后提交有界模型队列。入队的任务执行同文件里的 `Generate`。如果客户端收到了队列满的 `503`，从这里检查提交结果和占位清理。"
+    },
+    {
+      "file": "backend/ai/src/ModelClient.cc",
+      "line": 290,
+      "title": "把通用请求转换为上游协议",
+      "description": "`ModelClient::Call` 用具体协议的 `RequestBody` 生成载荷，再通过 libcurl 调用上游。`backend/ai/src/protocols/` 中的适配器分别处理 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages 的载荷及事件。查某个供应商的字段或增量格式，从对应适配器的 `RequestBody` 或 `ParseEvent` 开始。"
+    },
+    {
+      "file": "backend/core/src/ChatRoutes.cc",
+      "line": 277,
+      "title": "在生成中保存进度并推送增量",
+      "description": "`Generate` 先发送带消息 ID 的 `meta`，再通过模型回调分别累积正文和思考内容，发送 `delta` 与 `reasoning_delta`。`ProgressCheckpoint` 决定何时通过 `History::SaveProgress` 保存带序号的快照。首段有效正文或思考先保存再发送，客户端断开后可以从历史找回已保存内容。"
+    },
+    {
+      "file": "backend/core/src/ChatRoutes.cc",
+      "line": 364,
+      "title": "先提交最终状态，再结束事件流",
+      "description": "`History::Finish` 保存最终文本和状态，并清除活跃生成标记。写入由 `backend/history/src/History.cc` 的 `Update` 完成，更新前会检查任务归属、租约和快照序号。服务确认保存成功后才会进入 `ReplyWithGeneration`，成功的流式回复以 `done` 结束。"
+    },
+    {
+      "file": "frontend/src/app.ts",
+      "line": 2762,
+      "title": "对照 SSE 和页面上的回复",
+      "description": "回到浏览器，`readEvents` 从 `fetch` 响应按 SSE 事件边界拼装数据。这里的回调从 `meta` 绑定消息 ID，将正文和思考增量累积到各自的字段，并在 `done` 时核对助手消息 ID。用开发者工具对照 `/api/chat` 的事件与刷新后的对话，观察实时文本怎样对应到保存的消息。"
+    },
+    {
+      "file": "tests/chat/first_stream_output_integration_test.cc",
+      "line": 31,
+      "title": "用现有测试验证流式回复",
+      "description": "这个用例收到首段输出后立即查询历史，再断开流并检查部分文本是否以 `interrupted` 状态保留。按 `docs/testing.md` 准备测试数据库和 Reactor 测试构建，运行 `ctest --test-dir build-reactor -R '^integration\\.chat\\.first_output$' --output-on-failure`。修改聊天 HTTP 契约时，按 `postman/README.md` 同步路由、OpenAPI、Postman 集合和 `docs/api.md`，并执行静态契约检查和双后端隔离回归。"
+    }
+  ]
+}
