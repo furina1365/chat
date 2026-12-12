@@ -1,4 +1,4 @@
-"""Host the continuation model and isolated Chat peers for native tests."""
+"""Run native and browser tests against the continuation model and isolated Chat."""
 
 import argparse
 from collections import defaultdict
@@ -7,6 +7,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import subprocess
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -133,7 +134,7 @@ class Model(FIRST.Model):
                     # Let the second fragment pass the normal progress-save cadence.
                     time.sleep(0.3)
                 self.delta({"content": "Before"})
-                if case == "disconnect":
+                if case in ("disconnect", "browser-disconnect"):
                     self.wait_for_disconnect()
                 elif case == "stale":
                     self.wait_for_release(question, "release-old")
@@ -174,28 +175,36 @@ def model_server():
             thread.join()
 
 
-def chat_peer(binary, model, databases, base_path="/v1"):
+def chat_peer(binary, model, databases, base_path="/v1", *, serve_frontend=False):
     models = [
         {"provider": provider, "model": name, "api": "openai-completions", "api_key": "local-test",
          "base_url": f"http://{HOST}:{model.server_port}{base_path}"}
         for provider, name in (("deepseek", "deepseek-flash"), ("ordinary", "ordinary-model"))
     ]
-    return SUITE.chat_server(binary, model, databases, models=models, server_options={"generation_lease_ms": 1200})
+    return SUITE.chat_server(binary, model, databases, models=models, server_options={"generation_lease_ms": 1200},
+                            serve_frontend=serve_frontend)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", type=Path, required=True)
+    parser.add_argument("--chromium", type=Path, help="run the browser continuation scenario")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    if not args.command:
-        parser.error("a test executable is required")
+    if bool(args.chromium) == bool(args.command):
+        parser.error("provide --chromium or a test executable")
 
     binary = args.server.resolve()
     with ExitStack() as stack:
         databases = start_databases(stack)
         model = stack.enter_context(model_server())
-        primary = stack.enter_context(chat_peer(binary, model, databases))
+        primary = stack.enter_context(chat_peer(binary, model, databases, serve_frontend=args.chromium is not None))
+        if args.chromium:
+            browser = Path(__file__).with_name("interrupted-reply-browser.cjs")
+            env = {**os.environ, "CHAT_TEST_SESSION_COOKIE": primary.cookie}
+            return subprocess.run(["node", browser, f"http://{HOST}:{primary.port}/", args.chromium],
+                                  env=env, timeout=45).returncode
+
         second = stack.enter_context(chat_peer(binary, model, databases))
         mounted = stack.enter_context(chat_peer(binary, model, databases, "/deepseek/v1"))
         env = {

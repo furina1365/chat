@@ -97,7 +97,7 @@ async function draftsThroughReload(browser) {
     await page.locator('#send').click();
     await page.locator('.assistant .message-content').nth(1).getByText('answer', { exact: true }).waitFor();
     await ready();
-    assert.equal(await page.locator('.message.user').last().textContent(), secondDraft);
+    assert.equal(await page.locator('.user-message-text').last().textContent(), secondDraft);
     await reload();
     assert.equal(await prompt.inputValue(), '');
 
