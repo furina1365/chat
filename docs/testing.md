@@ -345,6 +345,8 @@ ctest --test-dir build-reactor -L '^release$' --output-on-failure
 
 ### 浏览器
 
+GitHub Actions 的独立 [Playwright E2E 工作流](../.github/workflows/e2e.yml) 在面向 `master` 的 PR、`master` 推送和手动触发时运行。它使用 Chromium、Reactor 和隔离的 MySQL、Redis 容器运行 `browser` 标签下的用例，包括 Nginx 代理场景，并保存 JUnit 报告和 CTest 日志。
+
 安装 `playwright-core`，并使用本机的 Chrome 或 Chromium。配置路径后，用 `browser` 标签运行浏览器用例。
 
 ```bash
@@ -359,6 +361,10 @@ NODE_PATH=/tmp/chat-browser-deps/node_modules \
 ```
 
 `browser.landing_page` 验证首页、演示、登录入口以及首页和对话侧栏的构建标签。`browser.composer_and_sidebar` 验证输入长度、草稿、列表顺序和删除确认。`browser.conversation_rename`、`browser.scroll_top_anchor` 与 `browser.thinking_toggle` 分别验证行内改名、滚动位置和思考内容的展开状态。
+
+`browser.chat_attachments` 验证文本模型禁发图片、切换模型后发送图片与文本、刷新后预览和下载原文件、引用历史图片追问、仅发送文本附件，以及上传响应丢失后的重试和移除。
+
+`browser.interrupted_reply` 验证关闭正在接收回复的标签页后，可以从历史恢复已保存的部分回复并继续生成。它还检查刷新后保留同一条完整回复。
 
 要验证 Nginx 重写 Host、HTTPS Cookie 和浏览器跨源预检，同一次配置加入 `-DCHAT_TEST_NGINX="$(command -v nginx)"`。用 `-R '^browser\.proxy_origin$'` 可单独运行。测试在独立目录和回环端口启动 Nginx。
 

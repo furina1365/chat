@@ -1,6 +1,7 @@
 """Run chat interface regressions in Chromium."""
 
 import argparse
+import base64
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -12,7 +13,7 @@ import time
 import uuid
 
 from tests.support.databases import HOST, start_databases
-from tests.support.http import chat_server
+from tests.support.http import ROOT, chat_server, model_config
 from tests.support.quota import model_server
 from tests.support.registration import fixture
 
@@ -134,11 +135,31 @@ class ComposerModel(GatedModel):
             self.server.gates["release-recent-reply"].wait(12)
 
 
+class AttachmentModel(GatedModel):
+    gate_names = ()
+
+    def stream(self, prompt):
+        parts = prompt if isinstance(prompt, list) else [{"type": "text", "text": prompt}]
+        text = " ".join(part["text"] for part in parts if part["type"] == "text")
+        images = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
+        image = (ROOT / "postman/fixtures/chat-attachment.png").read_bytes()
+        expected_image = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+        if images == [expected_image] and "请对照图片和笔记。" in text and "attachment-e2e-notes" in text:
+            self.delta(content="收到图片和笔记正文。")
+        elif images == [expected_image] and "请再看一次图片。" in text:
+            self.delta(content="收到追问中的图片。")
+        elif not images and "请阅读并概述这些附件的主要内容。" in text and "attachment-e2e-notes" in text:
+            self.delta(content="收到单独发送的笔记。")
+        else:
+            self.delta(content="附件内容不符合预期。")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--chromium", type=Path, required=True)
-    parser.add_argument("case", choices=("landing-page", "conversation-rename", "scroll-top-anchor", "thinking-toggle", "composer-and-sidebar"))
+    parser.add_argument("case", choices=("landing-page", "conversation-rename", "scroll-top-anchor",
+                                         "thinking-toggle", "composer-and-sidebar", "chat-attachments"))
     args = parser.parse_args()
     server = args.server.resolve()
 
@@ -148,8 +169,10 @@ def main():
             "scroll-top-anchor": ScrollModel,
             "thinking-toggle": ThinkingModel,
             "composer-and-sidebar": ComposerModel,
+            "chat-attachments": AttachmentModel,
         }.get(args.case)
         model_options = None
+        models = None
         env = os.environ.copy()
         if handler:
             upstream = stack.enter_context(fixture(ThreadingHTTPServer((HOST, 0), handler)))
@@ -160,8 +183,11 @@ def main():
             env["CHAT_UPSTREAM_CONTROL_URL"] = f"http://{HOST}:{upstream.server_port}"
         else:
             upstream = stack.enter_context(model_server())
+        if args.case == "chat-attachments":
+            models = [model_config("text-only", upstream.server_port, 10),
+                      {**model_config("vision", upstream.server_port, 10), "supports_image_input": True}]
         chat = stack.enter_context(chat_server(server, upstream, databases,
-                                              model_options=model_options, serve_frontend=True))
+                                              model_options=model_options, models=models, serve_frontend=True))
         env["CHAT_TEST_SESSION_COOKIE"] = chat.cookie
         if args.case == "landing-page":
             username = f"landing_{uuid.uuid4().hex[:12]}"

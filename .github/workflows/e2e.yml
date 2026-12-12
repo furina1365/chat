@@ -1,0 +1,75 @@
+name: Playwright E2E
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: playwright-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    name: Chromium (Reactor)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install build and proxy dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates cmake g++ make nginx openssl pkg-config python3 \
+            libcurl4-openssl-dev libgtest-dev libicu-dev libmysqlclient-dev libssl-dev
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Playwright and Chromium
+        run: |
+          browser_deps="$RUNNER_TEMP/chat-browser-deps"
+          npm install --prefix "$browser_deps" --no-save playwright-core@1.65.2
+          "$browser_deps/node_modules/.bin/playwright-core" install --with-deps --no-shell chromium
+          printf 'NODE_PATH=%s\n' "$browser_deps/node_modules" >> "$GITHUB_ENV"
+
+      - name: Build E2E server
+        run: |
+          chromium=$(node -p 'require("playwright-core").chromium.executablePath()')
+          test -x "$chromium"
+          cmake -S . -B build-e2e -DCMAKE_BUILD_TYPE=Release \
+            -DNET_BACKEND=reactor -DCHAT_BUILD_TESTS=ON \
+            -DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON \
+            -DCHAT_TEST_CHROMIUM="$chromium" -DCHAT_TEST_NGINX="$(command -v nginx)"
+          cmake --build build-e2e --target server --parallel 4
+
+      - name: Run browser E2E tests
+        env:
+          CHAT_TEST_DATABASES: docker
+        run: |
+          ctest --test-dir build-e2e -L '^browser$' --no-tests=error --output-on-failure \
+            --output-junit browser-results.xml
+
+      - name: Upload E2E results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-e2e-results
+          path: |
+            build-e2e/browser-results.xml
+            build-e2e/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
