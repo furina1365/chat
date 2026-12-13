@@ -58,6 +58,7 @@ private slots:
       QTest::keyClick(keyboard, Qt::Key_Tab);
       QTRY_VERIFY(run("document.activeElement.id === 'auth-password'").toBool());
       QTest::keyClicks(keyboard, qEnvironmentVariable("CHAT_QT_TEST_PASSWORD"));
+      QTRY_VERIFY(run("document.querySelector('#auth-submit:enabled') !== null").toBool());
       QTest::keyClick(keyboard, Qt::Key_Return);
       QTRY_VERIFY(run("document.querySelector('#model-select:enabled')?.offsetHeight > 0").toBool());
       clickElement(view, "#prompt");
