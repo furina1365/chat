@@ -4,34 +4,34 @@
 
 namespace history::detail
 {
-// The owner query supplies active_message_id and generation_deadline together.
-inline bool HasGenerationLease(const Row &owner, MessageId message, std::uint64_t now)
+inline bool HasGenerationLease(const ConversationState &owner, MessageId message, TimePoint now)
 {
-  return owner[6] && db::Number(owner, 6) == message && owner[7] && db::Number(owner, 7) > now;
+  return owner.conversation.active_message_id == message && owner.generation_deadline > now;
 }
 
-inline bool IsRestorableGeneration(const Row &owner, const Message &current,
+inline bool IsRestorableGeneration(const ConversationState &owner, const Message &current,
                                    const GenerationRef &generation, std::uint64_t sequence)
 {
-  return OptionalId(owner, 6) == generation.message_id &&
+  return owner.conversation.active_message_id == generation.message_id &&
          current.generation_id == generation.generation_id &&
          current.state == MessageState::Generating && current.sequence == sequence;
 }
 
-inline void ValidateContinuation(const Row &owner, const Message &answer, MessageId message,
+inline void ValidateContinuation(const ConversationState &owner, const Message &answer, MessageId message,
                                  const std::string &revision,
                                  const std::function<bool(const Message &)> &supports_prefix)
 {
-  if (owner[6] || OptionalId(owner, 3) != message || answer.generation_id != revision)
+  if (owner.conversation.active_message_id || owner.conversation.current_message_id != message ||
+      answer.generation_id != revision)
     throw Error{ErrorCode::Conflict, "当前回复已变化，请刷新历史后继续生成。"};
   if (!answer.CanContinue() || !answer.parent_id || !supports_prefix(answer))
     throw Error{ErrorCode::InvalidRequest, "此回复无法继续生成。"};
 }
 
 // A successful replay is a no-op. A new write must extend both saved prefixes.
-inline bool ShouldApplyProgress(const Row &owner, const Message &current,
+inline bool ShouldApplyProgress(const ConversationState &owner, const Message &current,
                                const GenerationRef &generation, const Progress &progress,
-                               const Completion *completion, std::uint64_t now)
+                               const Completion *completion, TimePoint now)
 {
   if (current.generation_id != generation.generation_id)
     throw Error{ErrorCode::Conflict, "回复已继续生成，请停止旧的生成任务。"};

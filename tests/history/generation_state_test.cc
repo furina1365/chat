@@ -12,8 +12,8 @@ class GenerationStateTest : public testing::Test
 protected:
   void SetUp() override
   {
-    owner[6] = "3";
-    owner[7] = "200";
+    owner.conversation.active_message_id = 3;
+    owner.generation_deadline = Time(200);
     current.role = Role::Assistant;
     current.state = MessageState::Generating;
     current.generation_id = generation.generation_id;
@@ -37,11 +37,19 @@ protected:
     EXPECT_EQ(error->message, message);
   }
 
-  Row owner = Row(8);
+  ConversationState owner;
   Message current;
   const GenerationRef generation{1, 2, 3, "revision"};
-  const std::uint64_t now = 100;
+  const TimePoint now = Time(100);
 };
+
+TEST_F(GenerationStateTest, LeaseBelongsToTheActiveReplyUntilItsDeadline)
+{
+  owner.conversation.current_message_id = 4;
+  EXPECT_TRUE(HasGenerationLease(owner, 3, now));
+  EXPECT_FALSE(HasGenerationLease(owner, 4, now));
+  EXPECT_FALSE(HasGenerationLease(owner, 3, Time(200)));
+}
 
 TEST_F(GenerationStateTest, RequiresTheCurrentRevisionAndAnUnexpiredLeaseForProgress)
 {
@@ -54,16 +62,16 @@ TEST_F(GenerationStateTest, RequiresTheCurrentRevisionAndAnUnexpiredLeaseForProg
   Reject(next, nullptr, ErrorCode::InvalidRequest, "只能保存助手回复。");
   current.role = Role::Assistant;
 
-  const std::pair<std::optional<std::string>, std::optional<std::string>> invalid[] = {
-      {std::nullopt, "200"}, {"4", "200"}, {"3", std::nullopt}, {"3", "99"}, {"3", "100"},
+  const std::pair<std::optional<MessageId>, std::optional<TimePoint>> invalid[] = {
+      {std::nullopt, Time(200)}, {4, Time(200)}, {3, std::nullopt}, {3, Time(99)}, {3, Time(100)},
   };
   for (const auto &[active, deadline] : invalid)
   {
-    owner[6] = active;
-    owner[7] = deadline;
+    owner.conversation.active_message_id = active;
+    owner.generation_deadline = deadline;
     Reject(next, nullptr, ErrorCode::Conflict, "生成已过期，请刷新后重试。");
   }
-  owner[7] = "101";
+  owner.generation_deadline = Time(101);
   EXPECT_TRUE(Apply(next));
 }
 
@@ -88,8 +96,8 @@ TEST_F(GenerationStateTest, AcceptsOnlyAnIdenticalTerminalReplayAfterLeaseReleas
   current.finish_reason = "stop";
   current.error = "stored error";
   current.reasoning_prefix_unsupported = true;
-  owner[6].reset();
-  owner[7].reset();
+  owner.conversation.active_message_id.reset();
+  owner.generation_deadline.reset();
   const Progress replay{9, "answer", "thought"};
   const Completion saved{9, MessageState::Completed, "answer", "thought", "stop", "stored error", true};
   EXPECT_FALSE(Apply(replay, &saved));
@@ -116,11 +124,11 @@ TEST_F(GenerationStateTest, RestoresOnlyTheExpectedActiveGenerationAndSequence)
   const auto can_restore = [&] { return IsRestorableGeneration(owner, current, generation, 2); };
   EXPECT_TRUE(can_restore());
   EXPECT_FALSE(IsRestorableGeneration(owner, current, generation, 0));
-  owner[6].reset();
+  owner.conversation.active_message_id.reset();
   EXPECT_FALSE(can_restore());
-  owner[6] = "4";
+  owner.conversation.active_message_id = 4;
   EXPECT_FALSE(can_restore());
-  owner[6] = "3";
+  owner.conversation.active_message_id = 3;
   current.generation_id = "later";
   EXPECT_FALSE(can_restore());
   current.generation_id = generation.generation_id;
@@ -130,8 +138,8 @@ TEST_F(GenerationStateTest, RestoresOnlyTheExpectedActiveGenerationAndSequence)
 
 TEST_F(GenerationStateTest, ContinuesOnlyTheIdleCurrentReplyWithAnAcceptedPrefix)
 {
-  owner[3] = "3";
-  owner[6].reset();
+  owner.conversation.current_message_id = 3;
+  owner.conversation.active_message_id.reset();
   current.state = MessageState::Interrupted;
   current.parent_id = 4;
   int calls = 0;
@@ -149,12 +157,12 @@ TEST_F(GenerationStateTest, ContinuesOnlyTheIdleCurrentReplyWithAnAcceptedPrefix
   };
   EXPECT_TRUE(std::get<bool>(validate()));
   EXPECT_EQ(calls, 1);
-  owner[6] = "3";
+  owner.conversation.active_message_id = 3;
   EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::Conflict);
-  owner[6].reset();
-  owner[3] = "5";
+  owner.conversation.active_message_id.reset();
+  owner.conversation.current_message_id = 5;
   EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::Conflict);
-  owner[3] = "3";
+  owner.conversation.current_message_id = 3;
   current.generation_id = "later";
   EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::Conflict);
   current.generation_id = generation.generation_id;
