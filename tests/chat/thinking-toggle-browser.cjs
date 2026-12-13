@@ -50,6 +50,10 @@ async function main() {
     assert.equal(openWhileThinking, true, 'expected thinking block to expand on realistic click during fast reasoning stream');
 
     const content = thinking.locator('.thinking-content');
+    const waitForGrowth = previousHeight => page.waitForFunction(height => {
+      const el = document.querySelector('.message.assistant.streaming .thinking-content');
+      return el && el.scrollHeight > height;
+    }, previousHeight, { timeout: 3000 });
     await page.waitForFunction(() => {
       const el = document.querySelector('.message.assistant.streaming .thinking-content');
       return el && el.scrollHeight > el.clientHeight + 80;
@@ -63,7 +67,7 @@ async function main() {
       firstScrollState.scrollHeight - firstScrollState.scrollTop - firstScrollState.clientHeight < 40,
       `expected .thinking-content to auto-scroll to bottom while streaming, got ${JSON.stringify(firstScrollState)}`,
     );
-    await page.waitForTimeout(140);
+    await waitForGrowth(firstScrollState.scrollHeight);
     const secondScrollState = await content.evaluate((el) => ({
       scrollTop: el.scrollTop,
       scrollHeight: el.scrollHeight,
@@ -79,7 +83,7 @@ async function main() {
     // Scrolling up pauses auto-follow; scrolling back near bottom resumes it
     await content.evaluate((el) => { el.scrollTop = 20; });
     const heightBeforePause = await content.evaluate((el) => el.scrollHeight);
-    await page.waitForTimeout(180);
+    await waitForGrowth(heightBeforePause);
     const pausedState = await content.evaluate((el) => ({
       scrollTop: el.scrollTop,
       scrollHeight: el.scrollHeight,
@@ -89,7 +93,7 @@ async function main() {
 
     await content.evaluate((el) => { el.scrollTop = el.scrollHeight; });
     const heightBeforeResume = await content.evaluate((el) => el.scrollHeight);
-    await page.waitForTimeout(160);
+    await waitForGrowth(heightBeforeResume);
     const resumedState = await content.evaluate((el) => ({
       scrollTop: el.scrollTop,
       scrollHeight: el.scrollHeight,

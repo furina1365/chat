@@ -1,0 +1,222 @@
+/* ==========================================================================
+   Sidebar Collapse & Responsive Breakpoints
+   ========================================================================== */
+
+.sidebar-collapsed .sidebar {
+  display: none;
+}
+
+.sidebar-collapsed #open-sidebar {
+  display: inline-flex;
+}
+
+.sidebar-overlay {
+  display: none;
+}
+
+@media (max-width: 1000px) {
+  .sidebar {
+    width: 228px;
+    flex-basis: 228px;
+  }
+
+  .composer-area,
+  .workspace.empty .composer-area {
+    width: calc(100% - 28px);
+  }
+}
+
+@media (max-width: 720px) {
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: 264px;
+    z-index: 20;
+    transform: translateX(-100%);
+    transition: transform 0.18s ease;
+  }
+
+  .sidebar-collapsed .sidebar {
+    display: flex;
+  }
+
+  .sidebar-open .sidebar {
+    transform: translateX(0);
+    box-shadow: var(--shadow-lg);
+  }
+
+  .sidebar-open .sidebar-overlay {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 19;
+    border: 0;
+    background: var(--backdrop);
+  }
+
+  #open-sidebar {
+    display: inline-flex;
+  }
+
+  .topbar {
+    padding: 0 10px;
+  }
+
+  .welcome h1 {
+    font-size: 25px;
+  }
+
+  .workspace.empty .conversation-scroll {
+    margin-top: max(28px, calc(26vh - 64px));
+    margin-top: max(28px, calc(26dvh - 64px));
+  }
+
+  .workspace.empty .welcome {
+    margin-bottom: 18px;
+  }
+
+  .workspace.empty .composer-area,
+  .composer-area {
+    width: calc(100% - 24px);
+  }
+
+  .composer-bar { gap: 6px; }
+  #chat-add-files, .send-button { width: 34px; height: 34px; }
+  #model-select { height: 32px; }
+
+  .messages {
+    padding: 16px 14px 20px;
+  }
+
+  .message {
+    font-size: 14px;
+  }
+
+  textarea,
+  #history-search,
+  .title-edit-input,
+  .sidebar-rename-input {
+    font-size: 16px;
+  }
+
+  .conversation-actions {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 640px) {
+  .account-page[data-view="devices"] .account-heading {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+
+  .account-page[data-view="devices"] .account-close {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .device-logout-all {
+    grid-column: 1 / -1;
+    justify-self: end;
+  }
+
+  .device-table-card {
+    border: 0;
+    background: transparent;
+  }
+
+  .device-table,
+  .device-table tbody {
+    display: block;
+  }
+
+  .device-table thead {
+    display: none;
+  }
+
+  .device-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 30px;
+    gap: 6px 4px;
+    margin-top: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+  }
+
+  .device-row td {
+    display: block;
+    padding: 0;
+    border: 0;
+  }
+
+  .device-row .device-actions {
+    grid-column: 2;
+    grid-row: 1;
+    padding: 0;
+  }
+
+  .device-row .device-time {
+    grid-column: 1 / -1;
+  }
+
+  .device-time::before {
+    content: attr(data-label);
+    display: inline-block;
+    width: 5.5em;
+    color: var(--text-muted);
+  }
+}
+
+@media (max-width: 480px) {
+  .auth-card {
+    padding: 22px 18px 18px;
+  }
+
+  .account-page {
+    padding: 18px 14px 28px;
+  }
+
+  .account-page .account-form input {
+    font-size: 16px;
+  }
+
+  .confirmation-actions > button {
+    flex: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pending-dot,
+  .streaming > .message-content > :last-child::after,
+  .thinking[data-state="thinking"] .thinking-title::after {
+    animation: none;
+  }
+
+  .sidebar,
+  .token-bar > span {
+    transition: none;
+  }
+
+  .conversation-scroll {
+    scroll-behavior: auto;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 480px) {
+  .workspace.empty .conversation-scroll {
+    flex: 1 1 auto;
+    margin-top: 0;
+    overflow-y: auto;
+  }
+
+  .workspace.empty .welcome {
+    margin-block: 12px;
+  }
+
+  .composer-input textarea {
+    max-height: min(200px, 34vh);
+    max-height: min(200px, 34dvh);
+  }
+}

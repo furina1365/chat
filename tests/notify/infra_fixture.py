@@ -404,6 +404,8 @@ class InfraFixture(NativeFixture):
                                  turnstile=turnstile)
             config["server"].update(command.get("server", {}))
             config["auth"].update(command.get("auth", {}))
+            if "mysql_pool_size" in command:
+                config["mysql"]["pool_size"] = command["mysql_pool_size"]
             self.session_namespace = config["auth"]["session_namespace"]
             self.redis_acl_username = None
             if command.get("redis_acl_faults"):

@@ -24,3 +24,29 @@ export function formInput(form: HTMLFormElement, name: string): HTMLInputElement
   if (!(input instanceof HTMLInputElement)) throw new Error(`表单缺少输入框：${name}`);
   return input;
 }
+
+export function icon(name: string) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', `#icon-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+export function feedback(target: HTMLElement, message: string, success = false) {
+  target.textContent = message;
+  target.classList.toggle('success', success);
+}
+
+export function syncChildren(parent: HTMLElement, desired: readonly HTMLElement[]) {
+  const keep = new Set<Element>(desired);
+  for (const child of Array.from(parent.children)) {
+    if (!keep.has(child)) child.remove();
+  }
+  let next = parent.firstElementChild;
+  for (const child of desired) {
+    if (child !== next) parent.insertBefore(child, next);
+    next = child.nextElementSibling;
+  }
+}

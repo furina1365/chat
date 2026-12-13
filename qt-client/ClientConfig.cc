@@ -1,13 +1,24 @@
 #include "ClientConfig.hpp"
 
-#include "ChatApi.hpp"
-
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QObject>
 #include <QStandardPaths>
+
+QUrl ClientConfig::serverUrl(const QString& address)
+{
+  QUrl url(address.trimmed(), QUrl::StrictMode);
+  if (!url.isValid() || (url.scheme() != "http" && url.scheme() != "https") ||
+      url.host().isEmpty() || url.authority().contains('@') || url.hasQuery() ||
+      url.hasFragment() || (!url.path().isEmpty() && url.path() != "/")) {
+    return {};
+  }
+  url.setPath({});
+  return url;
+}
 
 ClientConfig ClientConfig::load(const QString& path)
 {
@@ -46,7 +57,7 @@ ClientConfig ClientConfig::load(const QString& path)
     config.error = QObject::tr("配置文件必须包含一个有效的 JSON 对象。");
     return config;
   }
-  config.server = ChatApi::serverUrl(document.object().value("server_url").toString());
+  config.server = serverUrl(document.object().value("server_url").toString());
   if (config.server.isEmpty()) {
     config.error = QObject::tr("请将配置中的 server_url 设为服务器的 HTTP 或 HTTPS 地址。");
   }

@@ -15,16 +15,27 @@ const VERSIONED_ASSETS = [
   ['/src/admin.js', 'src/admin.js'],
 ];
 
+function assetVersion(filename) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filename)).digest('hex').slice(0, 10);
+}
+
+// Preserve the cascade and the single, versioned stylesheet served by the backend.
+function buildStyles(root) {
+  const sections = [
+    'base', 'controls', 'sidebar', 'workspace', 'messages', 'markdown', 'actions',
+    'composer', 'models', 'coast', 'landing', 'auth', 'account', 'responsive', 'library',
+  ];
+  const styles = sections.map(name => fs.readFileSync(path.join(root, 'src/styles', `${name}.css`), 'utf8'));
+  const source = styles.join('\n').replace(/url\("(\/assets\/[\w-]+\.webp)"\)/g, (_, url) =>
+    `url("${url}?v=${assetVersion(path.join(root, url))}")`);
+  // Qt WebEngine 6.4 uses Chromium 102, which still needs prefixed CSS masks.
+  const { code } = esbuild.transformSync(source, { loader: 'css', minify: true, target: ['es2020', 'chrome102'] });
+  fs.writeFileSync(path.join(root, 'src/styles.css'), code);
+}
+
 function stampHtmlAssetVersions(root) {
   const hashes = new Map(
-    VERSIONED_ASSETS.map(([urlPath, relPath]) => {
-      const digest = crypto
-        .createHash('sha256')
-        .update(fs.readFileSync(path.join(root, relPath)))
-        .digest('hex')
-        .slice(0, 10);
-      return [urlPath, digest];
-    })
+    VERSIONED_ASSETS.map(([urlPath, relPath]) => [urlPath, assetVersion(path.join(root, relPath))])
   );
 
   for (const htmlFile of ['index.html', 'admin.html']) {
@@ -72,6 +83,7 @@ async function build() {
     entryPoints: ['src/app.ts'],
     outfile: 'src/app.js',
     bundle: true,
+    minify: true,
     format: 'iife',
     target: ['es2020'],
     banner: { js: '// Generated from TypeScript by npm run build; edit src/*.ts.' },
@@ -104,6 +116,7 @@ async function build() {
     notices.push(`${name} ${info.version}\n${info.resolved}\n${licenseText.replace(/[ \t\r]+(?=\n|$)/g, '')}\n`);
   }
   fs.writeFileSync(path.join(vendor, 'THIRD-PARTY-NOTICES.txt'), notices.join('\n--------------------\n\n'));
+  buildStyles(root);
   stampHtmlAssetVersions(root);
 }
 

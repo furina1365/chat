@@ -23,7 +23,6 @@ class ChatApi : public QObject {
 public:
   explicit ChatApi(QObject* parent = nullptr);
 
-  static QUrl serverUrl(const QString& address);
   static ApiResponse readResponse(QNetworkReply* reply);
 
   void reset(const QUrl& server = {});

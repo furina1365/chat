@@ -1,0 +1,236 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { apiOrigin } from '../src/browser';
+import { createClient } from '../src/client';
+import { createDrafts } from '../src/chat/drafts';
+import { readEvents } from '../src/chat/events';
+import { finishReply, preservePartialReply, reconcileUnconfirmedReply } from '../src/chat/recovery';
+import { createReply } from '../src/chat/reply';
+import { withinContextLimit } from '../src/chat/request';
+import { ChatState } from '../src/chat/state';
+import { ApiError } from '../src/errors';
+
+test('a Chat server on the preview port keeps its own origin', () => {
+  for (const host of ['127.0.0.1', '[::1]', 'localhost']) {
+    const url = new URL(`http://${host}:8000/`);
+    assert.equal(apiOrigin(url, 'dev'), url.origin);
+    assert.equal(apiOrigin(url, ''), `http://${host}:53411`);
+  }
+});
+
+function stream(...chunks) {
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      controller.close();
+    },
+  }), { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
+}
+
+function conversation(messages = []) {
+  return { id: '42', loaded: true, messages };
+}
+
+const model = { provider: 'test', model: 'small' };
+const send = { requestId: 'r1', content: '问题', raw: ' 问题 ', model, parentId: null, error: '' };
+const meta = { user_message_id: '91', assistant_message_id: '92' };
+const done = { assistant_message_id: '92', finish_reason: 'stop' };
+const question = { role: 'user', id: '91', parent_id: null, content: '问题' };
+const answer = { role: 'assistant', id: '92', parent_id: '91', content: '前文', reasoning: '想', continue_from: 'v1' };
+const resume = { requestId: 'r2', answerId: '92', revision: 'v1', error: '' };
+
+test('SSE handles every byte boundary in UTF-8, comments, multiline data and CRLF', async () => {
+  const bytes = new TextEncoder().encode(': keepalive\r\nevent: delta\r\ndata: {\r\ndata: "text":"回复🙂"}\r\n\r\nevent: done\ndata: {}\n\n');
+  for (let split = 1; split < bytes.length; ++split) {
+    const events = [];
+    await readEvents(stream(bytes.slice(0, split), bytes.slice(split)), (name, data) => {
+      events.push([name, data]);
+      return name === 'done';
+    });
+    assert.deepEqual(events, [['delta', { text: '回复🙂' }], ['done', {}]]);
+  }
+});
+
+test('SSE rejects incomplete, malformed and oversized events and releases the reader', async () => {
+  for (const [text, error] of [
+    ['data: {}\n\n', { code: 'stream_incomplete' }],
+    ['data: []\n\n', /回复事件格式异常/],
+    ['data: ' + 'x'.repeat(1024 * 1024), /回复事件过大/],
+  ]) {
+    const response = stream(new TextEncoder().encode(text));
+    await assert.rejects(readEvents(response, () => false), error);
+    assert.equal(response.body.locked, false);
+  }
+});
+
+test('sending binds one question, keeps attachment metadata local and respects later model choices', () => {
+  const chat = conversation();
+  const attachments = [{ id: '11', name: 'a.txt', mode: 'text' }];
+  const { body, consume } = createReply(chat, { ...send, attachments });
+  assert.deepEqual(body.attachments, [{ id: '11', mode: 'text' }]);
+  assert.equal(body.request_id, 'r1');
+  assert.equal(chat.messages.length, 0);
+  Object.assign(chat, { model: 'large', modelManual: true, modelManualVersion: 1 });
+  assert.equal(consume('meta', meta).first, true);
+  assert.equal(consume('meta', meta).first, false);
+  assert.throws(() => consume('meta', { ...meta, user_message_id: '99' }), /消息 ID/);
+  consume('reasoning_delta', { text: '思考' });
+  consume('delta', { text: '回答' });
+  consume('done', done);
+  assert.equal(chat.messages.length, 2);
+  assert.deepEqual(chat.messages[0].attachments, attachments);
+  assert.equal(chat.messages[1].reasoning, '思考');
+  assert.equal(chat.messages[1].content, '回答');
+  assert.equal(chat.model, 'large');
+  assert.equal(chat.modelManual, true);
+});
+
+test('retry reuses the request ID without appending a replay to the current branch', () => {
+  const chat = conversation([question, answer]);
+  const { body, consume } = createReply(chat, send, true);
+  assert.equal(body.request_id, send.requestId);
+  consume('meta', meta);
+  consume('delta', { text: '回放' });
+  consume('done', done);
+  assert.deepEqual(chat.messages, [question, answer]);
+});
+
+test('continuation extends the current answer once, while a snapshot defers to history', () => {
+  const chat = conversation([question, answer]);
+  const snapshot = createReply(chat, resume, true);
+  snapshot.consume('meta', { ...meta, snapshot: true });
+  assert.equal(snapshot.flight.finished, true);
+  assert.deepEqual(chat.messages, [question, answer]);
+  const { body, consume } = createReply(chat, resume);
+  assert.deepEqual(body, {
+    stream: true, request_id: 'r2', conversation_id: '42', continue_message_id: '92', continue_from: 'v1',
+  });
+  consume('meta', meta);
+  consume('reasoning_delta', { text: '法' });
+  consume('delta', { text: '后文' });
+  consume('done', done);
+  assert.equal(chat.messages.length, 2);
+  assert.equal(chat.messages[1].content, '前文后文');
+  assert.equal(chat.messages[1].reasoning, '想法');
+  assert.equal(chat.messages[1].continue_from, undefined);
+});
+
+test('regeneration only replaces the last answer on a matching terminal event', () => {
+  const chat = conversation([question, answer]);
+  const { body, consume } = createReply(chat, { requestId: 'r3', questionId: '91', model });
+  assert.equal(body.regenerate_message_id, '91');
+  consume('meta', { ...meta, assistant_message_id: '93' });
+  consume('delta', { text: '另一个版本' });
+  assert.throws(() => consume('done', done), /消息 ID/);
+  assert.deepEqual(chat.messages, [question, answer]);
+  consume('done', { ...done, assistant_message_id: '93' });
+  assert.equal(chat.messages.length, 2);
+  assert.equal(chat.messages[1].content, '另一个版本');
+});
+
+test('partial continuation survives a failed history refresh without duplicating the prefix', () => {
+  const chat = conversation([question, answer]);
+  const { flight, consume } = createReply(chat, resume);
+  consume('meta', meta);
+  consume('delta', { text: '后文' });
+  preservePartialReply(chat, flight, '中断', '', false);
+  assert.equal(chat.messages.length, 2);
+  assert.equal(chat.messages[1].state, 'interrupted');
+  assert.equal(chat.messages[1].content, '前文后文');
+  assert.equal(chat.messages[1].continue_from, undefined);
+});
+
+test('a retry conflict confirms only the same saved question and attachments', () => {
+  const state = new ChatState();
+  const chat = conversation([question, { ...answer, state: 'completed' }]);
+  const error = new ApiError('该请求已处理或正在生成，请刷新历史后重试。', 'conflict', 409);
+  assert.equal(reconcileUnconfirmedReply(state, chat, send, error, true, true, false), send);
+  const other = { ...send, attachments: [{ id: '11', mode: 'text' }] };
+  assert.equal(reconcileUnconfirmedReply(state, chat, other, error, true, true, false), undefined);
+  assert.ok(state.activity(chat.id).notice);
+});
+
+test('stopping after the server completed a reply clears the stream without a false cancellation notice', () => {
+  const state = new ChatState();
+  const chat = conversation();
+  const reply = createReply(chat, send);
+  const activity = state.activity(chat.id);
+  activity.flight = reply.flight;
+  reply.consume('meta', meta);
+  reply.flight.stopped = true;
+  chat.messages.push({ ...answer, state: 'completed' });
+  finishReply(state, chat, reply, {
+    refreshed: true, savedFlightError: '', quotaError: '', chatCredentialEnabled: false,
+  });
+  assert.equal(activity.flight, undefined);
+  assert.equal(activity.notice, undefined);
+  assert.equal(state.busy(chat), false);
+});
+
+test('quota rejection keeps a continuation retry only while the answer revision still matches', () => {
+  const state = new ChatState();
+  const chat = conversation([question, answer]);
+  const outcome = { refreshed: true, savedFlightError: '', quotaError: '额度不足', chatCredentialEnabled: false };
+  const activity = state.activity(chat.id);
+  const reply = createReply(chat, resume);
+  finishReply(state, chat, reply, outcome);
+  assert.equal(activity.action, resume);
+  assert.equal(activity.failure, '额度不足');
+  chat.messages[1] = { ...answer, continue_from: 'v2' };
+  finishReply(state, chat, createReply(chat, resume, true), outcome);
+  assert.equal(activity.action, undefined);
+});
+
+test('context checks count UTF-8 bytes independently for each role', () => {
+  const user = { role: 'user', content: '中'.repeat(80 * 1024) };
+  const assistant = { role: 'assistant', content: 'x'.repeat(4 * 1024 * 1024) };
+  assert.equal(withinContextLimit([user, assistant]), true);
+  assert.equal(withinContextLimit([user, question]), false);
+  assert.equal(withinContextLimit([assistant, answer]), false);
+  assert.equal(withinContextLimit(Array(201).fill(question)), false);
+});
+
+test('forget and reset cancel only the affected streams and discard stale retry state', () => {
+  const state = new ChatState();
+  const chat = conversation([question, answer]);
+  const a = createReply(chat, resume).flight;
+  const b = createReply(conversation(), send).flight;
+  Object.assign(state.activity(chat.id), { flight: a, action: resume });
+  state.activity('43').flight = b;
+  assert.equal(state.matchingAction(chat), resume);
+  chat.messages[1] = { ...answer, continue_from: 'v2' };
+  assert.equal(state.matchingAction(chat), undefined);
+  state.forget(chat.id);
+  assert.equal(state.isCurrent(chat.id, a), false);
+  assert.equal(a.controller.signal.aborted, true);
+  assert.equal(b.controller.signal.aborted, false);
+  assert.equal(state.activity(chat.id).action, undefined);
+  state.reset();
+  assert.equal(b.controller.signal.aborted, true);
+  assert.equal(state.isCurrent('43', b), false);
+});
+
+test('a delayed unauthorized response cannot sign out a new session', async t => {
+  const onSignOut = t.mock.fn();
+  const client = createClient('', onSignOut);
+  const response = Promise.withResolvers();
+  const fetch = t.mock.method(globalThis, 'fetch', () => response.promise);
+  client.setSession({ session_id: 'old' });
+  const pending = client.api('/api/models');
+  assert.equal(fetch.mock.calls[0].arguments[1].headers['X-Chat-Session'], 'old');
+  client.setSession({ session_id: 'new' });
+  response.resolve(Response.json({ code: 'unauthenticated' }, { status: 401 }));
+  await assert.rejects(pending, { code: 'session_changed' });
+  assert.equal(onSignOut.mock.callCount(), 0);
+  assert.equal(client.session.session_id, 'new');
+});
+
+test('draft confirmation preserves edits and drafts are isolated by session', () => {
+  const drafts = createDrafts();
+  drafts.setSession('a');
+  drafts.write('42', '改过的草稿');
+  drafts.confirm('42', '旧草稿');
+  assert.equal(drafts.visible('42'), '改过的草稿');
+  drafts.setSession('b');
+  assert.equal(drafts.restore('42'), '');
+});

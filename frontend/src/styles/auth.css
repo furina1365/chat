@@ -1,0 +1,210 @@
+.auth-dialog {
+  margin: auto;
+  width: min(calc(100% - 32px), 392px);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+}
+
+.auth-dialog::backdrop {
+  background: rgb(244 244 247 / 0.68);
+  backdrop-filter: blur(8px);
+}
+
+html[data-theme="dark"] .auth-dialog::backdrop {
+  background: rgb(9 9 11 / 0.68);
+}
+
+.auth-card {
+  width: 100%;
+  padding: 22px 22px 20px;
+}
+
+.auth-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.brand-wordmark {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+
+.auth-header {
+  margin-bottom: 18px;
+}
+
+.auth-card h2 {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  margin: 0;
+}
+
+.auth-intro {
+  color: var(--text-muted);
+  font-size: 13px;
+  margin: 4px 0 0;
+}
+
+.account-form {
+  display: grid;
+  gap: 12px;
+}
+
+.account-form label {
+  display: grid;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.account-form label > span:not(#email-address-label),
+.field-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.account-form input,
+.library-share-content select,
+#library-permission-form select {
+  min-width: 0;
+  width: 100%;
+  height: 36px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13.5px;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.account-form input:focus,
+.library-share-content select:focus,
+#library-permission-form select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.auth-card .primary-button {
+  width: 100%;
+  margin-top: 2px;
+}
+
+.auth-links {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+#auth-status,
+#auth-turnstile-status,
+#account-status {
+  font-size: 12.5px;
+  line-height: 1.5;
+  margin: 0;
+  color: var(--danger);
+  white-space: pre-line;
+}
+
+#auth-status:empty,
+#auth-turnstile-status:empty,
+#account-status:empty {
+  display: none;
+}
+
+#auth-registration-closed {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+#auth-status.success,
+#account-status.success {
+  color: var(--success);
+}
+
+/* Turnstile Dialog */
+
+.chat-entry {
+  display: grid;
+  min-height: 100vh;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 24px 12px;
+  background: var(--bg);
+}
+
+.chat-entry-content {
+  display: grid;
+  width: min(100%, 352px);
+  justify-items: center;
+  gap: 18px;
+  text-align: center;
+}
+
+.chat-entry-mark {
+  width: 52px;
+  height: 52px;
+}
+
+.chat-entry-mark svg {
+  width: 32px;
+  height: 32px;
+}
+
+.chat-verification {
+  width: 100%;
+}
+
+.chat-verification-inline {
+  position: relative;
+}
+
+.chat-verification-inline .chat-verification {
+  width: min(100%, 352px);
+  margin: 0 auto 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.chat-verification-inline .chat-verification.checking {
+  position: absolute;
+  bottom: 0;
+  inset-inline: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+#chat-turnstile-status {
+  margin: 0 0 6px;
+}
+
+#chat-turnstile-status:empty {
+  display: none;
+}
+
+#chat-turnstile-widget {
+  min-width: 0;
+}
+
+#chat-turnstile-retry {
+  margin-top: 6px;
+}

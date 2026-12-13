@@ -1,8 +1,7 @@
-import { $, formInput } from './dom';
+import { bindAdminLogin } from './admin/login';
+import { $, feedback, formInput } from './dom';
+import { errorMessage } from './errors';
 import { initTheme } from './theme';
-import { loadTurnstile } from './turnstile';
-import type { TurnstileApi } from './turnstile';
-import type { AuthConfig } from './types';
 
 interface AdminUser {
   id: string;
@@ -14,11 +13,7 @@ interface AdminUser {
 }
 interface UserPage { items: AdminUser[]; next_before_id: string | null }
 type Action = 'rename' | 'disable' | 'enable' | 'logout';
-interface LoginChallenge { ready: boolean; token?: string; api?: TurnstileApi; widgetId?: string }
-const loginForm = $<HTMLFormElement>('#admin-login-form');
-const loginSubmit = $<HTMLButtonElement>('#admin-login-submit');
-const challengeSection = $('#admin-turnstile');
-const challengeRetry = $<HTMLButtonElement>('#admin-turnstile-retry');
+
 const searchForm = $<HTMLFormElement>('#admin-search');
 const actionForm = $<HTMLFormElement>('#admin-action-form');
 const dialog = $<HTMLDialogElement>('#admin-dialog');
@@ -29,18 +24,17 @@ let search = '';
 let loading = false;
 let selected: { user: AdminUser; action: Action } | null = null;
 let actionBusy = false;
-let loginBusy = false;
-let loginChallenge: LoginChallenge | undefined;
 let epoch = 0;
+const login = bindAdminLogin(request, showPanel);
 
 class RequestError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
-function message(error: unknown) { return error instanceof Error ? error.message : '请求失败，请稍后重试。'; }
+
 function status(text = '', success = false) {
-  $('#admin-status').textContent = text;
-  $('#admin-status').classList.toggle('success', success);
+  feedback($('#admin-status'), text, success);
 }
+
 async function request<T>(path: string, body?: object): Promise<T> {
   const response = await fetch(path, {
     method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin',
@@ -57,64 +51,7 @@ async function request<T>(path: string, body?: object): Promise<T> {
 function busy(form: HTMLFormElement, value: boolean) {
   form.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button').forEach(control => { control.disabled = value; });
 }
-function updateLoginSubmit() {
-  loginSubmit.disabled = loginBusy || !loginChallenge?.ready;
-}
-function challengeStatus(text = '', retry = false) {
-  $('#admin-turnstile-status').textContent = text;
-  challengeRetry.hidden = !retry;
-}
-function clearLoginChallenge() {
-  const challenge = loginChallenge;
-  loginChallenge = undefined;
-  if (challenge?.widgetId !== undefined) challenge.api?.remove(challenge.widgetId);
-  challengeSection.hidden = true;
-  challengeStatus();
-  updateLoginSubmit();
-}
-async function mountLoginChallenge() {
-  clearLoginChallenge();
-  const challenge: LoginChallenge = { ready: false };
-  loginChallenge = challenge;
-  const fail = (text: string) => {
-    if (loginChallenge !== challenge) return;
-    challenge.token = undefined;
-    challenge.ready = false;
-    challengeSection.hidden = false;
-    challengeStatus(text, true);
-    updateLoginSubmit();
-  };
-  try {
-    const { turnstile } = await request<AuthConfig>('/api/auth/config');
-    if (loginChallenge !== challenge) return;
-    if (!turnstile.enabled) {
-      challenge.ready = true;
-      updateLoginSubmit();
-      return;
-    }
-    challengeSection.hidden = false;
-    challengeStatus('正在加载人机验证…');
-    challenge.api = await loadTurnstile();
-    if (loginChallenge !== challenge) return;
-    challengeStatus('请完成人机验证。');
-    challenge.widgetId = challenge.api.render($('#admin-turnstile-widget'), {
-      sitekey: turnstile.site_key, action: 'admin_login', size: 'flexible', retry: 'never',
-      'refresh-expired': 'manual', 'refresh-timeout': 'manual', 'response-field': false,
-      callback: (token) => {
-        if (loginChallenge !== challenge) return;
-        challenge.token = token;
-        challenge.ready = true;
-        challengeStatus();
-        updateLoginSubmit();
-      },
-      'expired-callback': () => fail('人机验证已过期，请重试。'),
-      'timeout-callback': () => fail('人机验证超时，请重试。'),
-      'error-callback': () => { fail('人机验证失败，请重试。'); return true; },
-    });
-  } catch (error) {
-    fail(challengeSection.hidden ? '无法读取登录设置，请重试。' : message(error));
-  }
-}
+
 function showLogin() {
   if (!$('#admin-login').hidden) return;
   ++epoch;
@@ -122,18 +59,15 @@ function showLogin() {
   $('#admin-users').replaceChildren();
   $('#admin-panel').hidden = true;
   $('#admin-initial').hidden = true;
-  $('#admin-login').hidden = false;
   dialog.close();
-  formInput(loginForm, 'password').focus();
-  void mountLoginChallenge();
+  login.show();
 }
+
 async function showPanel() {
   ++epoch;
   $('#admin-initial').hidden = true;
-  $('#admin-login').hidden = true;
-  clearLoginChallenge();
+  login.hide();
   $('#admin-panel').hidden = false;
-  loginForm.reset();
   search = ''; searchInput.value = '';
   await loadUsers();
 }
@@ -178,7 +112,7 @@ async function loadUsers(more = false) {
     nextId = data.next_before_id;
     status();
   } catch (error) {
-    if (version === epoch) status(message(error));
+    if (version === epoch) status(errorMessage(error));
     else if (error instanceof RequestError && error.status === 401) $('#login-status').textContent = error.message;
   } finally {
     loading = false; busy(searchForm, false); $<HTMLButtonElement>('#admin-more').disabled = false;
@@ -202,30 +136,7 @@ function openAction(user: AdminUser, action: Action) {
   dialog.showModal();
   if (action === 'rename') input.select(); else $('#dialog-cancel').focus();
 }
-loginForm.addEventListener('submit', async event => {
-  event.preventDefault();
-  if (loginBusy || !loginChallenge?.ready) return;
-  const token = loginChallenge.token;
-  const password = formInput(loginForm, 'password');
-  loginBusy = true;
-  password.disabled = true;
-  challengeRetry.disabled = true;
-  updateLoginSubmit();
-  $('#login-status').textContent = '正在登录…';
-  try {
-    await request('/api/admin/login', { password: password.value, ...(token ? { turnstile_token: token } : {}) });
-    $('#login-status').textContent = ''; await showPanel();
-  } catch (error) {
-    $('#login-status').textContent = message(error);
-    void mountLoginChallenge();
-  } finally {
-    loginBusy = false;
-    password.disabled = false;
-    challengeRetry.disabled = false;
-    updateLoginSubmit();
-  }
-});
-challengeRetry.addEventListener('click', () => void mountLoginChallenge());
+
 searchForm.addEventListener('submit', event => { event.preventDefault(); search = searchInput.value.trim(); void loadUsers(); });
 $('#admin-refresh').addEventListener('click', () => { void loadUsers(); });
 $('#admin-more').addEventListener('click', () => { void loadUsers(true); });
@@ -251,8 +162,8 @@ actionForm.addEventListener('submit', async event => {
     if (version !== epoch) return;
     dialog.close(); status({ rename: '用户名已修改。', disable: '账号已停用。', enable: '账号已启用。', logout: '已退出该用户的全部设备。' }[action], true);
   } catch (error) {
-    if (version === epoch) $('#dialog-status').textContent = message(error);
-    else $('#login-status').textContent = message(error);
+    if (version === epoch) $('#dialog-status').textContent = errorMessage(error);
+    else $('#login-status').textContent = errorMessage(error);
   } finally {
     actionBusy = false; busy(actionForm, false);
     formInput(actionForm, 'username').disabled = action !== 'rename';
@@ -261,11 +172,11 @@ actionForm.addEventListener('submit', async event => {
 $('#admin-logout').addEventListener('click', async () => {
   const button = $<HTMLButtonElement>('#admin-logout'); button.disabled = true;
   try { await request('/api/admin/logout', {}); showLogin(); }
-  catch (error) { status(message(error)); }
+  catch (error) { status(errorMessage(error)); }
   finally { button.disabled = false; }
 });
 initTheme();
 request('/api/admin/me').then(showPanel).catch(error => {
   showLogin();
-  if (!(error instanceof RequestError && error.status === 401)) $('#login-status').textContent = message(error);
+  if (!(error instanceof RequestError && error.status === 401)) $('#login-status').textContent = errorMessage(error);
 });

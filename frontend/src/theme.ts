@@ -14,7 +14,7 @@ function applyTheme(theme: Theme, instant = false) {
   if (instant) document.documentElement.classList.add('theme-switching');
   document.documentElement.dataset.theme = theme;
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta) meta.content = theme === 'dark' ? '#0f1012' : '#ffffff';
+  if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
   if (instant) {
     void document.documentElement.offsetHeight;
     document.documentElement.classList.remove('theme-switching');

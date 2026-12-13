@@ -1,0 +1,56 @@
+/* Backgrounds are fetched only when the public hero or an empty chat is visible. */
+:root {
+  --sky: #edf4fc;
+  --coast: url("/assets/coast-day.webp");
+}
+
+html[data-theme="dark"] {
+  --sky: #0b1930;
+  --coast: url("/assets/coast-night.webp");
+}
+
+@media (max-width: 800px) {
+  :root { --coast: url("/assets/coast-day-sm.webp"); }
+  html[data-theme="dark"] { --coast: url("/assets/coast-night-sm.webp"); }
+}
+
+.landing-hero,
+.workspace.empty {
+  isolation: isolate;
+  overflow: clip;
+}
+
+.landing-hero {
+  position: relative;
+  background: var(--sky);
+}
+
+.coast {
+  display: none;
+  position: absolute;
+  z-index: -1;
+  inset: auto 0 0;
+  pointer-events: none;
+  background: var(--coast) center bottom / 100% 100% no-repeat;
+  mask-image: linear-gradient(transparent, black 32%);
+}
+
+.landing-hero .coast {
+  display: block;
+  height: min(100%, clamp(150px, 33.333vw, 695px));
+}
+
+.workspace.empty {
+  background: linear-gradient(var(--bg) 45%, var(--sky) 85%);
+}
+
+.workspace.empty .topbar { background: transparent; }
+
+@media (min-height: 580px) {
+  .workspace.empty .coast {
+    display: block;
+    aspect-ratio: 3;
+    min-height: 140px;
+    max-height: 51%;
+  }
+}

@@ -1,10 +1,11 @@
-name: C++ unit tests
+name: C++ unit and integration tests
 
 on:
   pull_request:
     branches: [master]
   push:
     branches: [master]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,7 +14,9 @@ jobs:
   unit:
     name: GoogleTest (${{ matrix.backend }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     strategy:
+      fail-fast: false
       matrix:
         backend: [reactor, proactor]
     steps:
@@ -22,14 +25,44 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ca-certificates cmake g++ make pkg-config python3 \
+            ca-certificates cmake g++ make openssl pkg-config python3 \
             libcurl4-openssl-dev libgtest-dev libicu-dev libmysqlclient-dev libssl-dev liburing-dev
-      - name: Build GoogleTest suite
+      - name: Build server and test executables
+        id: build
         env:
           CHAT_NET_BACKEND: ${{ matrix.backend }}
         run: |
           cmake -S . -B build-unit -DCMAKE_BUILD_TYPE=Release \
-            -DNET_BACKEND="$CHAT_NET_BACKEND" -DCHAT_BUILD_TESTS=ON
-          cmake --build build-unit --target chat_unit_tests --parallel 4
+            -DNET_BACKEND="$CHAT_NET_BACKEND" -DCHAT_BUILD_TESTS=ON \
+            -DCHAT_ENABLE_SITEVERIFY_TEST_ENDPOINT=ON
+          cmake --build build-unit --parallel 4
       - name: Run every unit test
-        run: ctest --test-dir build-unit -L '^unit$' --no-tests=error --output-on-failure
+        run: |
+          ctest --test-dir build-unit -L '^unit$' --no-tests=error --output-on-failure \
+            --output-junit unit-results.xml
+
+      - name: Verify regression database isolation and cleanup
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.backend == 'reactor' }}
+        env:
+          CHAT_TEST_DATABASES: docker
+        run: |
+          ctest --test-dir build-unit -L '^database$' --no-tests=error --output-on-failure \
+            --output-junit database-results.xml
+
+      - name: Run backend integration tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CHAT_TEST_DATABASES: docker
+        run: |
+          ctest --test-dir build-unit -L '^integration$' --parallel 2 --no-tests=error --output-on-failure \
+            --output-junit integration-results.xml
+
+      - name: Upload backend test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: backend-results-${{ matrix.backend }}
+          path: |
+            build-unit/*-results.xml
+            build-unit/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore

@@ -326,6 +326,8 @@ ctest --test-dir build-proactor -R '^integration\.http\.safe_defaults$' --output
 
 测试源代码按功能组织在 `tests/`。GoogleTest 单测和后端集成复用服务构建中的 C++ 目标。Python 提供真实进程、模拟上游、数据库、故障控制等测试设施。CTest 同时提供 Playwright、测试数据库和发布检查的入口。
 
+[后端 CI](../.github/workflows/unit-tests.yml) 在 Reactor 和 Proactor 上分别构建全部测试目标，依次运行 `unit` 和 `integration`。Reactor 还运行 `database`，检查两轮有重叠的测试能否各自清理数据。两种后端分别上传 JUnit 报告和 CTest 日志。
+
 分别配置 Reactor 和 Proactor 测试构建。运行 Turnstile 回归时启用本机 Siteverify 测试入口。
 
 ```bash
@@ -345,7 +347,9 @@ ctest --test-dir build-reactor -L '^release$' --output-on-failure
 
 ### 浏览器
 
-GitHub Actions 的独立 [Playwright E2E 工作流](../.github/workflows/e2e.yml) 在面向 `master` 的 PR、`master` 推送和手动触发时运行。它使用 Chromium、Reactor 和隔离的 MySQL、Redis 容器运行 `browser` 标签下的用例，包括 Nginx 代理场景，并保存 JUnit 报告和 CTest 日志。
+GitHub Actions 的独立 [Playwright E2E 工作流](../.github/workflows/e2e.yml) 在面向 `master` 的 PR、`master` 推送和手动触发时运行。它会重新构建前端、运行 Node.js 单测并检查生成的资源是否已提交。随后运行 `release` 发布脚本测试，并使用 Reactor 和隔离的 MySQL、Redis 容器运行 Chromium 端到端测试与 `qt.live`。各组单独保存 JUnit 报告。
+
+`browser.landing_page` 检查桌面和窄屏在两种主题下只请求对应的背景图，再通过 Chromium 缓存事件确认再次访问时复用静态资源。测试还会暂缓返回背景图与 Markdown 脚本，验证用户可以先输入、示例可以先读纯文本，资源加载完成后输入框位置和草稿保持不变。
 
 安装 `playwright-core`，并使用本机的 Chrome 或 Chromium。配置路径后，用 `browser` 标签运行浏览器用例。
 
@@ -370,7 +374,9 @@ NODE_PATH=/tmp/chat-browser-deps/node_modules \
 
 ### Qt 桌面客户端
 
-使用 Qt 客户端的独立构建目录启用 `CHAT_QT_BUILD_TESTS`，通过 CTest 的 `qt` 标签运行组件测试和窗口集成测试。[分组和运行命令](../qt-client/README.md#运行测试)
+[Qt CI](../.github/workflows/qt-client.yml) 在 Ubuntu 24.04 的 amd64 与 arm64 上运行 `qt` 标签的离线回归，安装本轮生成的 DEB，然后通过默认配置和 `--config` 启动 `/usr/bin/chat-qt`，检查首页、脚本、样式、背景以及会话请求。正式窗口由 `qt.webengine` 覆盖，旧版渲染器由 `qt.renderer` 单独覆盖。
+
+启用 `CHAT_QT_BUILD_TESTS` 并指定 `CHAT_QT_TEST_SERVER` 后，可用 `qt.live` 验证真实服务端登录、发送、历史恢复和文件传输。[分组和运行命令](../qt-client/README.md#运行测试)
 
 ### 资料库
 

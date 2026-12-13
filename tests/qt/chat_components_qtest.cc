@@ -41,7 +41,7 @@ private slots:
   {
     QFETCH(QString, input);
     QFETCH(QString, origin);
-    QCOMPARE(ChatApi::serverUrl(input), QUrl(origin));
+    QCOMPARE(ClientConfig::serverUrl(input), QUrl(origin));
   }
 
   void loadsExplicitClientConfig_data()

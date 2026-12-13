@@ -105,6 +105,12 @@ public:
   bool allowContinuation = false;
   int modelsSessionError = 0;
   QList<Request> requests;
+  struct Asset {
+    QByteArray contentType;
+    QByteArray data;
+  };
+  QHash<QByteArray, Asset> assets;
+  QUrl redirectTarget;
 
 private:
   static void json(QTcpSocket* socket, const QByteArray& status, const QJsonObject& body,
@@ -175,6 +181,27 @@ private:
 
   void respond(QTcpSocket* socket, const Request& request)
   {
+    if (request.method == "GET" && request.path == "/redirect" && !redirectTarget.isEmpty()) {
+      socket->write("HTTP/1.1 302 Found\r\nLocation: " + redirectTarget.toEncoded() +
+                    "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      socket->disconnectFromHost();
+      return;
+    }
+    if (request.method == "GET" && assets.contains(request.path)) {
+      const auto& asset = assets[request.path];
+      socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: " + asset.contentType +
+                    "\r\nContent-Length: " + QByteArray::number(asset.data.size()) + "\r\n\r\n" + asset.data);
+      socket->disconnectFromHost();
+      return;
+    }
+    if (request.method == "GET" && request.path == "/api/auth/me") {
+      if (request.headers.value("cookie") != kSessionCookie) {
+        json(socket, "401 Unauthorized", {{"code", "unauthenticated"}, {"error", "未登录。"}});
+      } else {
+        json(socket, "200 OK", {{"session_id", QString::fromLatin1(kSessionId)}, {"user", user()}});
+      }
+      return;
+    }
     if (request.method == "GET" && request.path == "/api/auth/config") {
       if (!configAvailable) {
         json(socket, "503 Service Unavailable", {{"error", "登录配置暂不可用。"}});
@@ -199,6 +226,24 @@ private:
     }
     if (request.headers.value("cookie") != kSessionCookie || request.headers.value("x-chat-session") != kSessionId) {
       json(socket, "401 Unauthorized", {{"error", "未登录。"}});
+      return;
+    }
+    if (request.method == "GET" && request.path == "/api/auth/chat-credential") {
+      json(socket, "200 OK", {{"enabled", false}});
+      return;
+    }
+    static const QByteArray note = "会议\n记录";
+    if (request.method == "GET" && request.path == "/api/library/items") {
+      const QJsonObject item{{"id", "17"}, {"kind", "text"}, {"name", "会议纪要"}, {"size", note.size()}};
+      json(socket, "200 OK", {{"items", QJsonArray{item}}, {"next_before", QJsonValue::Null},
+                              {"used_bytes", note.size()}, {"quota_bytes", 4096}, {"max_text_bytes", 1024},
+                              {"max_file_bytes", 2048}, {"default_access", "owner"}});
+      return;
+    }
+    if (request.method == "GET" && request.path == "/api/library/content" && request.query.queryItemValue("id") == "17") {
+      socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                    "Content-Length: " + QByteArray::number(note.size()) + "\r\n\r\n" + note);
+      socket->disconnectFromHost();
       return;
     }
     if (request.method == "GET" && request.path == "/api/models") {
@@ -330,7 +375,8 @@ private:
       json(socket, "200 OK", {{"personal", QJsonObject{{"confirmed_tokens", 12}, {"limit", 50}, {"missing_usage", true}}},
                              {"site", QJsonObject{{"confirmed_tokens", 30}, {"limit", 100}, {"missing_usage", false}}}});
     } else if (request.method == "POST" && request.path == "/api/auth/logout") {
-      json(socket, "200 OK", {{"ok", true}});
+      json(socket, "200 OK", {{"ok", true}},
+           "Set-Cookie: example_chat_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax\r\n");
     } else if (request.method == "POST" && request.path == "/api/auth/username") {
       username_ = request.body.value("username").toString();
       json(socket, "200 OK", {{"user", user()}});

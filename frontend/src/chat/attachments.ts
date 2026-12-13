@@ -1,4 +1,4 @@
-import type { Attachment, AttachmentMode, AttachmentSelection, MessageAttachment } from './types';
+import type { Attachment, AttachmentMode, AttachmentSelection, MessageAttachment } from '../types';
 
 type DraftId = string | null;
 interface Entry {

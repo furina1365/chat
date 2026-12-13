@@ -12,18 +12,6 @@ bool ApiResponse::sessionEnded() const
 
 ChatApi::ChatApi(QObject* parent) : QObject(parent) {}
 
-QUrl ChatApi::serverUrl(const QString& address)
-{
-  QUrl url(address.trimmed(), QUrl::StrictMode);
-  if (!url.isValid() || (url.scheme() != "http" && url.scheme() != "https") ||
-      url.host().isEmpty() || url.authority().contains('@') || url.hasQuery() ||
-      url.hasFragment() || (!url.path().isEmpty() && url.path() != "/")) {
-    return {};
-  }
-  url.setPath({});
-  return url;
-}
-
 ApiResponse ChatApi::readResponse(QNetworkReply* reply)
 {
   ApiResponse result;

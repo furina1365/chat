@@ -37,6 +37,7 @@ WORKDIR /app
 COPY --from=build /src/build/server ./build/server
 COPY frontend/index.html frontend/admin.html frontend/favicon.svg ./frontend/
 COPY frontend/src/app.js frontend/src/styles.css frontend/src/admin.js frontend/src/admin.css frontend/src/library-tools.css ./frontend/src/
+COPY frontend/assets/ ./frontend/assets/
 COPY frontend/vendor/ ./frontend/vendor/
 
 USER server
