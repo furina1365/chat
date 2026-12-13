@@ -8,5 +8,6 @@ struct ClientConfig {
   QUrl server;
   QString error;
 
+  static QUrl serverUrl(const QString& address);
   static ClientConfig load(const QString& path = {});
 };

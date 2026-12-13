@@ -25,20 +25,7 @@ parse_release_tag = release_bundle.parse_release_tag
 check_repo = release_bundle.check_repo
 build_release_bundle = release_bundle.build_release_bundle
 
-REQUIRED_FRONTEND_FILES = (
-    "frontend/index.html",
-    "frontend/admin.html",
-    "frontend/favicon.svg",
-    "frontend/src/app.js",
-    "frontend/src/styles.css",
-    "frontend/src/admin.js",
-    "frontend/src/admin.css",
-    "frontend/src/library-tools.css",
-    "frontend/vendor/markdown.js",
-    "frontend/vendor/library-tools.js",
-    "frontend/vendor/katex.css",
-    "frontend/vendor/THIRD-PARTY-NOTICES.txt",
-)
+REQUIRED_FRONTEND_FILES = release_bundle.REQUIRED_FRONTEND_FILES
 
 ALLOWLIST_STATIC_FILES = (
     "compose.yaml",

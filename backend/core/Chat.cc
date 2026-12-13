@@ -99,6 +99,10 @@ namespace chat::detail
         {"/vendor/markdown.js", {"vendor/markdown.js", "text/javascript; charset=utf-8"}},
         {"/vendor/library-tools.js", {"vendor/library-tools.js", "text/javascript; charset=utf-8"}},
         {"/vendor/katex.css", {"vendor/katex.css", "text/css; charset=utf-8"}},
+        {"/assets/coast-day.webp", {"assets/coast-day.webp", "image/webp"}},
+        {"/assets/coast-day-sm.webp", {"assets/coast-day-sm.webp", "image/webp"}},
+        {"/assets/coast-night.webp", {"assets/coast-night.webp", "image/webp"}},
+        {"/assets/coast-night-sm.webp", {"assets/coast-night-sm.webp", "image/webp"}},
         {"/favicon.svg", {"favicon.svg", "image/svg+xml"}}};
     const auto query_pos = request.path.find('?');
     const auto path = request.path.substr(0, query_pos);

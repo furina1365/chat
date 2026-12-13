@@ -1,0 +1,417 @@
+/* ==========================================================================
+   Account Settings Page
+   ========================================================================== */
+
+.account-page {
+  flex: 1;
+  min-width: 0;
+  padding: 24px 28px 36px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--bg);
+}
+
+.account-page-content {
+  max-width: 640px;
+  margin: 0 auto;
+}
+
+.account-page .account-form {
+  max-width: 400px;
+}
+
+.account-page .account-form > .primary-button {
+  justify-self: start;
+}
+
+.account-page .account-heading {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.account-page #account-status {
+  margin-top: 12px;
+}
+
+.account-page #account-status:not(:empty) {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-bg);
+  margin-bottom: 14px;
+}
+
+.account-page #account-status.success:not(:empty) {
+  background: var(--success-bg);
+}
+
+.account-heading,
+.account-heading-main {
+  display: flex;
+  align-items: center;
+}
+
+.account-heading {
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.account-heading-main {
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+}
+
+.account-heading h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.02em;
+  flex-shrink: 0;
+}
+
+.account-back {
+  margin-left: -6px;
+}
+
+.account-back svg {
+  width: 16px;
+  height: 16px;
+  transform: rotate(-90deg);
+}
+
+.account-close {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+
+.account-home {
+  margin-top: 16px;
+}
+
+.settings-list {
+  display: grid;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  text-align: left;
+  transition: background-color 0.1s ease;
+}
+
+.settings-row:last-child {
+  border-bottom: 0;
+}
+
+.settings-row:hover,
+.settings-row:focus-visible {
+  background: var(--surface-subtle);
+  outline-offset: -2px;
+}
+
+.settings-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+
+.settings-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.settings-copy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 1;
+  min-width: 0;
+  gap: 10px;
+}
+
+.settings-copy strong {
+  flex-shrink: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.settings-copy small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.settings-chevron {
+  width: 14px;
+  height: 14px;
+  transform: rotate(-90deg);
+  color: var(--text-muted);
+}
+
+.account-session-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.account-logout {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.account-logout svg {
+  width: 14px;
+  height: 14px;
+}
+
+.account-logout:hover {
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.account-logout-all {
+  border-color: transparent;
+  background: transparent;
+  color: var(--danger);
+}
+
+.account-logout-all:hover {
+  border-color: transparent;
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.logout-description {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+.confirmation-actions {
+  margin-top: 18px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.account-page .account-panel {
+  margin-top: 16px;
+}
+
+.account-page .field-hint {
+  margin: 0 0 14px;
+}
+
+.verification-row {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+}
+
+.verification-row label {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#email-summary {
+  overflow-wrap: anywhere;
+}
+
+/* Devices Table */
+
+.account-page[data-view="devices"] .account-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.account-page[data-view="devices"] #account-status:empty,
+#devices-status:empty {
+  display: none;
+}
+
+.device-logout-all {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.device-logout-all:hover {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+
+.device-table-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.device-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: left;
+  font-size: 13px;
+}
+
+.device-table th {
+  padding: 9px 12px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.device-table th:first-child { width: 38%; }
+.device-table th:last-child { width: 42px; }
+
+.device-row td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+}
+
+.device-row:last-child td {
+  border-bottom: 0;
+}
+
+.device-row.is-current,
+.device-row:hover,
+.device-row:focus-within {
+  background: var(--surface-subtle);
+}
+
+.device-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.device-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.current-device {
+  flex-shrink: 0;
+  color: var(--info);
+  background: var(--info-bg);
+  font-size: 10.5px;
+  font-weight: 500;
+  border-radius: 999px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+
+.device-time {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.device-row .device-actions {
+  padding: 6px 6px 6px 0;
+}
+
+.device-menu-trigger {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-xs);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.device-menu-trigger[aria-expanded="true"] {
+  background: var(--surface-active);
+}
+
+.device-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  min-width: 132px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+
+.device-menu button {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--danger);
+  text-align: left;
+  font-size: 13px;
+}
+
+.device-menu button:hover {
+  background: var(--danger-bg);
+}
+
+.device-footer {
+  margin-top: 10px;
+}
+
+.device-footer:has(button[hidden]) {
+  display: none;
+}

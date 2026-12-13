@@ -106,17 +106,36 @@ async function main() {
     // 4. Opening historical conversation lands at bottom without giant empty trailing blank
     await page.locator('#new-chat').click();
     await page.locator('#welcome:visible').waitFor();
-    await page.goto(convUrl);
-    await page.locator('#messages[aria-busy="false"] .message.assistant').nth(2).waitFor({ timeout: 5000 });
-    const historyScroll = await page.evaluate(() => {
+    const historyScroll = () => page.evaluate(() => {
       const scrollArea = document.querySelector('#conversation-scroll');
       return {
         activeTurns: document.querySelectorAll('.chat-turn.active-turn').length,
         nearBottom: scrollArea.scrollHeight - scrollArea.scrollTop - scrollArea.clientHeight,
       };
     });
-    assert.equal(historyScroll.activeTurns, 0, 'finished history load should not add artificial bottom spacer');
-    assert.ok(historyScroll.nearBottom <= 5, `expected historical open to sit at bottom, got ${JSON.stringify(historyScroll)}`);
+    const backgrounds = [];
+    page.on('request', request => {
+      if (request.url().includes('/assets/coast-')) backgrounds.push(request.url());
+    });
+    for (const scrollUp of [false, true]) {
+      // Keep Markdown pending until the history is already readable as plain text.
+      const blocked = Promise.withResolvers();
+      await page.route('**/vendor/markdown.js*', route => blocked.resolve(route), { times: 1 });
+      await page.goto(convUrl, { waitUntil: 'domcontentloaded' });
+      const last = page.locator('#messages[aria-busy="false"] .message.assistant').nth(2);
+      await last.getByText('Short final reply.').waitFor({ timeout: 5000 });
+      assert.ok((await historyScroll()).nearBottom <= 5, 'plain history should open at the bottom');
+      if (scrollUp) {
+        await page.locator('#conversation-scroll').evaluate(el => el.scrollTo({ top: 0, behavior: 'instant' }));
+      }
+      await (await blocked.promise).continue();
+      await last.locator('.message-content p').waitFor({ timeout: 5000 });
+      const formatted = await historyScroll();
+      assert.equal(formatted.activeTurns, 0, 'finished history should not add a bottom spacer');
+      if (scrollUp) assert.ok(formatted.nearBottom > 500, 'formatting must respect a manual scroll');
+      else assert.ok(formatted.nearBottom <= 5, 'formatted history should stay at the bottom');
+    }
+    assert.deepEqual(backgrounds, [], 'direct conversation links should skip home artwork');
 
     // 5. Mobile 390x844 turn anchor and jumping to the latest reply.
     const mobileContext = await browser.newContext({

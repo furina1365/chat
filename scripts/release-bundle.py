@@ -53,6 +53,10 @@ REQUIRED_FRONTEND_FILES = (
     "frontend/index.html",
     "frontend/admin.html",
     "frontend/favicon.svg",
+    "frontend/assets/coast-day.webp",
+    "frontend/assets/coast-day-sm.webp",
+    "frontend/assets/coast-night.webp",
+    "frontend/assets/coast-night-sm.webp",
     "frontend/src/app.js",
     "frontend/src/styles.css",
     "frontend/src/admin.js",
@@ -582,6 +586,10 @@ fi
 for f in \
   /app/frontend/index.html \
   /app/frontend/admin.html \
+  /app/frontend/assets/coast-day.webp \
+  /app/frontend/assets/coast-day-sm.webp \
+  /app/frontend/assets/coast-night.webp \
+  /app/frontend/assets/coast-night-sm.webp \
   /app/frontend/favicon.svg \
   /app/frontend/src/app.js \
   /app/frontend/src/styles.css \

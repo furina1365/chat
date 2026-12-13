@@ -77,6 +77,8 @@ TEST_F(FrontendTest, ServesOnlyRecognizedAssetsAndNumericConversationPaths)
   Write("vendor/markdown.js", "markdown script");
   Write("vendor/katex.css", "katex styles");
   Write("favicon.svg", "<svg/>");
+  const std::string webp("RIFF\0WEBP", 9);
+  Write("assets/coast-night-sm.webp", webp);
   const std::string font("wOF2\0font", 9);
   Write("vendor/fonts/KaTeX_Main.woff2", font);
 
@@ -104,6 +106,7 @@ TEST_F(FrontendTest, ServesOnlyRecognizedAssetsAndNumericConversationPaths)
       {"/vendor/markdown.js", "text/javascript; charset=utf-8", "markdown script", "no-cache"},
       {"/vendor/markdown.js?v=deadbeef01", "text/javascript; charset=utf-8", "markdown script", "public, max-age=31536000, immutable"},
       {"/vendor/katex.css", "text/css; charset=utf-8", "katex styles", "no-cache"},
+      {"/assets/coast-night-sm.webp?v=1234", "image/webp", webp, "public, max-age=31536000, immutable"},
       {"/favicon.svg", "image/svg+xml", "<svg/>", "no-cache"},
       {"/favicon.svg?v=deadbeef01", "image/svg+xml", "<svg/>", "public, max-age=31536000, immutable"},
       {"/vendor/fonts/KaTeX_Main.woff2", "font/woff2", font, "public, max-age=604800"},

@@ -47,13 +47,54 @@ async function longPaste(page) {
   assert.equal(await page.locator('#messages .user-message-text').textContent(), exact);
 }
 
+async function newChatLayout(page) {
+  assert.ok(await page.locator('#welcome .welcome-mark').isVisible());
+  assert.ok(await page.locator('#workspace .coast').isVisible());
+  await page.locator('#theme-toggle').click();
+  assert.equal(await page.locator('#library-theme-toggle').getAttribute('aria-pressed'), 'true');
+  const box = await page.locator('#chat-form .composer-box').boundingBox();
+  const files = await page.locator('#chat-add-files').boundingBox();
+  const model = page.locator('#model-select');
+  const trigger = await model.boundingBox();
+  const send = await page.locator('#send').boundingBox();
+  assert.ok(box.height >= 100 && box.height <= 140, 'the empty composer should fit two lines and controls');
+  assert.ok(files.x + files.width <= trigger.x && trigger.x + trigger.width <= send.x);
+  assert.ok(send.x + send.width <= box.x + box.width, 'the composer controls must fit');
+  await model.click();
+  const menu = await page.locator('#model-menu').boundingBox();
+  assert.ok(menu.y > box.y + box.height, 'leave a gap between the menu and the new chat composer');
+  assert.ok(menu.x >= 0 && menu.x + menu.width <= page.viewportSize().width);
+  await page.keyboard.press('Escape');
+  const starters = page.locator('#chat-examples');
+  assert.equal(await starters.locator('button:visible').count(), 3);
+  await starters.locator('[data-demo-scene="travel"]').click();
+  const prompt = page.locator('#prompt');
+  assert.match(await prompt.inputValue(), /京都/);
+  assert.ok(await prompt.evaluate(el => el === document.activeElement));
+  assert.ok(await starters.isHidden());
+  assert.equal(await page.locator('#messages .user').count(), 0);
+  await prompt.fill('');
+  assert.ok(await starters.isVisible());
+}
+
 async function recentHistory(page) {
   const titles = ['recent order A', 'recent order B'];
   const links = page.locator('#conversation-list .conversation-link');
   for (const title of titles) {
     await page.locator('#new-chat').click();
     await send(page, title);
+    assert.ok(await page.locator('#workspace .coast').isHidden());
+    assert.ok(await page.locator('#chat-examples').isHidden());
   }
+  assert.deepEqual((await links.allTextContents()).slice(0, 2), titles.toReversed());
+  await page.locator('#search-history').click();
+  const search = page.locator('#history-search');
+  await search.fill('RECENT ORDER B');
+  assert.deepEqual(await links.allTextContents(), [titles[1]]);
+  await search.fill('missing title');
+  await page.locator('#history-empty').getByText('没有匹配的对话').waitFor();
+  await search.press('Escape');
+  assert.equal(await search.isVisible(), false);
   assert.deepEqual((await links.allTextContents()).slice(0, 2), titles.toReversed());
   await links.getByText(titles[0], { exact: true }).click();
   await ready(page);
@@ -176,6 +217,8 @@ async function main() {
   const failures = [];
   try {
     for (const [issue, run, options] of [
+      ['new chat layout', newChatLayout, desktop],
+      ['narrow chat layout', newChatLayout, { ...mobile, viewport: { width: 320, height: 640 } }],
       [71, longPaste, desktop], [72, recentHistory, desktop], [73, deleteFromTouchSidebar, mobile],
       ['73 (hybrid)', deleteFromHybridTouchSidebar, mobile], [74, landscapeComposer, mobile], [75, firstDraft, desktop], [77, touchEnter, mobile],
     ]) {

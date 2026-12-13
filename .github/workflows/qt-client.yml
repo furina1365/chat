@@ -3,6 +3,9 @@ name: Qt client
 on:
   pull_request:
     branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
   workflow_call:
     inputs:
       tag:
@@ -16,7 +19,9 @@ permissions:
 jobs:
   build:
     name: Qt client (${{ matrix.arch }})
+    timeout-minutes: 25
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: amd64
@@ -31,7 +36,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake dpkg-dev file g++ make qt6-base-dev qt6-webengine-dev
+            cmake dpkg-dev file fonts-noto-cjk g++ make qt6-base-dev qt6-webengine-dev
 
       - name: Build Qt client
         run: |
@@ -42,7 +47,9 @@ jobs:
         run: QT_QPA_PLATFORM=offscreen ./build-qt/chat-qt --help
 
       - name: Run Qt client regression tests
-        run: ctest --test-dir build-qt -L '^qt$' --no-tests=error --output-on-failure
+        run: |
+          ctest --test-dir build-qt -L '^qt$' --no-tests=error --output-on-failure \
+            --output-junit qt-results.xml
 
       - name: Package Qt client
         env:
@@ -52,10 +59,38 @@ jobs:
           test "$(dpkg --print-architecture)" = "$PACKAGE_ARCH"
           tag="${RELEASE_TAG:-v0.0.0}"
           version="${tag#v}"
+          package="chat-qt-${tag}-linux-${PACKAGE_ARCH}.deb"
           # Debian sorts versions with a tilde suffix before the corresponding stable version.
           cpack --config build-qt/CPackConfig.cmake -G DEB -B dist/qt \
             -D "CPACK_DEBIAN_PACKAGE_VERSION=${version//-/\~}" \
-            -D "CPACK_DEBIAN_FILE_NAME=chat-qt-${tag}-linux-${PACKAGE_ARCH}.deb"
+            -D "CPACK_DEBIAN_FILE_NAME=$package"
+          echo "QT_PACKAGE=./dist/qt/$package" >> "$GITHUB_ENV"
+
+      - name: Install DEB and load the homepage from the packaged executable
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          QTWEBENGINE_CHROMIUM_FLAGS: --disable-gpu
+          CHAT_QT_TEST_EXECUTABLE: /usr/bin/chat-qt
+        run: |
+          dpkg-deb --field "$QT_PACKAGE" Depends | grep -Fq 'qt6-qpa-plugins'
+          dpkg-deb --field "$QT_PACKAGE" Depends | grep -Fq 'libqt6webenginewidgets6'
+          sudo apt-get install -y --no-install-recommends "$QT_PACKAGE"
+          test -x "$CHAT_QT_TEST_EXECUTABLE"
+          grep -Fxq 'Exec=chat-qt' /usr/share/applications/chat-qt.desktop
+          test -s /usr/share/icons/hicolor/256x256/apps/chat-qt.png
+          ./build-qt/chat-qt-webengine-tests launchesClient -o -,txt -o build-qt/qt-installed.xml,junitxml
+
+      - name: Upload Qt test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: qt-results-${{ matrix.arch }}
+          path: |
+            build-qt/qt-results.xml
+            build-qt/qt-installed.xml
+            build-qt/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
 
       - name: Upload Qt client package
         if: inputs.tag != ''

@@ -1,0 +1,126 @@
+/* ==========================================================================
+   Messages & Markdown Rendering
+   ========================================================================== */
+
+.messages {
+  width: min(100%, 760px);
+  margin: 0 auto;
+  padding: 20px 20px 24px;
+}
+
+.chat-turn {
+  display: flow-root;
+}
+
+.chat-turn + .chat-turn {
+  margin-top: 24px;
+}
+
+.chat-turn.active-turn {
+  min-height: var(--chat-turn-min-height, 0px);
+}
+
+.message {
+  margin: 0 0 18px;
+  font-size: 15px;
+  line-height: 1.72;
+  overflow-wrap: anywhere;
+}
+
+.message.user {
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  margin-left: auto;
+  width: fit-content;
+  max-width: 82%;
+}
+
+.user-message-text {
+  max-width: 100%;
+  padding: 9px 14px;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--user-bubble);
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
+.message.assistant {
+  padding: 0 2px;
+}
+
+.message:last-child,
+.chat-turn > :last-child {
+  margin-bottom: 0;
+}
+
+/* Reasoning / Thinking Block */
+
+.thinking {
+  margin: 0 0 8px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.thinking summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.thinking summary::-webkit-details-marker {
+  display: none;
+}
+
+.thinking summary:hover {
+  background: var(--surface-hover);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.thinking summary svg {
+  width: 13px;
+  height: 13px;
+  transition: transform 0.14s ease;
+}
+
+.thinking[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.thinking[data-state="thinking"] .thinking-title::after {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: middle;
+  animation: breathe 1.2s ease-in-out infinite;
+}
+
+.thinking-content {
+  max-height: 280px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-left: 2px solid var(--border-strong);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  line-height: 1.6;
+  font-size: 13px;
+}

@@ -2,6 +2,7 @@
 #include "../support/streaming_http_client.hpp"
 #include "ServerConfig.hpp"
 #include "ai/ModelManager.hpp"
+#include "attachments/Store.hpp"
 #include "auth/Auth.hpp"
 #include "core/src/ChatRoutes.hpp"
 #include "db/MySql.hpp"
@@ -15,6 +16,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <filesystem>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -808,6 +810,7 @@ TEST_F(ChatCredential, StoppingBeforeWorkerAuthorizationRollsBackTheNewTurnWitho
   db::Redis redis(config.redis);
   auth::Auth auth(mysql, redis, config.auth);
   history::History history(mysql, config.generation_lease);
+  attachments::Store attachment_store(mysql, std::filesystem::path(path).parent_path());
   const ai::ModelManager models(path);
   const quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota",
                             config.personal_token_quota, config.site_token_quota);
@@ -817,7 +820,7 @@ TEST_F(ChatCredential, StoppingBeforeWorkerAuthorizationRollsBackTheNewTurnWitho
       {"x-chat-request", "1"}, {"content-type", "application/json"}, {"cookie", client.cookie}};
   HttpRouter router;
   bool at_authorization = false;
-  chat::RegisterChatRoutes(router, auth, history, models, quota,
+  chat::RegisterChatRoutes(router, auth, history, models, quota, attachment_store,
       [](auto run) { run(); return true; },
       [&](auto, auto authorize, const auto &, bool) {
         EXPECT_TRUE(authorize);

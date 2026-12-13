@@ -1,4 +1,4 @@
-#include "ChatWindow.hpp"
+#include "WebChatWindow.hpp"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -17,7 +17,7 @@ int main(int argc, char* argv[])
   parser.addOption(configOption);
   parser.process(app);
 
-  ChatWindow window(ClientConfig::load(parser.value(configOption)));
+  WebChatWindow window(ClientConfig::load(parser.value(configOption)));
   window.show();
   return app.exec();
 }

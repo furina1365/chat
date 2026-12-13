@@ -1,5 +1,6 @@
 #include "ServerConfig.hpp"
 #include "ai/ModelManager.hpp"
+#include "attachments/Store.hpp"
 #include "auth/Auth.hpp"
 #include "auth/src/Support.hpp"
 #include "core/src/Api.hpp"
@@ -17,6 +18,7 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <set>
@@ -168,6 +170,7 @@ TEST(ChatHttp, RecordsFailedGenerationAndReportsAnUnexpectedResponseWakeError)
   db::Redis redis(config.redis);
   auth::Auth auth(mysql, redis, config.auth);
   history::History history(mysql, config.generation_lease);
+  attachments::Store attachment_store(mysql, std::filesystem::path(std::getenv("CHAT_TEST_CONFIG")).parent_path());
   const ai::ModelManager models(std::getenv("CHAT_TEST_CONFIG"));
   const quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota",
                             config.personal_token_quota, config.site_token_quota);
@@ -180,7 +183,7 @@ TEST(ChatHttp, RecordsFailedGenerationAndReportsAnUnexpectedResponseWakeError)
 
   HttpRouter router;
   unsigned wakes = 0;
-  chat::RegisterChatRoutes(router, auth, history, models, quota,
+  chat::RegisterChatRoutes(router, auth, history, models, quota, attachment_store,
       [](auto run) { run(); return true; },
       [&](auto run, auto authorize, const auto &response, bool stream) {
         EXPECT_FALSE(authorize);
@@ -243,6 +246,7 @@ TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsDuringAdmissionOrWhileChec
   db::Redis redis(config.redis);
   auth::Auth auth(mysql, redis, config.auth);
   history::History history(mysql, config.generation_lease);
+  attachments::Store attachment_store(mysql, std::filesystem::path(std::getenv("CHAT_TEST_CONFIG")).parent_path());
   const ai::ModelManager models(std::getenv("CHAT_TEST_CONFIG"));
   chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins,
                             config.auth.session_idle_timeout};
@@ -269,7 +273,7 @@ TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsDuringAdmissionOrWhileChec
     }, nullptr, config.auth.key_namespace + ":token-quota", config.personal_token_quota, config.site_token_quota);
 
     HttpRouter router;
-    chat::RegisterChatRoutes(router, auth, history, models, quota,
+    chat::RegisterChatRoutes(router, auth, history, models, quota, attachment_store,
         [](auto run) { run(); return true; },
         [&](auto run, auto authorize, const auto &stream_response, bool stream) {
           EXPECT_NE(stage, CancelAt::AdmissionQuota);

@@ -97,7 +97,8 @@ protected:
 
 TEST_F(InfraTest, ReportsMySqlAndRedisOriginsAndRestoresConnections)
 {
-  auto user = StartService();
+  // The outage closes every connection. A single failed request evicts only the one it borrowed.
+  auto user = StartService({{"mysql_pool_size", 1}});
   ASSERT_EQ(Register(user, "infra_db_owner").status, 201);
   ASSERT_EQ(user.Post("/api/conversations", {{"title", "before outage"}}).status, 201);
   EXPECT_TRUE(Requests().empty());

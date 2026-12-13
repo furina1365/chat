@@ -32,13 +32,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             ca-certificates cmake g++ make nginx openssl pkg-config python3 \
-            libcurl4-openssl-dev libgtest-dev libicu-dev libmysqlclient-dev libssl-dev
+            libcurl4-openssl-dev libgtest-dev libicu-dev libmysqlclient-dev libssl-dev \
+            fonts-noto-cjk qt6-base-dev qt6-webengine-dev
 
-      - name: Build frontend
+      - name: Build and test frontend
         working-directory: frontend
         run: |
           npm ci
           npm run build
+          npm test
+          changes=$(git status --short --untracked-files=all -- .)
+          if [[ -n "$changes" ]]; then
+            printf '%s\n' "$changes"
+            echo "::error::Run 'cd frontend && npm ci && npm run build' and commit the files listed above."
+            exit 1
+          fi
 
       - name: Install Playwright and Chromium
         run: |
@@ -48,6 +56,7 @@ jobs:
           printf 'NODE_PATH=%s\n' "$browser_deps/node_modules" >> "$GITHUB_ENV"
 
       - name: Build E2E server
+        id: server
         run: |
           chromium=$(node -p 'require("playwright-core").chromium.executablePath()')
           test -x "$chromium"
@@ -57,12 +66,29 @@ jobs:
             -DCHAT_TEST_CHROMIUM="$chromium" -DCHAT_TEST_NGINX="$(command -v nginx)"
           cmake --build build-e2e --target server --parallel 4
 
+      - name: Run release bundle and deployment tests
+        run: |
+          ctest --test-dir build-e2e -L '^release$' --no-tests=error --output-on-failure \
+            --output-junit release-results.xml
+
       - name: Run browser E2E tests
+        if: ${{ !cancelled() && steps.server.outcome == 'success' }}
         env:
           CHAT_TEST_DATABASES: docker
         run: |
           ctest --test-dir build-e2e -L '^browser$' --no-tests=error --output-on-failure \
             --output-junit browser-results.xml
+
+      - name: Test Qt WebEngine with the Reactor server
+        if: ${{ !cancelled() && steps.server.outcome == 'success' }}
+        env:
+          CHAT_TEST_DATABASES: docker
+        run: |
+          cmake -S qt-client -B build-qt-e2e -DCMAKE_BUILD_TYPE=Release \
+            -DCHAT_QT_BUILD_TESTS=ON -DCHAT_QT_TEST_SERVER="$GITHUB_WORKSPACE/build-e2e/server"
+          cmake --build build-qt-e2e --target chat-qt-live-tests --parallel 4
+          ctest --test-dir build-qt-e2e -R '^qt\.live$' --no-tests=error --output-on-failure \
+            --output-junit qt-live-results.xml
 
       - name: Upload E2E results
         if: ${{ !cancelled() }}
@@ -71,5 +97,8 @@ jobs:
           name: playwright-e2e-results
           path: |
             build-e2e/browser-results.xml
+            build-e2e/release-results.xml
             build-e2e/Testing/Temporary/LastTest.log
+            build-qt-e2e/qt-live-results.xml
+            build-qt-e2e/Testing/Temporary/LastTest.log
           if-no-files-found: ignore

@@ -16,31 +16,23 @@
     if (!(input instanceof HTMLInputElement)) throw new Error(`\u8868\u5355\u7F3A\u5C11\u8F93\u5165\u6846\uFF1A${name}`);
     return input;
   }
+  function feedback(target, message, success = false) {
+    target.textContent = message;
+    target.classList.toggle("success", success);
+  }
 
-  // src/theme.ts
-  var THEME_KEY = "chat:theme";
-  function readStoredTheme() {
-    try {
-      return localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
-    } catch {
-      return "light";
-    }
+  // src/errors.ts
+  function errorMessage(error) {
+    return error instanceof Error ? error.message : "\u8BF7\u6C42\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
   }
-  function applyTheme(theme, instant = false) {
-    if (instant) document.documentElement.classList.add("theme-switching");
-    document.documentElement.dataset.theme = theme;
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = theme === "dark" ? "#0f1012" : "#ffffff";
-    if (instant) {
-      void document.documentElement.offsetHeight;
-      document.documentElement.classList.remove("theme-switching");
-    }
-  }
-  function initTheme() {
-    const theme = readStoredTheme();
-    applyTheme(theme);
-    return theme;
-  }
+  var quotaTimeFormat = new Intl.DateTimeFormat("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: "Asia/Singapore"
+  });
 
   // src/turnstile.ts
   var loading;
@@ -78,11 +70,144 @@
     return loading;
   }
 
+  // src/admin/login.ts
+  function bindAdminLogin(request2, showPanel2) {
+    const loginForm = $("#admin-login-form");
+    const loginSubmit = $("#admin-login-submit");
+    const challengeSection = $("#admin-turnstile");
+    const challengeRetry = $("#admin-turnstile-retry");
+    let loginBusy = false;
+    let loginChallenge;
+    function updateLoginSubmit() {
+      loginSubmit.disabled = loginBusy || !loginChallenge?.ready;
+    }
+    function challengeStatus(text = "", retry = false) {
+      $("#admin-turnstile-status").textContent = text;
+      challengeRetry.hidden = !retry;
+    }
+    function clearLoginChallenge() {
+      const challenge = loginChallenge;
+      loginChallenge = void 0;
+      if (challenge?.widgetId !== void 0) challenge.api?.remove(challenge.widgetId);
+      challengeSection.hidden = true;
+      challengeStatus();
+      updateLoginSubmit();
+    }
+    async function mountLoginChallenge() {
+      clearLoginChallenge();
+      const challenge = { ready: false };
+      loginChallenge = challenge;
+      const fail = (text) => {
+        if (loginChallenge !== challenge) return;
+        challenge.token = void 0;
+        challenge.ready = false;
+        challengeSection.hidden = false;
+        challengeStatus(text, true);
+        updateLoginSubmit();
+      };
+      try {
+        const { turnstile } = await request2("/api/auth/config");
+        if (loginChallenge !== challenge) return;
+        if (!turnstile.enabled) {
+          challenge.ready = true;
+          updateLoginSubmit();
+          return;
+        }
+        challengeSection.hidden = false;
+        challengeStatus("\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026");
+        challenge.api = await loadTurnstile();
+        if (loginChallenge !== challenge) return;
+        challengeStatus("\u8BF7\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002");
+        challenge.widgetId = challenge.api.render($("#admin-turnstile-widget"), {
+          sitekey: turnstile.site_key,
+          action: "admin_login",
+          size: "flexible",
+          retry: "never",
+          "refresh-expired": "manual",
+          "refresh-timeout": "manual",
+          "response-field": false,
+          callback: (token) => {
+            if (loginChallenge !== challenge) return;
+            challenge.token = token;
+            challenge.ready = true;
+            challengeStatus();
+            updateLoginSubmit();
+          },
+          "expired-callback": () => fail("\u4EBA\u673A\u9A8C\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5\u3002"),
+          "timeout-callback": () => fail("\u4EBA\u673A\u9A8C\u8BC1\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002"),
+          "error-callback": () => {
+            fail("\u4EBA\u673A\u9A8C\u8BC1\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+            return true;
+          }
+        });
+      } catch (error) {
+        fail(challengeSection.hidden ? "\u65E0\u6CD5\u8BFB\u53D6\u767B\u5F55\u8BBE\u7F6E\uFF0C\u8BF7\u91CD\u8BD5\u3002" : errorMessage(error));
+      }
+    }
+    loginForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (loginBusy || !loginChallenge?.ready) return;
+      const token = loginChallenge.token;
+      const password = formInput(loginForm, "password");
+      loginBusy = true;
+      password.disabled = true;
+      challengeRetry.disabled = true;
+      updateLoginSubmit();
+      $("#login-status").textContent = "\u6B63\u5728\u767B\u5F55\u2026";
+      try {
+        await request2("/api/admin/login", { password: password.value, ...token ? { turnstile_token: token } : {} });
+        $("#login-status").textContent = "";
+        await showPanel2();
+      } catch (error) {
+        $("#login-status").textContent = errorMessage(error);
+        void mountLoginChallenge();
+      } finally {
+        loginBusy = false;
+        password.disabled = false;
+        challengeRetry.disabled = false;
+        updateLoginSubmit();
+      }
+    });
+    challengeRetry.addEventListener("click", () => void mountLoginChallenge());
+    function show() {
+      $("#admin-login").hidden = false;
+      formInput(loginForm, "password").focus();
+      void mountLoginChallenge();
+    }
+    function hide() {
+      $("#admin-login").hidden = true;
+      clearLoginChallenge();
+      loginForm.reset();
+    }
+    return { show, hide };
+  }
+
+  // src/theme.ts
+  var THEME_KEY = "chat:theme";
+  function readStoredTheme() {
+    try {
+      return localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  }
+  function applyTheme(theme, instant = false) {
+    if (instant) document.documentElement.classList.add("theme-switching");
+    document.documentElement.dataset.theme = theme;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+    if (instant) {
+      void document.documentElement.offsetHeight;
+      document.documentElement.classList.remove("theme-switching");
+    }
+  }
+  function initTheme() {
+    const theme = readStoredTheme();
+    applyTheme(theme);
+    return theme;
+  }
+
   // src/admin.ts
-  var loginForm = $("#admin-login-form");
-  var loginSubmit = $("#admin-login-submit");
-  var challengeSection = $("#admin-turnstile");
-  var challengeRetry = $("#admin-turnstile-retry");
   var searchForm = $("#admin-search");
   var actionForm = $("#admin-action-form");
   var dialog = $("#admin-dialog");
@@ -93,21 +218,16 @@
   var loading2 = false;
   var selected = null;
   var actionBusy = false;
-  var loginBusy = false;
-  var loginChallenge;
   var epoch = 0;
+  var login = bindAdminLogin(request, showPanel);
   var RequestError = class extends Error {
-    constructor(message2, status2) {
-      super(message2);
+    constructor(message, status2) {
+      super(message);
       __publicField(this, "status", status2);
     }
   };
-  function message(error) {
-    return error instanceof Error ? error.message : "\u8BF7\u6C42\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002";
-  }
   function status(text = "", success = false) {
-    $("#admin-status").textContent = text;
-    $("#admin-status").classList.toggle("success", success);
+    feedback($("#admin-status"), text, success);
   }
   async function request(path, body) {
     const response = await fetch(path, {
@@ -128,72 +248,6 @@
       control.disabled = value;
     });
   }
-  function updateLoginSubmit() {
-    loginSubmit.disabled = loginBusy || !loginChallenge?.ready;
-  }
-  function challengeStatus(text = "", retry = false) {
-    $("#admin-turnstile-status").textContent = text;
-    challengeRetry.hidden = !retry;
-  }
-  function clearLoginChallenge() {
-    const challenge = loginChallenge;
-    loginChallenge = void 0;
-    if (challenge?.widgetId !== void 0) challenge.api?.remove(challenge.widgetId);
-    challengeSection.hidden = true;
-    challengeStatus();
-    updateLoginSubmit();
-  }
-  async function mountLoginChallenge() {
-    clearLoginChallenge();
-    const challenge = { ready: false };
-    loginChallenge = challenge;
-    const fail = (text) => {
-      if (loginChallenge !== challenge) return;
-      challenge.token = void 0;
-      challenge.ready = false;
-      challengeSection.hidden = false;
-      challengeStatus(text, true);
-      updateLoginSubmit();
-    };
-    try {
-      const { turnstile } = await request("/api/auth/config");
-      if (loginChallenge !== challenge) return;
-      if (!turnstile.enabled) {
-        challenge.ready = true;
-        updateLoginSubmit();
-        return;
-      }
-      challengeSection.hidden = false;
-      challengeStatus("\u6B63\u5728\u52A0\u8F7D\u4EBA\u673A\u9A8C\u8BC1\u2026");
-      challenge.api = await loadTurnstile();
-      if (loginChallenge !== challenge) return;
-      challengeStatus("\u8BF7\u5B8C\u6210\u4EBA\u673A\u9A8C\u8BC1\u3002");
-      challenge.widgetId = challenge.api.render($("#admin-turnstile-widget"), {
-        sitekey: turnstile.site_key,
-        action: "admin_login",
-        size: "flexible",
-        retry: "never",
-        "refresh-expired": "manual",
-        "refresh-timeout": "manual",
-        "response-field": false,
-        callback: (token) => {
-          if (loginChallenge !== challenge) return;
-          challenge.token = token;
-          challenge.ready = true;
-          challengeStatus();
-          updateLoginSubmit();
-        },
-        "expired-callback": () => fail("\u4EBA\u673A\u9A8C\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5\u3002"),
-        "timeout-callback": () => fail("\u4EBA\u673A\u9A8C\u8BC1\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002"),
-        "error-callback": () => {
-          fail("\u4EBA\u673A\u9A8C\u8BC1\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002");
-          return true;
-        }
-      });
-    } catch (error) {
-      fail(challengeSection.hidden ? "\u65E0\u6CD5\u8BFB\u53D6\u767B\u5F55\u8BBE\u7F6E\uFF0C\u8BF7\u91CD\u8BD5\u3002" : message(error));
-    }
-  }
   function showLogin() {
     if (!$("#admin-login").hidden) return;
     ++epoch;
@@ -203,18 +257,14 @@
     $("#admin-users").replaceChildren();
     $("#admin-panel").hidden = true;
     $("#admin-initial").hidden = true;
-    $("#admin-login").hidden = false;
     dialog.close();
-    formInput(loginForm, "password").focus();
-    void mountLoginChallenge();
+    login.show();
   }
   async function showPanel() {
     ++epoch;
     $("#admin-initial").hidden = true;
-    $("#admin-login").hidden = true;
-    clearLoginChallenge();
+    login.hide();
     $("#admin-panel").hidden = false;
-    loginForm.reset();
     search = "";
     searchInput.value = "";
     await loadUsers();
@@ -284,7 +334,7 @@
       nextId = data.next_before_id;
       status();
     } catch (error) {
-      if (version === epoch) status(message(error));
+      if (version === epoch) status(errorMessage(error));
       else if (error instanceof RequestError && error.status === 401) $("#login-status").textContent = error.message;
     } finally {
       loading2 = false;
@@ -314,31 +364,6 @@
     if (action === "rename") input.select();
     else $("#dialog-cancel").focus();
   }
-  loginForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (loginBusy || !loginChallenge?.ready) return;
-    const token = loginChallenge.token;
-    const password = formInput(loginForm, "password");
-    loginBusy = true;
-    password.disabled = true;
-    challengeRetry.disabled = true;
-    updateLoginSubmit();
-    $("#login-status").textContent = "\u6B63\u5728\u767B\u5F55\u2026";
-    try {
-      await request("/api/admin/login", { password: password.value, ...token ? { turnstile_token: token } : {} });
-      $("#login-status").textContent = "";
-      await showPanel();
-    } catch (error) {
-      $("#login-status").textContent = message(error);
-      void mountLoginChallenge();
-    } finally {
-      loginBusy = false;
-      password.disabled = false;
-      challengeRetry.disabled = false;
-      updateLoginSubmit();
-    }
-  });
-  challengeRetry.addEventListener("click", () => void mountLoginChallenge());
   searchForm.addEventListener("submit", (event) => {
     event.preventDefault();
     search = searchInput.value.trim();
@@ -378,8 +403,8 @@
       dialog.close();
       status({ rename: "\u7528\u6237\u540D\u5DF2\u4FEE\u6539\u3002", disable: "\u8D26\u53F7\u5DF2\u505C\u7528\u3002", enable: "\u8D26\u53F7\u5DF2\u542F\u7528\u3002", logout: "\u5DF2\u9000\u51FA\u8BE5\u7528\u6237\u7684\u5168\u90E8\u8BBE\u5907\u3002" }[action], true);
     } catch (error) {
-      if (version === epoch) $("#dialog-status").textContent = message(error);
-      else $("#login-status").textContent = message(error);
+      if (version === epoch) $("#dialog-status").textContent = errorMessage(error);
+      else $("#login-status").textContent = errorMessage(error);
     } finally {
       actionBusy = false;
       busy(actionForm, false);
@@ -393,7 +418,7 @@
       await request("/api/admin/logout", {});
       showLogin();
     } catch (error) {
-      status(message(error));
+      status(errorMessage(error));
     } finally {
       button.disabled = false;
     }
@@ -401,6 +426,6 @@
   initTheme();
   request("/api/admin/me").then(showPanel).catch((error) => {
     showLogin();
-    if (!(error instanceof RequestError && error.status === 401)) $("#login-status").textContent = message(error);
+    if (!(error instanceof RequestError && error.status === 401)) $("#login-status").textContent = errorMessage(error);
   });
 })();

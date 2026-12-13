@@ -51,9 +51,9 @@
   </tr>
   <tr>
     <td align="center" colspan="2">
-      <img src="docs/assets/chat-qt-desktop.png" alt="Chat Qt 桌面客户端中的对话、公式和代码块" width="760" />
+      <img src="docs/assets/chat-qt-desktop.png" alt="Chat Qt 桌面客户端的夜间首页" width="760" />
       <br />
-      <sub>Qt 6 Widgets 桌面客户端</sub>
+      <sub>Qt WebEngine 桌面客户端</sub>
     </td>
   </tr>
 </table>
@@ -71,7 +71,7 @@
 - **资料库（Library）**支持临时保存和分享文件或文本，提供二维码、按条目设置的访问权限和浏览器本地 PDF 工具。[使用资料库](#使用资料库)
 - **分级 Webhook 通知**支持通过飞书机器人发送启动告警、运行告警与周期汇总。`critical`、`warning` 和 `summary` 通道可独立配置。[通知配置](docs/configuration.md#notifications线上分级通知与周期汇总)
 - **浏览器界面**支持浅色与深色主题、Markdown、KaTeX 公式、代码高亮、SVG 与沙箱内 HTML 预览。前端构建产物随仓库提交，可由 C++ 服务直接托管。
-- **Qt 6 Widgets 桌面客户端**与网页版共用账号和聊天历史，支持流式回复和多版本切换。GitHub Releases 提供 Ubuntu 24.04 的 `amd64` 与 `arm64` 安装包。[桌面客户端指南](qt-client/README.md)
+- **Qt WebEngine 桌面客户端**直接加载服务端的 Web 前端，首页、对话、资料库和主题与浏览器共用一套代码。GitHub Releases 提供 Ubuntu 24.04 的 `amd64` 与 `arm64` 安装包。[桌面客户端指南](qt-client/README.md)
 
 ---
 
@@ -168,7 +168,7 @@ flowchart TB
 │   ├── index.html / admin.html
 │   ├── src/                   # TypeScript 源码、样式与编译产物
 │   └── vendor/                # 本地打包的 Markdown / KaTeX / 高亮 / DOMPurify 资源
-├── qt-client/                 # 独立构建的 Qt 6 Widgets 桌面客户端
+├── qt-client/                 # 独立构建的 Qt WebEngine 桌面客户端
 ├── scripts/                   # 管理员密码、迁移和打包工具
 ├── tests/                     # 按功能组织的 CTest 用例与测试设施
 ├── postman/                   # Postman 接口回归集合
@@ -287,7 +287,7 @@ docker compose -f compose.standalone.yaml up -d
 
 ### 5. 连接 Qt 桌面客户端
 
-Qt 客户端连接 `auth.turnstile.enabled=false` 的 Chat 服务。在 Ubuntu 24.04 上下载与系统架构对应的安装包，在下载目录运行以下命令，将 `vX.Y.Z` 换成下载的版本。[GitHub Releases](https://github.com/furina1365/chat/releases)
+Qt 客户端连接提供完整 Web 页面的 Chat 服务。在 Ubuntu 24.04 上下载与系统架构对应的安装包，在下载目录运行以下命令，将 `vX.Y.Z` 换成下载的版本。[GitHub Releases](https://github.com/furina1365/chat/releases)
 
 ```bash
 sudo apt install ./chat-qt-vX.Y.Z-linux-$(dpkg --print-architecture).deb
@@ -331,13 +331,16 @@ chat-qt
 
 ### 前端开发（Node.js 22+）
 
-前端 TypeScript 和 CSS 源码位于 `frontend/src/`。修改 TypeScript 或浏览器依赖后，重新构建并提交生成的脚本与资源。
+前端入口是 `frontend/src/app.ts` 和 `frontend/src/admin.ts`。对话页由 `chat/workspace.ts` 组装，`chat/request.ts` 构造请求，`chat/events.ts` 解析 SSE，`chat/reply.ts` 更新消息，`chat/recovery.ts` 处理断流和重试。账号、资料库和后台登录分别在 `auth/`、`library/` 和 `admin/` 下。
+
+对话页样式在 `frontend/src/styles/` 中分模块维护，由 `frontend/scripts/build.cjs` 按层叠顺序合并为 `src/styles.css`。更新源码或依赖后，连同生成的脚本、样式和 HTML 中的资源版本一起提交。
 
 ```bash
 cd frontend
 npm ci
 npm run typecheck   # 严格类型检查
-npm run build       # 类型检查 + 打包浏览器脚本与 vendor 资源
+npm test            # 在 Node.js 中测试流式回复、重试、草稿和会话隔离
+npm run build       # 类型检查，打包脚本、样式和 vendor 资源，更新 HTML 引用
 ```
 
 对话页和管理后台可直接通过 C++ 服务调试。单独调试对话页时，在仓库根目录运行 `python3 -m http.server 8000 --bind 127.0.0.1 --directory frontend`。浏览器访问 `http://127.0.0.1:8000`，API 仍由 `127.0.0.1:53411` 提供。将 `"http://127.0.0.1:8000"` 加入后端的 `auth.allowed_origins` 后重启服务。
@@ -359,7 +362,7 @@ cmake --build build-proactor --parallel 4
 ctest --test-dir build-proactor -L '^integration$' --output-on-failure
 ```
 
-后端集成默认使用本机 MySQL 和 Redis。需要容器回退时，显式设置 `CHAT_TEST_DATABASES=auto`。发往 `master` 的 PR 会运行两种后端的 GoogleTest、静态契约与隔离 Postman 回归，以及两种架构的 Qt 构建。[CTest 与浏览器回归](docs/testing.md#9-自动化组织与验收标准) · [测试数据库](docs/testing.md#测试数据库) · [Postman 回归](postman/README.md) · [仓库测试指南](docs/agents/testing.md)
+后端集成默认使用本机 MySQL 和 Redis。需要容器回退时，显式设置 `CHAT_TEST_DATABASES=auto`。发往 `master` 的 PR 会运行双后端单测与集成测试、数据库隔离、接口契约与 Postman 回归、前端构建与浏览器测试、Qt 桌面端与服务端联调、双架构 DEB 安装启动和发布脚本测试。[CTest 与浏览器回归](docs/testing.md#9-自动化组织与验收标准) · [测试数据库](docs/testing.md#测试数据库) · [Postman 回归](postman/README.md) · [仓库测试指南](docs/agents/testing.md)
 
 ---
 
