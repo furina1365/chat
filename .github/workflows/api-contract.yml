@@ -29,15 +29,17 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install Postman CLI and Python YAML
+      - name: Install Postman CLI and schema validation dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-yaml
+          sudo apt-get install -y --no-install-recommends python3-yaml python3-jsonschema
           npm install -g postman-cli
           postman --version
 
       - name: Run zero-cloud static contract gate
-        run: python3 scripts/check-api-contract.py
+        run: |
+          python3 scripts/check-api-contract.py
+          python3 tests/core/test_api_contract.py
 
   postman-regression:
     name: Isolated Postman v3 Regression

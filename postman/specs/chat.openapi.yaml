@@ -65,6 +65,19 @@ components:
           type: ["integer", "null"]
           format: int64
           description: 额度耗尽（429）时可估算的恢复 Unix 毫秒时间戳
+    ChatErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [code, error]
+      properties:
+        code:
+          type: string
+        error:
+          type: string
+        reason:
+          type: string
+          description: 仅特定的聊天失败带有重试原因。客户端按此字段处理，error 用于展示。
+          enum: [model_queue_full, request_already_recorded, reply_changed, cannot_continue]
     OkResponse:
       type: object
       additionalProperties: false
@@ -2237,11 +2250,19 @@ paths:
     get:
       tags: [Chat]
       operationId: listConversations
-      summary: 分页查询当前用户的对话列表
+      summary: 分页查询当前用户的对话，可按标题搜索
       security:
         - sessionCookie: []
       parameters:
         - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: q
+          in: query
+          required: false
+          description: URL 编码的 UTF-8 标题子串，解码后最多 256 字节。空串返回全部对话。翻页时传入相同的搜索词。
+          schema:
+            type: string
+            maxLength: 256
+          example: 山茶
         - name: limit
           in: query
           required: false
@@ -2283,6 +2304,12 @@ paths:
                         type: string
                       before_id:
                         type: string
+        "400":
+          description: 搜索词编码或长度无效、参数重复、分页数量或游标错误
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/conversation:
     get:
       tags: [Chat]
@@ -2780,7 +2807,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/ChatErrorResponse"
+                properties:
+                  reason:
+                    const: cannot_continue
+                    description: 当前回复不支持继续生成时返回 cannot_continue。
         "403":
           description: 缺少或耗尽短期访问凭证（`chat_credential_required`）或 CSRF 失败
           content:
@@ -2798,7 +2829,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/ChatErrorResponse"
+                properties:
+                  reason:
+                    enum: [request_already_recorded, reply_changed]
+                    description: 同一请求已记录但没有已完成的回复时返回 request_already_recorded，续写目标或版本已变化时返回 reply_changed。
         "429":
           description: 达到个人 Token 额度或全站 Token 额度上限
           content:
@@ -2810,4 +2845,8 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/ChatErrorResponse"
+                properties:
+                  reason:
+                    const: model_queue_full
+                    description: 模型任务队列已满时返回 model_queue_full。

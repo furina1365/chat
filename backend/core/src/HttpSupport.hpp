@@ -28,8 +28,12 @@ inline void OrdinarySessionCookie(const std::shared_ptr<HttpResponse> &response,
 }
 using Json = nlohmann::json;
 inline void ReplyError(const std::shared_ptr<HttpResponse> &response, const std::string &status,
-                       const std::string &code, const std::string &message)
-{ response->Reply(status, Json{{"code", code}, {"error", message}}.dump()); }
+                       const std::string &code, const std::string &message, const char *reason = nullptr)
+{
+  Json body{{"code", code}, {"error", message}};
+  if (reason) body["reason"] = reason;
+  response->Reply(status, body.dump());
+}
 inline void AttachmentError(const std::shared_ptr<HttpResponse> &response, const attachments::Error &error)
 {
   switch (error.code)
@@ -219,6 +223,12 @@ inline void HistoryError(const std::shared_ptr<HttpResponse> &response, const hi
     case C::InvalidRequest: status = "400 Bad Request"; code = "invalid_request"; status_code = 400; break;
     case C::NotFound: status = "404 Not Found"; code = "not_found"; status_code = 404; break;
     case C::Conflict: status = "409 Conflict"; code = "conflict"; status_code = 409; break;
+    case C::ReplyChanged:
+      return ReplyError(response, "409 Conflict", "conflict", error.message, "reply_changed");
+    case C::CannotContinue:
+      return ReplyError(response, "400 Bad Request", "invalid_request", error.message, "cannot_continue");
+    case C::ModelQueueFull:
+      return ReplyError(response, "503 Service Unavailable", "unavailable", error.message, "model_queue_full");
     case C::AdmissionRejected: status = "503 Service Unavailable"; code = "unavailable"; status_code = 503; break;
     case C::Timeout: status = "504 Gateway Timeout"; code = "timeout"; status_code = 504; break;
     case C::OutcomeUnknown: code = "outcome_unknown"; break;
@@ -263,6 +273,36 @@ inline std::uint64_t Number(const std::string &value)
 }
 inline std::uint64_t Id(const Json &body, const char *key)
 { return Number(String(body, key)); }
+inline int HexDigit(char digit)
+{
+  if (digit >= '0' && digit <= '9') return digit - '0';
+  if (digit >= 'a' && digit <= 'f') return digit - 'a' + 10;
+  if (digit >= 'A' && digit <= 'F') return digit - 'A' + 10;
+  return -1;
+}
+
+inline std::string DecodeQuery(const std::string &value)
+{
+  std::string decoded;
+  for (std::size_t i = 0; i < value.size(); ++i)
+  {
+    if (value[i] == '%')
+    {
+      if (i + 2 >= value.size()) throw std::invalid_argument("query");
+      const auto high = HexDigit(value[i + 1]);
+      const auto low = HexDigit(value[i + 2]);
+      if (high < 0 || low < 0) throw std::invalid_argument("query");
+      decoded.push_back(static_cast<char>(high * 16 + low));
+      i += 2;
+    }
+    else
+      decoded.push_back(value[i] == '+' ? ' ' : value[i]);
+  }
+  return decoded;
+}
+
+inline void ValidateUtf8(const std::string &value) { Json(value).dump(); }
+
 inline Json Query(const HttpRequest &request, std::initializer_list<const char *> fields)
 {
   Json query = Json::object();

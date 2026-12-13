@@ -2,9 +2,10 @@ import type { Client } from '../client';
 import { $, icon, syncChildren } from '../dom';
 import { errorMessage } from '../errors';
 import type { Conversation } from '../types';
+import type { HistoryPages } from './history-pages';
 import type { ChatState } from './state';
 
-export function bindConversationList(client: Client, state: ChatState, actions: {
+export function bindConversationList(client: Client, state: ChatState, pages: HistoryPages, actions: {
   render(): void;
   updateComposer(): void;
   refreshRecentOrder(): void;
@@ -14,27 +15,44 @@ export function bindConversationList(client: Client, state: ChatState, actions: 
   const { api } = client;
   const { render, updateComposer, refreshRecentOrder, switchConversation, forgetConversation } = actions;
   const list = $('#conversation-list');
+  const section = $('.history-section');
+  const empty = $('#history-empty');
+  const more = $<HTMLButtonElement>('#more-history');
   const searchToggle = $('#search-history');
   const search = $<HTMLInputElement>('#history-search');
+  let recentScroll = 0;
+
+  function applySearch() {
+    const query = search.value.trim();
+    if (pages.current.query === query) return;
+    if (!pages.current.query) recentScroll = section.scrollTop;
+    pages.setQuery(query, renamingTarget?.id);
+    section.scrollTop = query ? 0 : recentScroll;
+  }
 
   function setSearch(open: boolean) {
     search.hidden = !open;
     searchToggle.setAttribute('aria-expanded', String(open));
-    if (!open) search.value = '';
+    if (!open) {
+      search.value = '';
+      applySearch();
+    }
   }
 
   searchToggle.addEventListener('click', () => {
     setSearch(Boolean(search.hidden));
     if (!search.hidden) search.focus();
-    renderList();
   });
-  search.addEventListener('input', renderList);
+  more.addEventListener('click', pages.more);
+  search.addEventListener('input', event => {
+    if (!(event instanceof InputEvent && event.isComposing)) applySearch();
+  });
+  search.addEventListener('compositionend', applySearch);
   search.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.isComposing) return;
     event.stopPropagation();
     event.preventDefault();
     setSearch(false);
-    renderList();
     searchToggle.focus();
   });
 
@@ -154,9 +172,11 @@ export function bindConversationList(client: Client, state: ChatState, actions: 
       await api('/api/conversation/rename', { conversation_id: target.id, title });
       if (epoch !== client.epoch || !state.conversations.includes(target)) return;
       target.title = title;
+      pages.markRecent(target);
       if (renamingTarget?.id === target.id && renamingTarget.source === source) {
         renamingTarget = null;
       }
+      if (pages.current.query) pages.setQuery(pages.current.query);
       render();
       void refreshRecentOrder();
       if (trigger === 'submit' && source === 'sidebar') {
@@ -198,9 +218,8 @@ export function bindConversationList(client: Client, state: ChatState, actions: 
     state.conversations.sort((left, right) =>
       right.updated_at - left.updated_at || right.id.length - left.id.length || right.id.localeCompare(left.id));
     const rows: HTMLElement[] = [];
-    const query = search.value.trim().toLowerCase();
     for (const conversation of state.conversations) {
-      if (query && !conversation.title.toLowerCase().includes(query)) continue;
+      if (!pages.includes(conversation)) continue;
       let view = sidebarRowViews.get(conversation);
       if (!view) {
         const row = document.createElement('div');
@@ -254,8 +273,14 @@ export function bindConversationList(client: Client, state: ChatState, actions: 
       rows.push(view.row);
     }
     syncChildren(list, rows);
-    $('#history-empty').hidden = rows.length > 0;
-    $('#history-empty').textContent = query ? '没有匹配的对话' : '还没有对话';
+    const { query, canLoadMore, loading, error } = pages.current;
+    list.setAttribute('aria-busy', String(loading));
+    empty.hidden = rows.length > 0 && !error;
+    empty.textContent = error || (loading ? (query ? '正在搜索…' : '正在加载…')
+      : (query ? '没有匹配的对话' : '还没有对话'));
+    more.hidden = !canLoadMore;
+    more.disabled = loading;
+    more.textContent = error ? '重试' : loading ? '正在加载…' : '加载更多';
   }
 
   function renderTitle() {

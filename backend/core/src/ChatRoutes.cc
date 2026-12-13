@@ -418,11 +418,14 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     response->Reply("201 Created", Json{{"conversation", detail::Conversation(conversation)}}.dump());
   });
   route("GET", "/api/conversations", [&history](const auto &context, const auto &request, const auto &response) {
-    auto query = detail::Query(request, {"limit", "before_updated_at", "before_id"});
+    const auto query = detail::Query(request, {"q", "limit", "before_updated_at", "before_id"});
+    const auto title_query = detail::DecodeQuery(query.value("q", std::string{}));
+    detail::ValidateUtf8(title_query);
     std::optional<history::ConversationCursor> before;
     if (query.contains("before_updated_at") || query.contains("before_id"))
       before = history::ConversationCursor{history::TimePoint(std::chrono::milliseconds(detail::Id(query, "before_updated_at"))), detail::Id(query, "before_id")};
-    auto page = detail::HistoryTake(history.List(context.user_id, query.contains("limit") ? detail::Id(query, "limit") : 50, before));
+    const auto limit = query.contains("limit") ? detail::Id(query, "limit") : 50;
+    auto page = detail::HistoryTake(history.List(context.user_id, limit, before, title_query));
     Json items = Json::array();
     for (const auto &item : page.items) items.push_back(detail::Conversation(item));
     Json next = nullptr;
@@ -573,7 +576,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
       }, std::move(authorize), response, stream))
       {
         ReportModelQueueFull(notifications, CHAT_NOTIFY_LOC);
-        throw history::Error{history::ErrorCode::Unavailable, "模型任务队列已满，请稍后重试。"};
+        throw history::Error{history::ErrorCode::ModelQueueFull, "模型任务队列已满，请稍后重试。"};
       }
     }
     catch (...)

@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import re
 import subprocess
 import sys
 import urllib.parse
+
+from jsonschema import Draft202012Validator
 import yaml
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -57,22 +60,26 @@ def normalize_api_path(raw_url: str) -> str | None:
     return path
 
 
-def resolve_local_ref(doc: dict, ref: str) -> bool:
+def resolve_local_ref(doc: dict, ref: str) -> object:
     if not ref.startswith("#/"):
-        return False
+        return None
     node: object = doc
     for part in ref[2:].split("/"):
         key = part.replace("~1", "/").replace("~0", "~")
-        if not isinstance(node, dict) or key not in node:
-            return False
-        node = node[key]
-    return True
+        if isinstance(node, list) and key.isdecimal() and int(key) < len(node):
+            node = node[int(key)]
+        elif isinstance(node, dict) and key in node:
+            node = node[key]
+        else:
+            return None
+    return node
 
 
 def collect_refs(node: object, out: list[str]) -> None:
     if isinstance(node, dict):
-        if "$ref" in node and isinstance(node["$ref"], str):
-            out.append(node["$ref"])
+        for key in ("$ref", "$dynamicRef"):
+            if isinstance(node.get(key), str):
+                out.append(node[key])
         for value in node.values():
             collect_refs(value, out)
     elif isinstance(node, list):
@@ -80,17 +87,17 @@ def collect_refs(node: object, out: list[str]) -> None:
             collect_refs(item, out)
 
 
-def validate_openapi_spec(spec_path: Path) -> tuple[set[tuple[str, str]], list[str]]:
+def validate_openapi_spec(spec_path: Path) -> tuple[dict, set[tuple[str, str]], list[str]]:
     errors: list[str] = []
     routes: set[tuple[str, str]] = set()
     if not spec_path.exists():
-        return routes, [f"OpenAPI 文件不存在：{spec_path}"]
+        return {}, routes, [f"OpenAPI 文件不存在：{spec_path}"]
     try:
         doc = yaml.safe_load(spec_path.read_text(encoding="utf-8"))
     except yaml.YAMLError as err:
-        return routes, [f"OpenAPI YAML 解析失败：{err}"]
+        return {}, routes, [f"OpenAPI YAML 解析失败：{err}"]
     if not isinstance(doc, dict):
-        return routes, ["OpenAPI 根节点必须是 YAML mapping"]
+        return {}, routes, ["OpenAPI 根节点必须是 YAML mapping"]
 
     version = str(doc.get("openapi", ""))
     if not version.startswith("3.1."):
@@ -102,7 +109,7 @@ def validate_openapi_spec(spec_path: Path) -> tuple[set[tuple[str, str]], list[s
     paths = doc.get("paths")
     if not isinstance(paths, dict) or not paths:
         errors.append("OpenAPI paths 为空或格式错误")
-        return routes, errors
+        return {}, routes, errors
 
     operation_ids: set[str] = set()
     for path, path_item in paths.items():
@@ -131,14 +138,55 @@ def validate_openapi_spec(spec_path: Path) -> tuple[set[tuple[str, str]], list[s
     refs: list[str] = []
     collect_refs(doc, refs)
     for ref in refs:
-        if not resolve_local_ref(doc, ref):
+        if resolve_local_ref(doc, ref) is None:
             errors.append(f"OpenAPI 存在无法解析的 $ref：{ref}")
 
-    return routes, errors
+    # Never hand a document with unresolved or remote references to the validator.
+    return ({} if errors else doc), routes, errors
+
+
+def validate_example(doc: dict, method: str, path: str, response: dict, file: Path) -> list[str]:
+    operation = doc["paths"].get(path, {}).get(method.lower())
+    if not operation:
+        return [f"{file} {method} {path}：OpenAPI 未声明该接口"]
+    status = str(response.get("statusCode", ""))
+    label = f"{file} {method} {path} {status}"
+    responses = operation["responses"]
+    if not re.fullmatch(r"[1-5]\d\d", status):
+        return [f"{label}：缺少有效的 statusCode"]
+    definition = responses.get(status, responses.get(status[0] + "XX", responses.get("default")))
+    seen = set()
+    while isinstance(definition, dict) and "$ref" in definition:
+        ref = definition["$ref"]
+        if ref in seen:
+            return [f"{label}：响应 $ref 循环引用 {ref}"]
+        seen.add(ref)
+        definition = resolve_local_ref(doc, ref)
+    if not isinstance(definition, dict):
+        return [f"{label}：OpenAPI 未声明该响应"]
+
+    content = definition.get("content", {})
+    schema = content.get("application/json", {}).get("schema")
+    if schema is None:
+        return []
+    # A status can also serve SSE or a download. Only skip declared alternatives.
+    for header in response.get("headers", []):
+        if header.get("key", "").lower() == "content-type":
+            media = header["value"].split(";", 1)[0].strip().lower()
+            if media != "application/json" and any(t.split(";", 1)[0] == media for t in content):
+                return []
+    try:
+        body = json.loads(response["body"]["content"])
+    except (KeyError, TypeError, ValueError) as err:
+        return [f"{label}：响应正文不是有效的 JSON：{err}"]
+
+    # Keep the OpenAPI document at the root for nested #/components/... references.
+    validator = Draft202012Validator({**doc, "allOf": [schema]})
+    return [f"{label} {err.json_path}: {err.message}" for err in validator.iter_errors(body)]
 
 
 def inspect_postman_collections(
-    collections_dir: Path,
+    collections_dir: Path, doc: dict,
 ) -> tuple[set[tuple[str, str]], set[tuple[str, str]], set[tuple[str, str]], list[str]]:
     errors: list[str] = []
     all_routes: set[tuple[str, str]] = set()
@@ -188,6 +236,8 @@ def inspect_postman_collections(
             path = normalize_api_path(str(req.get("url", "")))
             if path:
                 example_routes.add((method, path))
+                if doc and (method, path) not in TEST_ONLY_ROUTES:
+                    errors.extend(validate_example(doc, method, path, data.get("response") or {}, ex_file))
 
     return all_routes, tested_routes, example_routes, errors
 
@@ -274,10 +324,10 @@ def main() -> int:
         errors.append(f"测试路由白名单与后端不一致，以下路由未在后端找到：{format_routes(missing_test_allowlist)}")
     prod_routes = backend_routes - TEST_ONLY_ROUTES
 
-    openapi_routes, spec_errors = validate_openapi_spec(args.openapi)
+    doc, openapi_routes, spec_errors = validate_openapi_spec(args.openapi)
     errors.extend(spec_errors)
 
-    pm_routes, pm_tested, pm_examples, pm_errors = inspect_postman_collections(args.collections_dir)
+    pm_routes, pm_tested, pm_examples, pm_errors = inspect_postman_collections(args.collections_dir, doc)
     errors.extend(pm_errors)
 
     doc_routes = extract_api_doc_routes(args.api_doc)

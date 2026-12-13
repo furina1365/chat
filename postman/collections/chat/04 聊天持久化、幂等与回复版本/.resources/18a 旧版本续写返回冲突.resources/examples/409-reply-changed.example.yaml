@@ -1,0 +1,39 @@
+$kind: http-example
+name: 409 Conflict (reply_changed)
+request:
+  method: POST
+  url: '{{base_url}}/api/chat'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  - key: Cookie
+    value: '{{cookie_a}}'
+  body:
+    type: json
+    content: |-
+      {
+        "conversation_id": "101",
+        "stream": true,
+        "continue_message_id": "208",
+        "request_id": "stale_demo",
+        "continue_from": "cutoff_demo"
+      }
+response:
+  statusCode: 409
+  statusText: Conflict
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "code": "conflict",
+        "reason": "reply_changed",
+        "error": "当前回复已变化，请刷新历史后继续生成。"
+      }
+order: 1000

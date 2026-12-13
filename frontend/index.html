@@ -11,9 +11,9 @@
     <link rel="stylesheet" href="/vendor/katex.css?v=864f909fc1">
     <script src="/vendor/markdown.js?v=fcb50a5e87"></script>
   </template>
-  <link rel="stylesheet" href="/src/styles.css?v=9b28593fe5">
+  <link rel="stylesheet" href="/src/styles.css?v=135efdf440">
   <link rel="stylesheet" href="/src/library-tools.css?v=3c174c6e9d">
-  <script defer src="/src/app.js?v=831e85d19a"></script>
+  <script defer src="/src/app.js?v=ed79a03821"></script>
 </head>
 
 <body>
@@ -312,14 +312,14 @@
       </div>
       <div class="history-heading">
         <h2>最近对话</h2>
-        <button id="search-history" class="icon-button" type="button" title="搜索已加载的对话" aria-label="搜索已加载的对话" aria-expanded="false" aria-controls="history-search">
+        <button id="search-history" class="icon-button" type="button" title="搜索对话标题" aria-label="搜索对话标题" aria-expanded="false" aria-controls="history-search">
           <svg aria-hidden="true"><use href="#icon-search" /></svg>
         </button>
-        <input id="history-search" type="search" aria-label="搜索已加载的对话" placeholder="搜索已加载的对话" autocomplete="off" hidden>
+        <input id="history-search" type="search" aria-label="搜索对话标题" placeholder="搜索对话标题" aria-controls="conversation-list" autocomplete="off" hidden>
       </div>
       <div class="history-section">
         <nav id="conversation-list" aria-label="历史对话"></nav>
-        <p class="history-empty" id="history-empty">还没有对话</p>
+        <p class="history-empty" id="history-empty" role="status">还没有对话</p>
         <button class="text-button" id="more-history" type="button" hidden>加载更多</button>
       </div>
       <div class="sidebar-account">
@@ -399,6 +399,10 @@
         <form class="composer" id="chat-form">
           <label class="sr-only" for="prompt">发送给 AI 的消息</label>
           <div class="composer-box">
+            <div id="chat-drop-hint" role="status" hidden>
+              <svg aria-hidden="true"><use href="#icon-file" /></svg>
+              松开以添加附件
+            </div>
             <ul id="chat-attachments" class="chat-draft-list" aria-label="待发送的附件" aria-live="polite" hidden></ul>
             <p id="chat-attachment-notice" role="status" hidden></p>
             <div class="composer-input">

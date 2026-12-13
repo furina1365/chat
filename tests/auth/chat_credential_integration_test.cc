@@ -617,7 +617,11 @@ TEST_F(ChatCredential, FullWorkerQueueLeavesCreditsAndHistoryUnchanged)
   EXPECT_TRUE(WaitForModel("worker-first"));
   Stream waiting(port_, fill.cookie, queued);
   for (const auto &request : {blocked, regenerate, continuation})
-    Reject(client, request, 503, "unavailable");
+  {
+    const auto response = client.Post("/api/chat", request);
+    ExpectCode(response, 503, "unavailable");
+    EXPECT_EQ(response.Json().at("reason"), "model_queue_full");
+  }
   EXPECT_EQ(ReadHistory(client, original), before);
   ExpectEmptyHistory(client, blocked);
   ReleaseModel("worker-first");

@@ -85,7 +85,11 @@ TEST(ChatReplay, RejectsUnfinishedTurnsBeforeStartingSse)
       if (credential && state == history::MessageState::Generating)
         EXPECT_EQ(body, Json({{"code", "chat_request_in_progress"}, {"error", "原请求仍在处理，请稍后重试。"}}));
       else
-        EXPECT_EQ(body, Json({{"code", "conflict"}, {"error", "该请求已处理或正在生成，请刷新历史后重试。"}}));
+      {
+        EXPECT_EQ(body.at("code"), "conflict");
+        EXPECT_EQ(body.at("reason"), "request_already_recorded");
+        EXPECT_FALSE(body.at("error").get<std::string>().empty());
+      }
     }
 }
 

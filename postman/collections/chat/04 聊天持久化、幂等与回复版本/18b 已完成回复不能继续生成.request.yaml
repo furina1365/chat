@@ -1,0 +1,31 @@
+$kind: http-request
+url: '{{base_url}}/api/chat'
+method: POST
+headers:
+  Cookie: '{{cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{conversation_id}}",
+      "stream": true,
+      "continue_message_id": "{{cutoff_assistant_id}}",
+      "request_id": "finished_{{run_id}}",
+      "continue_from": "cont_{{run_id}}"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 400", () => pm.response.to.have.status(400));
+    pm.test("重试原因 cannot_continue", () => {
+      const body = pm.response.json();
+      pm.expect(body.code).to.eql("invalid_request");
+      pm.expect(body.reason).to.eql("cannot_continue");
+      pm.expect(body.error).to.be.a("string").and.not.empty;
+    });
+settings:
+  disableCookies: true
+order: 18200

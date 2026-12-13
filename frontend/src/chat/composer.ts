@@ -26,6 +26,8 @@ export function bindComposer(
   const sendButton = $('#send');
   const resizePrompt = bindPrompt(prompt, sendButton);
   const examples = $('#chat-examples');
+  const dropZone = $('#chat-form .composer-box');
+  const dropHint = $('#chat-drop-hint');
   const filePicker = $<HTMLInputElement>('#chat-file-picker');
   const addFilesButton = $<HTMLButtonElement>('#chat-add-files');
   const attachmentDrafts = new AttachmentDrafts($('#chat-attachments'), $('#chat-attachment-notice'), {
@@ -87,6 +89,7 @@ export function bindComposer(
     const hasFiles = attachmentDrafts.hasFiles(state.activeId);
     examples.hidden = state.activeId !== null || prompt.disabled || hasFiles || Boolean(prompt.value);
     addFilesButton.disabled = prompt.disabled || waiting || Boolean(uncertainSend);
+    if (addFilesButton.disabled) dropHint.hidden = true;
     attachmentDrafts.render(state.activeId, supportsImages, addFilesButton.disabled);
     sendButton.hidden = waiting;
     stopButton.hidden = !waiting;
@@ -111,7 +114,7 @@ export function bindComposer(
     retryButton.title = retryModel ? `使用原请求重试（${retryModel.provider} / ${retryModel.model}）` : '';
     const lengthError = promptTooLong ? `消息最多可输入 ${maxPromptLength.toLocaleString('en-US')} 个字符，请缩短内容后发送。` : '';
     const error = lengthError || state.formError || activeUnsent?.error || activeReplyAction?.error || failure
-      || (state.activeId === null ? createError : detailError) || models.error || state.historyError;
+      || (state.activeId === null ? createError : detailError) || models.error;
     status.classList.toggle('error', Boolean(error));
     status.textContent = error || notice || (loading || unloaded ? '正在加载对话…' : '')
       || (remote && !waiting ? '回复仍在生成，历史会自动更新。' : '')
@@ -127,6 +130,28 @@ export function bindComposer(
     if (!addFilesButton.disabled && filePicker.files?.length) attachmentDrafts.add(state.activeId, filePicker.files);
     filePicker.value = '';
   });
+
+  function showFileDrop(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = addFilesButton.disabled ? 'none' : 'copy';
+    dropHint.hidden = addFilesButton.disabled;
+  }
+
+  dropZone.addEventListener('dragenter', showFileDrop);
+  dropZone.addEventListener('dragover', showFileDrop);
+  dropZone.addEventListener('dragleave', (event) => {
+    if (event.relatedTarget instanceof Node && dropZone.contains(event.relatedTarget)) return;
+    dropHint.hidden = true;
+  });
+  dropZone.addEventListener('drop', (event) => {
+    dropHint.hidden = true;
+    const transfer = event.dataTransfer;
+    if (!transfer?.types.includes('Files')) return;
+    event.preventDefault();
+    if (!addFilesButton.disabled && transfer.files.length) attachmentDrafts.add(state.activeId, transfer.files);
+  });
+
   $('#chat-form').addEventListener('paste', (event) => {
     const clipboard = event.clipboardData;
     if (addFilesButton.disabled || !clipboard) return;
@@ -255,6 +280,7 @@ export function bindComposer(
   $('#brand').addEventListener('click', (event) => { event.preventDefault(); newConversation(); });
 
   function clear() {
+    dropHint.hidden = true;
     attachmentDrafts.clearAll();
     creatingConversation = null;
     createError = '';

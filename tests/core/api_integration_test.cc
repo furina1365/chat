@@ -789,10 +789,10 @@ TEST(ChatHttp, ListsOnlyOwnedConversationsAndUsesTheIdToBreakCursorTies)
     EXPECT_EQ(response.status, 201) << response.body;
     return response.Json().at("conversation").at("id").get<std::string>();
   };
-  const auto first = create(owner, "timestamp tie first");
-  const auto second = create(owner, "timestamp tie second");
-  const auto old = create(owner, "older conversation");
-  create(outsider, "excluded conversation");
+  const auto first = create(owner, "山茶 + 100%_Plan");
+  const auto second = create(owner, "方案 + 100ab");
+  const auto old = create(owner, "会议纪要 · 山茶计划");
+  create(outsider, "其他账号的山茶计划");
 
   db::MySql mysql(FixtureConfig().mysql);
   auto connection = db::Take(mysql.Acquire());
@@ -805,31 +805,44 @@ TEST(ChatHttp, ListsOnlyOwnedConversationsAndUsesTheIdToBreakCursorTies)
   set_time(second, tie_timestamp);
   set_time(old, tie_timestamp - 1);
 
-  const auto ids = std::vector<std::string>{second, first, old};
-  auto path = list + "?limit=1";
-  for (std::size_t index = 0; index < ids.size(); ++index)
-  {
-    const auto response = owner.Get(path);
-    ASSERT_EQ(response.status, 200) << response.body;
-    const auto page = response.Json();
-    ASSERT_EQ(page.at("items").size(), 1U);
-    const auto &item = page.at("items").front();
-    EXPECT_EQ(item.at("id"), ids[index]);
-    const auto &next = page.at("next");
-    if (index + 1 == ids.size())
+  const auto check_pages = [&](const std::string &query, const std::vector<std::string> &ids) {
+    const auto start = list + "?limit=1" + query;
+    auto path = start;
+    for (std::size_t index = 0; index < ids.size(); ++index)
     {
-      EXPECT_TRUE(next.is_null());
-      break;
+      const auto response = owner.Get(path);
+      ASSERT_EQ(response.status, 200) << response.body;
+      const auto page = response.Json();
+      ASSERT_EQ(page.at("items").size(), 1U);
+      EXPECT_EQ(page.at("items").front().at("id"), ids[index]);
+      const auto &next = page.at("next");
+      if (index + 1 == ids.size())
+      {
+        EXPECT_TRUE(next.is_null());
+        break;
+      }
+      ASSERT_TRUE(next.is_object());
+      EXPECT_EQ(next.at("before_id"), ids[index]);
+      EXPECT_EQ(next.at("before_updated_at"), std::to_string(tie_timestamp));
+      path = start + "&before_updated_at=" + next.at("before_updated_at").get<std::string>() +
+          "&before_id=" + next.at("before_id").get<std::string>();
     }
-    ASSERT_TRUE(next.is_object());
-    EXPECT_EQ(next.at("before_id"), ids[index]);
-    EXPECT_EQ(next.at("before_updated_at"), std::to_string(tie_timestamp));
-    path = list + "?limit=1&before_updated_at=" + next.at("before_updated_at").get<std::string>() +
-        "&before_id=" + next.at("before_id").get<std::string>();
-  }
+  };
+  check_pages("", {second, first, old});
+  check_pages("&q=%E5%B1%B1%E8%8C%B6", {first, old});
 
   ExpectError(owner.Get(list + "?before_id=" + first), 400, "invalid_request");
   ExpectError(owner.Get(list + "?before_updated_at=" + std::to_string(tie_timestamp)), 400, "invalid_request");
+
+  const auto literal = owner.Get(list + "?q=+%2B+100%25_").Json().at("items");
+  ASSERT_EQ(literal.size(), 1u);
+  EXPECT_EQ(literal.front().at("id"), first);
+  EXPECT_EQ(owner.Get(list + "?q=PLAN").Json().at("items").size(), 1u);
+  EXPECT_TRUE(owner.Get(list + "?q=missing").Json().at("items").empty());
+  EXPECT_EQ(owner.Get(list + "?q=").Json(), owner.Get(list).Json());
+  for (const auto &invalid : {"%Z1", "%E5", "1&q=2"})
+    ExpectError(owner.Get(list + "?q=" + invalid), 400, "invalid_request");
+  ExpectError(owner.Get(list + "?q=" + std::string(257, 'x')), 400, "invalid_request");
 }
 
 TEST(ChatHttp, RejectsChatActionAndFieldBoundariesBeforeGeneration)

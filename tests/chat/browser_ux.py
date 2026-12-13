@@ -148,6 +148,8 @@ class AttachmentModel(GatedModel):
             self.delta(content="收到图片和笔记正文。")
         elif images == [expected_image] and "请再看一次图片。" in text:
             self.delta(content="收到追问中的图片。")
+        elif not images and "请核对这份演示步骤。" in text and "attachment-e2e-notes" in text:
+            self.delta(content="收到演示步骤和问题。")
         elif not images and "请阅读并概述这些附件的主要内容。" in text and "attachment-e2e-notes" in text:
             self.delta(content="收到单独发送的笔记。")
         else:

@@ -1,8 +1,9 @@
 import type { Client } from '../client';
 import { $ } from '../dom';
 import { ApiError, errorCode, errorMessage } from '../errors';
-import type { Conversation, GetResponses, HistoryCursor, Message } from '../types';
+import type { Conversation, GetResponses, Message } from '../types';
 import type { Drafts } from './drafts';
+import { createHistoryPages } from './history-pages';
 import { latestAssistantModel } from './models';
 import { type ChatState, isGenerating } from './state';
 
@@ -18,30 +19,10 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
   const prompt = $('#prompt');
   const messagesElement = $('#messages');
   const scrollArea = $('#conversation-scroll');
-  let nextHistory: HistoryCursor | null = null;
+  const pages = createHistoryPages(client, state, view);
   const polling = new Map<string, number>();
 
   const latestRefresh = new WeakMap<Conversation, object>();
-
-  async function loadHistory(more = false) {
-    if (!client.session) return;
-    try {
-      let query: '' | `?${string}` = '';
-      if (more && nextHistory) query = `?before_updated_at=${nextHistory.before_updated_at}&before_id=${nextHistory.before_id}`;
-      const data = await api(`/api/conversations${query}`);
-      const existing = new Set(state.conversations.map((item) => item.id));
-      state.conversations.push(...data.items.filter((item) => !existing.has(item.id))
-        .map((item) => ({ ...item, messages: [], loaded: false })));
-      nextHistory = data.next;
-      $('#more-history').hidden = !nextHistory;
-      state.historyError = '';
-      render();
-    } catch (error) {
-      if (!client.session || errorCode(error) === 'session_changed') return;
-      state.historyError = error instanceof TypeError ? '无法连接服务，请稍后重试。' : errorMessage(error);
-      render();
-    }
-  }
 
   async function refreshRecentOrder() {
     try {
@@ -52,6 +33,7 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
         const updated = updatedTimes.get(conversation.id);
         if (updated !== undefined && updated > conversation.updated_at) {
           conversation.updated_at = updated;
+          pages.markRecent(conversation);
           changed = true;
         }
       }
@@ -99,7 +81,10 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
     }
     const updated = conversation.updated_at !== data.conversation.updated_at;
     Object.assign(conversation, data.conversation, { loaded: true });
-    if (updated) renderList();
+    if (updated) {
+      pages.markRecent(conversation);
+      renderList();
+    }
     updateConversationMessages(conversation, data.messages);
     if (forceModel || !conversation.modelManual) {
       conversation.modelManual = false;
@@ -144,8 +129,6 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
       if (state.activeId === id && state.conversations.includes(conversation)) renderReplyProgress();
     }, delay));
   }
-
-  $('#more-history').addEventListener('click', () => loadHistory(true));
 
   async function selectReply(conversation: Conversation, messageId: string, previousMessageId?: string) {
     if (state.busy(conversation)) return;
@@ -210,12 +193,11 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
   function clear() {
     for (const timer of polling.values()) clearTimeout(timer);
     polling.clear();
-    nextHistory = null;
-    $('#more-history').hidden = true;
+    pages.clear();
   }
 
   return {
-    load: loadHistory, loadDetail, selectReply, clear, forget, refreshRecentOrder,
+    pages, loadDetail, selectReply, clear, forget, refreshRecentOrder,
     refresh: refreshConversation, recordError: recordConversationError, poll: scheduleConversationPoll,
   };
 }

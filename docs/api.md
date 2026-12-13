@@ -137,7 +137,7 @@
 | GET /api/models | 无 | models，每项包含 provider、model，按模型返回 reasoning_efforts 和 supports_image_input |
 | GET /api/token-usage | 无 | `personal` 和 `site`，当前账号及全站最近 24 小时的 Token 用量 |
 | POST /api/conversations | title | 201，conversation |
-| GET /api/conversations | 可选 limit（1–100）、before_updated_at、before_id | items、next；按更新时间、ID 降序 |
+| GET /api/conversations | 可选 q（标题子串）、limit（1–100）、before_updated_at、before_id | items、next；按更新时间、ID 降序 |
 | GET /api/conversation | id | conversation、messages（当前分支按发送顺序） |
 | POST /api/conversation/rename | conversation_id、title | ok |
 | POST /api/conversation/select | conversation_id、message_id（助手回复 ID） | conversation、messages，切换回复版本并恢复该分支的已有续聊 |
@@ -152,6 +152,8 @@
 | POST /api/chat/stop | conversation_id、正在生成的请求的 request_id | ok，标记主动停止并取消当前任务 |
 
 `GET /api/models` 为支持思考强度的 DeepSeek Chat Completions 模型返回 `reasoning_efforts: ["high", "max"]`。对应聊天请求可传 `reasoning_effort: "high"` 或 `"max"`，缺省为 `"high"`，两档均启用思考模式。给其他模型传该字段，或使用该模型未声明的档位，返回 `400 invalid_request`。
+
+`GET /api/conversations` 先在当前账号的全部对话中按标题筛选，再按更新时间和 ID 降序分页，每页默认 50 条。`q` 为 URL 编码的 UTF-8 搜索词，解码后最多 256 字节，省略或为空时返回最近对话。`%` 和 `_` 按普通字符匹配。搜索“山茶”可请求 `GET /api/conversations?q=%E5%B1%B1%E8%8C%B6`。取下一页时保留相同的 `q`，同时传入 `next` 中的 `before_updated_at` 和 `before_id`，`next: null` 表示结束。搜索词编码错误、超长、参数重复或游标不完整时返回 `400 invalid_request`。
 
 ### 聊天附件
 
@@ -168,6 +170,17 @@
 新发送、重新生成和继续生成在入队前以及调用上游前检查两项额度。全站额度耗尽时返回 `429 site_token_quota_exceeded`，仅个人额度耗尽时返回 `429 personal_token_quota_exceeded`，用量服务暂不可用时返回 `503 token_usage_unavailable`。若已返回 `200` 并建立 SSE，额度错误通过终止 `error` 事件返回。429 响应附上可估算的 `recover_at`。队列中的继续生成遇到额度错误时保留原回复版本，可以重试同一请求标识。已调用上游的生成可继续，历史回放不产生新用量。
 
 开启生成校验时，服务端按登录 Cookie 查找会话持有的短期访问凭证。每次新生成成功入队计 1 次，同一已受理请求的幂等重试只计一次。凭证缺失、过期或用尽时返回 `403 chat_credential_required`，Redis 无法确认时返回 `503 chat_credential_unavailable`。原请求仍在准入或生成时，同一请求标识返回 `409 chat_request_in_progress`，客户端可保留原请求标识并稍后重试。历史回放、历史读取、停止生成和已开始的输出沿用原有行为。
+
+`POST /api/chat` 在建立 SSE 之前或非流式请求失败时，以下 JSON 错误会在 `code` 和 `error` 之外返回 `reason`。客户端按 `reason` 判断如何重试，`error` 只用于展示。
+
+| HTTP | code | reason | 重试处理 |
+| --- | --- | --- | --- |
+| 503 | unavailable | model_queue_full | 开启生成校验时撤回占位，可用原请求重试。关闭时刷新历史，确认已保存的失败回复后重新生成。 |
+| 409 | conflict | request_already_recorded | 原请求已记录，回复仍在生成、已中断或失败。重试时刷新历史，仍在生成或刷新失败时保留原请求。 |
+| 409 | conflict | reply_changed | 续写目标、当前分支或回复版本已变化，或已有生成任务。结束本次续写重试，刷新历史。 |
+| 400 | invalid_request | cannot_continue | 当前回复不支持继续生成，结束本次续写重试。 |
+
+普通的 `503 unavailable` 和 `409 conflict` 不带上述原因。启用生成校验且原请求仍在处理时，沿用 `409 chat_request_in_progress`。
 
 如果 Redis 已扣次但服务端未能确认回执，服务端返回 503 并拒绝入队，凭证次数可能已减少。Redis 回执仍有效时，沿用原请求标识可避免重复扣次。
 

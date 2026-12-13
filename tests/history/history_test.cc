@@ -69,7 +69,9 @@ TEST(HistoryMessage, ContinuationRequiresRevisionAndAMeaningfulSupportedPrefixWi
 TEST(HistoryStorage, ReadsNullableIdsTimestampsAndGenerationFields)
 {
   using namespace history::detail;
-  const auto empty = ReadConversation({"17", "42", "title", std::nullopt, "1000", "2000", std::nullopt});
+  const auto idle = ReadConversationState({"17", "42", "title", std::nullopt, "1000", "2000", std::nullopt, std::nullopt});
+  EXPECT_FALSE(idle.generation_deadline);
+  const auto &empty = idle.conversation;
   EXPECT_EQ(empty.id, 17U);
   EXPECT_EQ(empty.user_id, 42U);
   EXPECT_EQ(empty.title, "title");
@@ -77,7 +79,9 @@ TEST(HistoryStorage, ReadsNullableIdsTimestampsAndGenerationFields)
   EXPECT_FALSE(empty.active_message_id);
   EXPECT_EQ(empty.created_at.time_since_epoch(), std::chrono::milliseconds(1000));
   EXPECT_EQ(empty.updated_at.time_since_epoch(), std::chrono::milliseconds(2000));
-  const auto active = ReadConversation({"17", "42", "title", "21", "1000", "2000", "22"});
+  const auto generating = ReadConversationState({"17", "42", "title", "21", "1000", "2000", "3000", "22"});
+  EXPECT_EQ(generating.generation_deadline, Time(3000));
+  const auto &active = generating.conversation;
   EXPECT_EQ(active.current_message_id, 21U);
   EXPECT_EQ(active.active_message_id, 22U);
   EXPECT_EQ(std::get<std::uint64_t>(Id(22)), 22U);

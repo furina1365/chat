@@ -13,8 +13,27 @@ inline std::optional<std::uint64_t> OptionalId(const Row &row, std::size_t i)
 { return row.at(i) ? std::optional<std::uint64_t>(db::Number(row, i)) : std::nullopt; }
 inline db::SqlValue Id(std::optional<std::uint64_t> id)
 { return id ? db::SqlValue(*id) : db::SqlValue(nullptr); }
-inline Conversation ReadConversation(const Row &row)
-{ return {db::Number(row, 0), db::Number(row, 1), db::Text(row, 2), OptionalId(row, 3), Time(db::Number(row, 4)), Time(db::Number(row, 5)), OptionalId(row, 6)}; }
+inline std::uint64_t Millis(TimePoint time)
+{ return std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count(); }
+
+struct ConversationState
+{
+  Conversation conversation;
+  std::optional<TimePoint> generation_deadline;
+};
+
+inline const std::string conversation_columns =
+    "id,user_id,title,current_message_id,created_at,updated_at,generation_deadline,active_message_id";
+
+inline ConversationState ReadConversationState(const Row &row)
+{
+  ConversationState state;
+  state.conversation = {db::Number(row, 0), db::Number(row, 1), db::Text(row, 2), OptionalId(row, 3),
+                        Time(db::Number(row, 4)), Time(db::Number(row, 5)), OptionalId(row, 7)};
+  if (row.at(6)) state.generation_deadline = Time(db::Number(row, 6));
+  return state;
+}
+
 inline Message ReadMessage(const Row &row)
 {
   auto state = db::Text(row, 4);

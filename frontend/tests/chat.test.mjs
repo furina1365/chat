@@ -4,11 +4,12 @@ import { apiOrigin } from '../src/browser';
 import { createClient } from '../src/client';
 import { createDrafts } from '../src/chat/drafts';
 import { readEvents } from '../src/chat/events';
+import { createHistoryPages } from '../src/chat/history-pages';
 import { finishReply, preservePartialReply, reconcileUnconfirmedReply } from '../src/chat/recovery';
 import { createReply } from '../src/chat/reply';
 import { withinContextLimit } from '../src/chat/request';
 import { ChatState } from '../src/chat/state';
-import { ApiError } from '../src/errors';
+import { ApiError, generationError } from '../src/errors';
 
 test('a Chat server on the preview port keeps its own origin', () => {
   for (const host of ['127.0.0.1', '[::1]', 'localhost']) {
@@ -34,6 +35,44 @@ function conversation(messages = []) {
 const model = { provider: 'test', model: 'small' };
 const send = { requestId: 'r1', content: '问题', raw: ' 问题 ', model, parentId: null, error: '' };
 const meta = { user_message_id: '91', assistant_message_id: '92' };
+
+test('title search discards late pages after typing, clearing or switching accounts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const requests = [];
+  const state = new ChatState();
+  const pages = createHistoryPages({
+    session: {},
+    api(path, _, signal) {
+      const response = Promise.withResolvers();
+      requests.push({ path, signal, ...response });
+      return response.promise;
+    },
+  }, state, { render() {}, renderList() {} });
+
+  pages.setQuery('山');
+  pages.setQuery('山茶');
+  t.mock.timers.runAll();
+  assert.equal(requests.length, 1);
+  assert.equal(new URL(requests[0].path, 'http://localhost').searchParams.get('q'), '山茶');
+  pages.setQuery('会议');
+  t.mock.timers.runAll();
+  assert.ok(requests[0].signal.aborted);
+  requests[0].resolve({ items: [{ id: '1' }], next: null });
+  await requests[0].promise;
+  assert.deepEqual(state.conversations, []);
+  assert.ok(pages.current.loading);
+  pages.setQuery('');
+  requests[1].resolve({ items: [{ id: '2' }], next: null });
+  await requests[1].promise;
+  assert.deepEqual(state.conversations, []);
+  assert.equal(pages.current.query, '');
+
+  const loading = pages.load();
+  pages.clear();
+  requests[2].resolve({ items: [{ id: '3' }], next: null });
+  await loading;
+  assert.deepEqual(state.conversations, []);
+});
 const done = { assistant_message_id: '92', finish_reason: 'stop' };
 const question = { role: 'user', id: '91', parent_id: null, content: '问题' };
 const answer = { role: 'assistant', id: '92', parent_id: '91', content: '前文', reasoning: '想', continue_from: 'v1' };
@@ -143,11 +182,58 @@ test('partial continuation survives a failed history refresh without duplicating
 test('a retry conflict confirms only the same saved question and attachments', () => {
   const state = new ChatState();
   const chat = conversation([question, { ...answer, state: 'completed' }]);
-  const error = new ApiError('该请求已处理或正在生成，请刷新历史后重试。', 'conflict', 409);
+  const error = generationError({ code: 'conflict', reason: 'request_already_recorded', error: '请刷新。' }, 409);
   assert.equal(reconcileUnconfirmedReply(state, chat, send, error, true, true, false), send);
   const other = { ...send, attachments: [{ id: '11', mode: 'text' }] };
   assert.equal(reconcileUnconfirmedReply(state, chat, other, error, true, true, false), undefined);
   assert.ok(state.activity(chat.id).notice);
+});
+
+test('send recovery depends on the response reason, saved history and credential mode', () => {
+  function pending(error, { refreshed = true, credential = false, retry = true, generating = false } = {}) {
+    const state = new ChatState();
+    const chat = conversation();
+    if (generating) chat.active_message_id = '92';
+    const activity = state.activity(chat.id);
+    activity.send = { ...send };
+    reconcileUnconfirmedReply(state, chat, activity.send, error, refreshed, retry, credential);
+    return activity.send?.requestId;
+  }
+
+  for (const [status, code, reason, message] of [
+    [503, 'unavailable', 'model_queue_full', '模型任务队列已满，请稍后重试。'],
+    [409, 'conflict', 'request_already_recorded', '该请求已处理或正在生成，请刷新历史后重试。'],
+  ]) {
+    for (const error of [message, '请稍后重试。']) {
+      const failure = generationError({ code, reason, error }, status);
+      assert.equal(pending(failure), undefined);
+      assert.equal(pending(failure, { refreshed: false }), send.requestId);
+      assert.equal(pending(failure, { generating: true }), send.requestId);
+      assert.equal(pending(generationError({ code, error }, status)), send.requestId);
+      if (status === 503) {
+        assert.equal(pending(failure, { credential: true }), send.requestId);
+        assert.equal(pending(failure, { retry: false }), undefined);
+      }
+    }
+  }
+});
+
+test('continuation retries stop on a changed or unsupported reply, even if history cannot refresh', () => {
+  for (const [status, code, reason, message] of [
+    [409, 'conflict', 'reply_changed', '当前回复已变化，请刷新历史后继续生成。'],
+    [400, 'invalid_request', 'cannot_continue', '此回复无法继续生成。'],
+  ]) {
+    for (const error of [message, '请刷新。']) {
+      const chat = conversation([question, answer]);
+      const state = new ChatState();
+      const activity = state.activity(chat.id);
+      activity.action = resume;
+      reconcileUnconfirmedReply(state, chat, resume, generationError({ code, error }, status), false, true, false);
+      assert.equal(activity.action, resume);
+      reconcileUnconfirmedReply(state, chat, resume, generationError({ code, reason, error }, status), false, true, false);
+      assert.equal(activity.action, undefined);
+    }
+  }
 });
 
 test('stopping after the server completed a reply clears the stream without a false cancellation notice', () => {

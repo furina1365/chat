@@ -10,7 +10,6 @@ namespace history
 using namespace detail;
 namespace
 {
-const std::string conversation_columns = "id,user_id,title,current_message_id,created_at,updated_at,active_message_id";
 const std::string message_columns = "id,conversation_id,parent_id,role,state,content,reasoning,finish_reason,error,created_at,updated_at,generation_id,model_provider,model_name,reasoning_effort,reasoning_prefix_unsupported,sequence";
 
 void PopulateAttachments(db::MySql::Connection &connection, std::vector<Message> &messages)
@@ -101,11 +100,12 @@ struct History::Impl
   static constexpr const char *quota_retry = "quota_retry";
   db::MySql &mysql;
   std::int64_t lease_ms;
-  Row Owner(db::MySql::Connection &connection, UserId user, ConversationId conversation, bool lock = false)
+  ConversationState Owner(db::MySql::Connection &connection, UserId user, ConversationId conversation,
+                          bool lock = false)
   {
-    auto rows = db::Take(connection.Query("SELECT " + conversation_columns + ",generation_deadline FROM conversations WHERE id=? AND user_id=?" + (lock ? " FOR UPDATE" : ""), {conversation, user}));
+    auto rows = db::Take(connection.Query("SELECT " + conversation_columns + " FROM conversations WHERE id=? AND user_id=?" + (lock ? " FOR UPDATE" : ""), {conversation, user}));
     if (rows.values.empty()) throw Error{ErrorCode::NotFound, "对话不存在。"};
-    return rows.values.front();
+    return ReadConversationState(rows.values.front());
   }
   Message Read(db::MySql::Connection &connection, ConversationId conversation, MessageId id)
   {
@@ -129,9 +129,9 @@ struct History::Impl
     PopulateAttachments(connection, messages);
     return messages;
   }
-  ConversationView View(db::MySql::Connection &connection, const Row &row)
+  ConversationView View(db::MySql::Connection &connection, Conversation conversation)
   {
-    ConversationView view{ReadConversation(row), {}};
+    ConversationView view{std::move(conversation), {}};
     if (!view.conversation.current_message_id) return view;
     view.messages = Context(connection, view.conversation.id, *view.conversation.current_message_id, 500);
     std::string placeholders;
@@ -159,14 +159,15 @@ struct History::Impl
         }
     return view;
   }
-  void Expire(db::MySql::Connection &connection, Row &row)
+  void Expire(db::MySql::Connection &connection, ConversationState &owner)
   {
-    if (row[6] && db::Number(row, 7) <= static_cast<std::uint64_t>(db::NowMs()))
+    auto &active = owner.conversation.active_message_id;
+    if (active && !HasGenerationLease(owner, *active, Time(db::NowMs())))
     {
-      db::Take(connection.Execute("UPDATE messages SET state='interrupted',error='生成连接已中断，请重试。',updated_at=? WHERE id=? AND state='generating'", {db::NowMs(), db::Number(row, 6)}));
-      db::Take(connection.Execute("UPDATE conversations SET active_message_id=NULL,generation_deadline=NULL WHERE id=?", {db::Number(row, 0)}));
-      row[6] = std::nullopt;
-      row[7] = std::nullopt;
+      db::Take(connection.Execute("UPDATE messages SET state='interrupted',error='生成连接已中断，请重试。',updated_at=? WHERE id=? AND state='generating'", {db::NowMs(), *active}));
+      db::Take(connection.Execute("UPDATE conversations SET active_message_id=NULL,generation_deadline=NULL WHERE id=?", {owner.conversation.id}));
+      active.reset();
+      owner.generation_deadline.reset();
     }
   }
   std::optional<Turn> Replay(db::MySql::Connection &connection, ConversationId conversation,
@@ -208,8 +209,8 @@ struct History::Impl
     auto hash = regenerate ? crypto::Hash("regenerate:" + std::to_string(*regenerate)) : MessageDigest(content, files);
     auto connection = db::Take(mysql.Acquire());
     db::Take(connection.Begin());
-    auto row = Owner(connection, user, conversation, true);
-    Expire(connection, row);
+    auto owner = Owner(connection, user, conversation, true);
+    Expire(connection, owner);
     bool already_admitted = false;
     if (auto previous = Replay(connection, conversation, request_id, hash, already_admitted))
     {
@@ -217,10 +218,10 @@ struct History::Impl
       return std::move(*previous);
     }
     // 重放查询期间租约也可能到期。替换活动消息前先持久化旧回复的中断状态。
-    Expire(connection, row);
-    if (row[6])
+    Expire(connection, owner);
+    if (owner.conversation.active_message_id)
       throw Error{ErrorCode::Conflict, "当前对话正在生成回复，请稍后重试。"};
-    const auto previous_current = OptionalId(row, 3);
+    const auto previous_current = owner.conversation.current_message_id;
     Message question;
     if (regenerate)
     {
@@ -256,7 +257,7 @@ struct History::Impl
       db::Take(connection.Execute("UPDATE conversations SET current_message_id=?,active_message_id=?,generation_deadline=?,updated_at=? WHERE id=?", {answer.id, answer.id, now + lease_ms, now, conversation}));
     db::Take(connection.Commit());
     return Turn{std::move(question), std::move(answer), true, std::nullopt,
-                NewTurnBase{previous_current, db::Number(row, 5), now, !regenerate}};
+                NewTurnBase{previous_current, Millis(owner.conversation.updated_at), now, !regenerate}};
   }
   Turn Continue(UserId user, ConversationId conversation, MessageId message, const std::string &revision,
                 const std::string &request_id, const std::function<bool(const Message &)> &supports_prefix,
@@ -267,8 +268,8 @@ struct History::Impl
     const auto hash = crypto::Hash("continue:" + std::to_string(message) + ":" + revision);
     auto connection = db::Take(mysql.Acquire());
     db::Take(connection.Begin());
-    auto row = Owner(connection, user, conversation, true);
-    Expire(connection, row);
+    auto owner = Owner(connection, user, conversation, true);
+    Expire(connection, owner);
     bool already_admitted = false;
     if (auto previous = Replay(connection, conversation, request_id, hash, already_admitted))
     {
@@ -276,7 +277,7 @@ struct History::Impl
       return std::move(*previous);
     }
     auto answer = Read(connection, conversation, message);
-    ValidateContinuation(row, answer, message, revision, supports_prefix);
+    ValidateContinuation(owner, answer, message, revision, supports_prefix);
     auto question = Read(connection, conversation, *answer.parent_id);
     if (question.role != Role::User)
       throw Error{ErrorCode::InvalidRequest, "此回复缺少原问题。"};
@@ -305,7 +306,7 @@ struct History::Impl
       Remember(connection, conversation, request_id, hash, question.id, message);
     db::Take(connection.Commit());
     answer.generation_id = request_id;
-    return Turn{std::move(question), std::move(answer), true, ContinuationBase{revision, db::Number(row, 5), now, already_admitted}};
+    return Turn{std::move(question), std::move(answer), true, ContinuationBase{revision, Millis(owner.conversation.updated_at), now, already_admitted}};
   }
   void RestoreUnstartedContinuation(const GenerationRef &generation, const Turn &turn,
                                     std::uint64_t sequence, bool admitted)
@@ -315,10 +316,10 @@ struct History::Impl
     const auto &base = turn.continuation.value();
     auto connection = db::Take(mysql.Acquire());
     db::Take(connection.Begin());
-    auto row = Owner(connection, user, conversation, true);
+    auto owner = Owner(connection, user, conversation, true);
     auto current = Read(connection, conversation, message);
-    if (!IsRestorableGeneration(row, current, generation, sequence))
-      throw Error{ErrorCode::Conflict, "当前回复已变化，请刷新历史后继续生成。"};
+    if (!IsRestorableGeneration(owner, current, generation, sequence))
+      throw Error{ErrorCode::ReplyChanged, "当前回复已变化，请刷新历史后继续生成。"};
 
     const auto updated_at = std::chrono::duration_cast<std::chrono::milliseconds>(original.updated_at.time_since_epoch());
     db::Take(connection.Execute(
@@ -353,9 +354,9 @@ struct History::Impl
     const auto &base = turn.new_turn.value();
     auto connection = db::Take(mysql.Acquire());
     db::Take(connection.Begin());
-    auto row = Owner(connection, user, conversation, true);
+    auto owner = Owner(connection, user, conversation, true);
     auto current = Read(connection, conversation, message);
-    if (!IsRestorableGeneration(row, current, generation, 0))
+    if (!IsRestorableGeneration(owner, current, generation, 0))
       throw Error{ErrorCode::Conflict, "当前回复已变化，请刷新对话。"};
 
     db::Take(connection.Execute(
@@ -379,10 +380,10 @@ struct History::Impl
     ValidateProgress(progress);
     auto connection = db::Take(mysql.Acquire());
     db::Take(connection.Begin());
-    auto row = Owner(connection, user, conversation, true);
+    auto owner = Owner(connection, user, conversation, true);
     auto value = Read(connection, conversation, message);
     auto now = db::NowMs();
-    if (!ShouldApplyProgress(row, value, generation, progress, completion, static_cast<std::uint64_t>(now)))
+    if (!ShouldApplyProgress(owner, value, generation, progress, completion, Time(now)))
     {
       db::Take(connection.Commit());
       return;
@@ -412,13 +413,13 @@ struct History::Impl
     const auto &[user, conversation, message, generation_id] = generation;
     auto connection = db::Take(mysql.Acquire());
     db::Take(connection.Begin());
-    auto row = Owner(connection, user, conversation, true);
+    auto owner = Owner(connection, user, conversation, true);
     auto value = Read(connection, conversation, message);
     if (value.role != Role::Assistant) throw Error{ErrorCode::InvalidRequest, "只能续租助手回复。"};
     if (value.state != MessageState::Generating || value.generation_id != generation_id)
       throw Error{ErrorCode::Conflict, "回复已结束，请停止旧的生成任务。"};
     auto now = db::NowMs();
-    if (!HasGenerationLease(row, message, static_cast<std::uint64_t>(now)))
+    if (!HasGenerationLease(owner, message, Time(now)))
       throw Error{ErrorCode::Conflict, "生成已过期，请刷新后重试。"};
     db::Take(connection.Execute(
         "UPDATE conversations SET generation_deadline=? WHERE id=? AND active_message_id=?",
@@ -449,10 +450,10 @@ Result<Conversation> History::Get(UserId user, ConversationId conversation)
   return Guard<Conversation>([&] {
     auto connection = db::Take(impl_->mysql.Acquire());
     db::Take(connection.Begin());
-    auto row = impl_->Owner(connection, user, conversation, true);
-    impl_->Expire(connection, row);
+    auto owner = impl_->Owner(connection, user, conversation, true);
+    impl_->Expire(connection, owner);
     db::Take(connection.Commit());
-    return ReadConversation(row);
+    return std::move(owner.conversation);
   });
 }
 Result<ConversationView> History::GetView(UserId user, ConversationId conversation)
@@ -460,9 +461,9 @@ Result<ConversationView> History::GetView(UserId user, ConversationId conversati
   return Guard<ConversationView>([&] {
     auto connection = db::Take(impl_->mysql.Acquire());
     db::Take(connection.Begin());
-    auto row = impl_->Owner(connection, user, conversation, true);
-    impl_->Expire(connection, row);
-    auto view = impl_->View(connection, row);
+    auto owner = impl_->Owner(connection, user, conversation, true);
+    impl_->Expire(connection, owner);
+    auto view = impl_->View(connection, std::move(owner.conversation));
     db::Take(connection.Commit());
     return view;
   });
@@ -472,9 +473,9 @@ Result<ConversationView> History::SelectReply(UserId user, ConversationId conver
   return Guard<ConversationView>([&] {
     auto connection = db::Take(impl_->mysql.Acquire());
     db::Take(connection.Begin());
-    auto row = impl_->Owner(connection, user, conversation, true);
-    impl_->Expire(connection, row);
-    if (row[6]) throw Error{ErrorCode::Conflict, "请等待当前回复生成结束后再切换版本。"};
+    auto owner = impl_->Owner(connection, user, conversation, true);
+    impl_->Expire(connection, owner);
+    if (owner.conversation.active_message_id) throw Error{ErrorCode::Conflict, "请等待当前回复生成结束后再切换版本。"};
     auto message = impl_->Read(connection, conversation, reply);
     if (message.role != Role::Assistant || message.state == MessageState::Generating)
       throw Error{ErrorCode::InvalidRequest, "请选择已结束生成的助手回复。"};
@@ -492,20 +493,28 @@ Result<ConversationView> History::SelectReply(UserId user, ConversationId conver
     }
     auto now = db::NowMs();
     db::Take(connection.Execute("UPDATE conversations SET current_message_id=?,updated_at=? WHERE id=? AND user_id=?", {last, now, conversation, user}));
-    row[3] = std::to_string(last);
-    row[5] = std::to_string(now);
-    auto view = impl_->View(connection, row);
+    owner.conversation.current_message_id = last;
+    owner.conversation.updated_at = Time(now);
+    auto view = impl_->View(connection, std::move(owner.conversation));
     db::Take(connection.Commit());
     return view;
   });
 }
-Result<ConversationPage> History::List(UserId user, std::size_t limit, const std::optional<ConversationCursor> &before)
+Result<ConversationPage> History::List(UserId user, std::size_t limit,
+                                       const std::optional<ConversationCursor> &before,
+                                       const std::string &title_query)
 {
   return Guard<ConversationPage>([&] {
     ValidatePageLimit(limit, 100);
+    if (!title_query.empty()) ValidateTitle(title_query);
     auto connection = db::Take(impl_->mysql.Acquire());
     std::string sql = "SELECT " + conversation_columns + " FROM conversations WHERE user_id=?";
     db::SqlParams params{user};
+    if (!title_query.empty())
+    {
+      sql += " AND LOCATE(?,title)>0";
+      params.emplace_back(title_query);
+    }
     if (before)
     {
       auto time = std::chrono::duration_cast<std::chrono::milliseconds>(before->updated_at.time_since_epoch()).count();
@@ -516,7 +525,8 @@ Result<ConversationPage> History::List(UserId user, std::size_t limit, const std
     params.emplace_back(static_cast<std::uint64_t>(limit + 1));
     auto rows = db::Take(connection.Query(sql, params));
     ConversationPage page;
-    for (std::size_t i = 0; i < std::min(limit, rows.values.size()); ++i) page.items.push_back(ReadConversation(rows.values[i]));
+    for (std::size_t i = 0; i < std::min(limit, rows.values.size()); ++i)
+      page.items.push_back(ReadConversationState(rows.values[i]).conversation);
     if (rows.values.size() > limit) page.next = ConversationCursor{page.items.back().updated_at, page.items.back().id};
     return page;
   });

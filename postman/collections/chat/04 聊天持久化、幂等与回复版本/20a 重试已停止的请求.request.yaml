@@ -1,0 +1,32 @@
+$kind: http-request
+url: '{{base_url}}/api/chat'
+method: POST
+headers:
+  Cookie: '{{cookie_a}}'
+  Content-Type: application/json
+  X-Chat-Request: '1'
+body:
+  type: json
+  content: |-
+    {
+      "conversation_id": "{{conversation_id}}",
+      "stream": true,
+      "request_id": "{{stop_active_req_id}}",
+      "provider": "{{test_provider}}",
+      "model": "{{test_model}}",
+      "content": "__pm_slow_stop__"
+    }
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 409", () => pm.response.to.have.status(409));
+    pm.test("重试原因 request_already_recorded", () => {
+      const body = pm.response.json();
+      pm.expect(body.code).to.eql("conflict");
+      pm.expect(body.reason).to.eql("request_already_recorded");
+      pm.expect(body.error).to.be.a("string").and.not.empty;
+    });
+settings:
+  disableCookies: true
+order: 20100
