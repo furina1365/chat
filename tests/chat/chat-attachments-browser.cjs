@@ -24,6 +24,44 @@ async function send(page, expectedReply) {
   await page.getByRole('list', { name: '待发送的附件' }).waitFor({ state: 'hidden' });
 }
 
+async function dropOntoDraft(page) {
+  await page.setViewportSize({ width: 1180, height: 780 });
+  const prompt = page.locator('#prompt');
+  const draft = '请核对这份演示步骤。';
+  const filename = '演示步骤.txt';
+  const hint = page.getByText('松开以添加附件', { exact: true });
+  await prompt.fill(draft);
+  const textAccepted = await prompt.evaluate(element => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData('text/plain', 'plain text');
+    return element.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer }));
+  });
+  assert.ok(textAccepted, 'leave plain text drops to the editor');
+  const dataTransfer = await page.evaluateHandle(name => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['attachment-e2e-notes'], name, { type: 'text/plain' }));
+    return transfer;
+  }, filename);
+  await prompt.dispatchEvent('dragenter', { dataTransfer });
+  await prompt.dispatchEvent('dragover', { dataTransfer });
+  await hint.waitFor();
+  await prompt.dispatchEvent('dragleave', { dataTransfer });
+  await hint.waitFor({ state: 'hidden' });
+  await dataTransfer.dispose();
+  const [upload] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === uploadPath),
+    prompt.drop({ files: { ...notes, name: filename } }),
+  ]);
+  assert.equal(upload.status(), 201);
+  await hint.waitFor({ state: 'hidden' });
+  await page.getByRole('list', { name: '待发送的附件' }).getByText(filename, { exact: true }).waitFor();
+  assert.equal(await prompt.inputValue(), draft);
+  await send(page, '收到演示步骤和问题。');
+  const message = page.getByRole('article', { name: '你', exact: true });
+  await message.getByText(filename, { exact: true }).waitFor();
+  assert.equal(await message.locator('.user-message-text').textContent(), draft);
+}
+
 async function sendAndRestore(page) {
   const imageBytes = await readFile(join(__dirname, '../../postman/fixtures/chat-attachment.png'));
   const pending = page.getByRole('list', { name: '待发送的附件' });
@@ -116,6 +154,7 @@ async function main() {
   const browser = await chromium.launch({ executablePath, headless: true });
   try {
     for (const [label, run] of [
+      ['drop a text file onto a draft and send both', dropOntoDraft],
       ['send image and text, restore history, and reference the image', sendAndRestore],
       ['retry a saved upload after response loss and discard it', retryAndRemove],
       ['send a text attachment without a prompt', sendWithoutPrompt],

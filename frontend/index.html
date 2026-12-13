@@ -11,9 +11,9 @@
     <link rel="stylesheet" href="/vendor/katex.css?v=864f909fc1">
     <script src="/vendor/markdown.js?v=fcb50a5e87"></script>
   </template>
-  <link rel="stylesheet" href="/src/styles.css?v=9b28593fe5">
+  <link rel="stylesheet" href="/src/styles.css?v=135efdf440">
   <link rel="stylesheet" href="/src/library-tools.css?v=3c174c6e9d">
-  <script defer src="/src/app.js?v=54f61b70f8"></script>
+  <script defer src="/src/app.js?v=99a9cf98ed"></script>
 </head>
 
 <body>
@@ -399,6 +399,10 @@
         <form class="composer" id="chat-form">
           <label class="sr-only" for="prompt">发送给 AI 的消息</label>
           <div class="composer-box">
+            <div id="chat-drop-hint" role="status" hidden>
+              <svg aria-hidden="true"><use href="#icon-file" /></svg>
+              松开以添加附件
+            </div>
             <ul id="chat-attachments" class="chat-draft-list" aria-label="待发送的附件" aria-live="polite" hidden></ul>
             <p id="chat-attachment-notice" role="status" hidden></p>
             <div class="composer-input">
