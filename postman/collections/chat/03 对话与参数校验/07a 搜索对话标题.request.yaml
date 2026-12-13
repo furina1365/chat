@@ -1,0 +1,24 @@
+$kind: http-request
+url: '{{base_url}}/api/conversations?q=pagination&limit=1'
+method: GET
+headers:
+  Cookie: '{{cookie_a}}'
+queryParams:
+- key: q
+  value: pagination
+- key: limit
+  value: '1'
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("仅返回标题匹配的对话，游标按筛选结果计算", () => {
+      const page = pm.response.json();
+      pm.expect(page.items.map(item => item.id)).to.eql([pm.variables.get("pagination_id")]);
+      pm.expect(page.items[0].title).to.include("pagination");
+      pm.expect(page.next).to.eql(null);
+    });
+settings:
+  disableCookies: true
+order: 8100

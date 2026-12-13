@@ -500,13 +500,21 @@ Result<ConversationView> History::SelectReply(UserId user, ConversationId conver
     return view;
   });
 }
-Result<ConversationPage> History::List(UserId user, std::size_t limit, const std::optional<ConversationCursor> &before)
+Result<ConversationPage> History::List(UserId user, std::size_t limit,
+                                       const std::optional<ConversationCursor> &before,
+                                       const std::string &title_query)
 {
   return Guard<ConversationPage>([&] {
     ValidatePageLimit(limit, 100);
+    if (!title_query.empty()) ValidateTitle(title_query);
     auto connection = db::Take(impl_->mysql.Acquire());
     std::string sql = "SELECT " + conversation_columns + " FROM conversations WHERE user_id=?";
     db::SqlParams params{user};
+    if (!title_query.empty())
+    {
+      sql += " AND LOCATE(?,title)>0";
+      params.emplace_back(title_query);
+    }
     if (before)
     {
       auto time = std::chrono::duration_cast<std::chrono::milliseconds>(before->updated_at.time_since_epoch()).count();
@@ -517,7 +525,8 @@ Result<ConversationPage> History::List(UserId user, std::size_t limit, const std
     params.emplace_back(static_cast<std::uint64_t>(limit + 1));
     auto rows = db::Take(connection.Query(sql, params));
     ConversationPage page;
-    for (std::size_t i = 0; i < std::min(limit, rows.values.size()); ++i) page.items.push_back(ReadConversationState(rows.values[i]).conversation);
+    for (std::size_t i = 0; i < std::min(limit, rows.values.size()); ++i)
+      page.items.push_back(ReadConversationState(rows.values[i]).conversation);
     if (rows.values.size() > limit) page.next = ConversationCursor{page.items.back().updated_at, page.items.back().id};
     return page;
   });

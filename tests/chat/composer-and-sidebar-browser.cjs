@@ -90,6 +90,7 @@ async function recentHistory(page) {
   await page.locator('#search-history').click();
   const search = page.locator('#history-search');
   await search.fill('RECENT ORDER B');
+  await links.filter({ hasText: titles[1] }).waitFor();
   assert.deepEqual(await links.allTextContents(), [titles[1]]);
   await search.fill('missing title');
   await page.locator('#history-empty').getByText('没有匹配的对话').waitFor();
@@ -121,6 +122,76 @@ async function recentHistory(page) {
   await page.reload();
   await links.first().getByText(renamed, { exact: true }).waitFor();
   assert.deepEqual((await links.allTextContents()).slice(0, 2), [renamed, titles[0]]);
+}
+
+async function searchAllHistory(page) {
+  const title = '会议纪要 · 山茶计划';
+  async function create(text) {
+    const response = await page.request.post(new URL('/api/conversations', url).href, {
+      headers: { 'X-Chat-Request': '1' }, data: { title: text },
+    });
+    assert.equal(response.status(), 201);
+    return (await response.json()).conversation.id;
+  }
+  const id = await create(title);
+  for (let i = 1; i <= 53; ++i) await create(`例会记录 ${i}`);
+  await page.reload();
+  const links = page.locator('#conversation-list .conversation-link');
+  const more = page.locator('#more-history');
+  const search = page.locator('#history-search');
+  const target = links.filter({ hasText: title });
+  await more.waitFor();
+  const recent = await links.allTextContents();
+  assert.equal(recent.length, 50);
+  assert.ok(!recent.includes(title));
+
+  await page.locator('#search-history').click();
+  await search.fill('山茶');
+  await target.waitFor();
+  assert.deepEqual(await links.allTextContents(), [title]);
+  assert.ok(await more.isHidden());
+  await target.click();
+  await page.waitForURL(`**/c/${id}`);
+  await page.locator('#conversation-title[data-renamable="true"]').filter({ hasText: title }).waitFor();
+  await page.locator('#prompt').fill('保留山茶草稿');
+  await search.fill('');
+  assert.deepEqual(await links.allTextContents(), recent);
+  assert.ok(await more.isVisible());
+
+  await search.fill('茶'.repeat(86));
+  await page.locator('#history-empty').filter({ hasText: '搜索词最多 256 字节' }).waitFor();
+  assert.ok(await more.isHidden());
+  await search.fill('例会记录');
+  await more.waitFor();
+  assert.deepEqual(await links.allTextContents(), recent);
+  await page.route('**/api/conversations?*before_id=*', route =>
+    route.fulfill({ status: 503, json: { code: 'unavailable', error: '暂时无法查询' } }), { times: 1 });
+  await more.click();
+  await page.locator('#history-empty').filter({ hasText: '暂时无法查询' }).waitFor();
+  assert.equal(await more.textContent(), '重试');
+  assert.deepEqual(await links.allTextContents(), recent);
+  await more.click();
+  await links.filter({ hasText: /^例会记录 1$/ }).waitFor();
+  assert.equal(await links.count(), 53);
+  assert.ok(await more.isHidden());
+  await search.press('Escape');
+  assert.deepEqual(await links.allTextContents(), recent);
+  await more.click();
+  await target.waitFor();
+  assert.equal(await target.count(), 1);
+  assert.equal(await target.getAttribute('aria-current'), 'page');
+  assert.equal(await page.locator('#prompt').inputValue(), '保留山茶草稿');
+
+  const renamed = '会议纪要 · 春季安排';
+  const result = await page.request.post(new URL('/api/conversation/rename', url).href, {
+    headers: { 'X-Chat-Request': '1' }, data: { conversation_id: id, title: renamed },
+  });
+  assert.equal(result.status(), 200);
+  await page.locator('#search-history').click();
+  await search.fill('春季');
+  await links.filter({ hasText: renamed }).waitFor();
+  assert.equal(await page.locator('#conversation-title').textContent(), renamed);
+  assert.equal(await page.locator('#prompt').inputValue(), '保留山茶草稿');
 }
 
 async function deleteFromTouchSidebar(page, title = 'touch deletion fixture') {
@@ -221,6 +292,7 @@ async function main() {
       ['narrow chat layout', newChatLayout, { ...mobile, viewport: { width: 320, height: 640 } }],
       [71, longPaste, desktop], [72, recentHistory, desktop], [73, deleteFromTouchSidebar, mobile],
       ['73 (hybrid)', deleteFromHybridTouchSidebar, mobile], [74, landscapeComposer, mobile], [75, firstDraft, desktop], [77, touchEnter, mobile],
+      [151, searchAllHistory, { viewport: { width: 1180, height: 780 } }],
     ]) {
       const context = await browser.newContext(options);
       context.setDefaultTimeout(5000);

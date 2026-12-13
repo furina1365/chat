@@ -137,7 +137,7 @@
 | GET /api/models | 无 | models，每项包含 provider、model，按模型返回 reasoning_efforts 和 supports_image_input |
 | GET /api/token-usage | 无 | `personal` 和 `site`，当前账号及全站最近 24 小时的 Token 用量 |
 | POST /api/conversations | title | 201，conversation |
-| GET /api/conversations | 可选 limit（1–100）、before_updated_at、before_id | items、next；按更新时间、ID 降序 |
+| GET /api/conversations | 可选 q（标题子串）、limit（1–100）、before_updated_at、before_id | items、next；按更新时间、ID 降序 |
 | GET /api/conversation | id | conversation、messages（当前分支按发送顺序） |
 | POST /api/conversation/rename | conversation_id、title | ok |
 | POST /api/conversation/select | conversation_id、message_id（助手回复 ID） | conversation、messages，切换回复版本并恢复该分支的已有续聊 |
@@ -152,6 +152,8 @@
 | POST /api/chat/stop | conversation_id、正在生成的请求的 request_id | ok，标记主动停止并取消当前任务 |
 
 `GET /api/models` 为支持思考强度的 DeepSeek Chat Completions 模型返回 `reasoning_efforts: ["high", "max"]`。对应聊天请求可传 `reasoning_effort: "high"` 或 `"max"`，缺省为 `"high"`，两档均启用思考模式。给其他模型传该字段，或使用该模型未声明的档位，返回 `400 invalid_request`。
+
+`GET /api/conversations` 先在当前账号的全部对话中按标题筛选，再按更新时间和 ID 降序分页，每页默认 50 条。`q` 为 URL 编码的 UTF-8 搜索词，解码后最多 256 字节，省略或为空时返回最近对话。`%` 和 `_` 按普通字符匹配。搜索“山茶”可请求 `GET /api/conversations?q=%E5%B1%B1%E8%8C%B6`。取下一页时保留相同的 `q`，同时传入 `next` 中的 `before_updated_at` 和 `before_id`，`next: null` 表示结束。搜索词编码错误、超长、参数重复或游标不完整时返回 `400 invalid_request`。
 
 ### 聊天附件
 

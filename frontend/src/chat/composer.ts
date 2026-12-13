@@ -114,7 +114,7 @@ export function bindComposer(
     retryButton.title = retryModel ? `使用原请求重试（${retryModel.provider} / ${retryModel.model}）` : '';
     const lengthError = promptTooLong ? `消息最多可输入 ${maxPromptLength.toLocaleString('en-US')} 个字符，请缩短内容后发送。` : '';
     const error = lengthError || state.formError || activeUnsent?.error || activeReplyAction?.error || failure
-      || (state.activeId === null ? createError : detailError) || models.error || state.historyError;
+      || (state.activeId === null ? createError : detailError) || models.error;
     status.classList.toggle('error', Boolean(error));
     status.textContent = error || notice || (loading || unloaded ? '正在加载对话…' : '')
       || (remote && !waiting ? '回复仍在生成，历史会自动更新。' : '')

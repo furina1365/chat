@@ -37,7 +37,8 @@ namespace history
     Result<ConversationView> SelectReply(UserId user_id, ConversationId conversation_id,
                                           MessageId assistant_message_id);
     Result<ConversationPage> List(UserId user_id, std::size_t limit = 50,
-                                  const std::optional<ConversationCursor> &before = std::nullopt);
+                                  const std::optional<ConversationCursor> &before = std::nullopt,
+                                  const std::string &title_query = {});
     Status Rename(UserId user_id, ConversationId conversation_id, const std::string &title);
     Status Remove(UserId user_id, ConversationId conversation_id);
     // 分页接口的 limit 必须为正，并受服务端上限约束。

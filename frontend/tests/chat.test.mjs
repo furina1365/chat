@@ -4,6 +4,7 @@ import { apiOrigin } from '../src/browser';
 import { createClient } from '../src/client';
 import { createDrafts } from '../src/chat/drafts';
 import { readEvents } from '../src/chat/events';
+import { createHistoryPages } from '../src/chat/history-pages';
 import { finishReply, preservePartialReply, reconcileUnconfirmedReply } from '../src/chat/recovery';
 import { createReply } from '../src/chat/reply';
 import { withinContextLimit } from '../src/chat/request';
@@ -34,6 +35,44 @@ function conversation(messages = []) {
 const model = { provider: 'test', model: 'small' };
 const send = { requestId: 'r1', content: '问题', raw: ' 问题 ', model, parentId: null, error: '' };
 const meta = { user_message_id: '91', assistant_message_id: '92' };
+
+test('title search discards late pages after typing, clearing or switching accounts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const requests = [];
+  const state = new ChatState();
+  const pages = createHistoryPages({
+    session: {},
+    api(path, _, signal) {
+      const response = Promise.withResolvers();
+      requests.push({ path, signal, ...response });
+      return response.promise;
+    },
+  }, state, { render() {}, renderList() {} });
+
+  pages.setQuery('山');
+  pages.setQuery('山茶');
+  t.mock.timers.runAll();
+  assert.equal(requests.length, 1);
+  assert.equal(new URL(requests[0].path, 'http://localhost').searchParams.get('q'), '山茶');
+  pages.setQuery('会议');
+  t.mock.timers.runAll();
+  assert.ok(requests[0].signal.aborted);
+  requests[0].resolve({ items: [{ id: '1' }], next: null });
+  await requests[0].promise;
+  assert.deepEqual(state.conversations, []);
+  assert.ok(pages.current.loading);
+  pages.setQuery('');
+  requests[1].resolve({ items: [{ id: '2' }], next: null });
+  await requests[1].promise;
+  assert.deepEqual(state.conversations, []);
+  assert.equal(pages.current.query, '');
+
+  const loading = pages.load();
+  pages.clear();
+  requests[2].resolve({ items: [{ id: '3' }], next: null });
+  await loading;
+  assert.deepEqual(state.conversations, []);
+});
 const done = { assistant_message_id: '92', finish_reason: 'stop' };
 const question = { role: 'user', id: '91', parent_id: null, content: '问题' };
 const answer = { role: 'assistant', id: '92', parent_id: '91', content: '前文', reasoning: '想', continue_from: 'v1' };

@@ -32,7 +32,7 @@ export function bindChat(client: Client, credential: ChatCredentialGate, shell: 
     render, renderReplyProgress, resizePrompt: composer.resize, refreshTokenUsage: shell.refreshTokenUsage,
     renderList: () => sidebar.renderList(),
   });
-  const sidebar = bindConversationList(client, state, {
+  const sidebar = bindConversationList(client, state, history.pages, {
     render, updateComposer, switchConversation, forgetConversation, refreshRecentOrder: history.refreshRecentOrder,
   });
   const messages = createMessageRenderer(state, composer.attachmentDrafts, {
@@ -120,7 +120,7 @@ export function bindChat(client: Client, credential: ChatCredentialGate, shell: 
     prompt.value = drafts.visible(initialId);
     render();
     composer.resize();
-    await Promise.all([models.load(), history.load().then(() => {
+    await Promise.all([models.load(), history.pages.load().then(() => {
       if (epoch === client.epoch && initialId && state.activeId === initialId && !state.current()?.loaded && !state.conversationLoad) {
         return switchConversation(initialId, true);
       }

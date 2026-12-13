@@ -2250,11 +2250,19 @@ paths:
     get:
       tags: [Chat]
       operationId: listConversations
-      summary: 分页查询当前用户的对话列表
+      summary: 分页查询当前用户的对话，可按标题搜索
       security:
         - sessionCookie: []
       parameters:
         - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: q
+          in: query
+          required: false
+          description: URL 编码的 UTF-8 标题子串，解码后最多 256 字节。空串返回全部对话。翻页时传入相同的搜索词。
+          schema:
+            type: string
+            maxLength: 256
+          example: 山茶
         - name: limit
           in: query
           required: false
@@ -2296,6 +2304,12 @@ paths:
                         type: string
                       before_id:
                         type: string
+        "400":
+          description: 搜索词编码或长度无效、参数重复、分页数量或游标错误
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/conversation:
     get:
       tags: [Chat]

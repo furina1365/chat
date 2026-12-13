@@ -23,7 +23,6 @@ interface ConversationActivity {
 export class ChatState {
   conversations: Conversation[] = [];
   activeId: string | null = null;
-  historyError = '';
 
   conversationLoad: { id: string } | null = null;
   formError = '';
@@ -73,6 +72,5 @@ export class ChatState {
     this.conversations = [];
     this.activeId = null;
     this.formError = '';
-    this.historyError = '';
   }
 }
