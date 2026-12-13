@@ -124,7 +124,7 @@ class Control:
         self.stack = stack
         self.chat = chat
         self.model = model
-        self.clients = {}
+        self.fetch = None
 
     def execute(self, request):
         action = request["action"]
@@ -135,7 +135,7 @@ class Control:
         if action == "start_fetch":
             return self.start_fetch(request)
         if action in {"abort_fetch", "finish_fetch"}:
-            return self.finish_fetch(action, request["name"])
+            return self.finish_fetch(action)
 
         name = request["name"]
         if action == "add":
@@ -166,22 +166,38 @@ class Control:
         except FileNotFoundError:
             return False
 
-    def start_fetch(self, request):
-        command = ["node", str(FETCH_SCRIPT), f"http://{HOST}:{self.chat.port}/api/chat",
-                   self.chat.cookie, json.dumps(request["body"]), request["marker"]]
-        process = self.stack.enter_context(subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    def prepare_fetch(self):
+        # Start Node outside the native control request and its SSE deadline.
+        self.fetch = self.stack.enter_context(subprocess.Popen(
+            ["node", str(FETCH_SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True,
         ))
-        self.stack.callback(self.kill_if_running, process)
-        self.clients[request["name"]] = process
-        readable, _, _ = select.select([process.stdout], [], [], 3)
-        fields = process.stdout.readline().split() if readable else []
-        if len(fields) != 2 or fields[0] != "ready" or not fields[1].isdigit():
-            return None
-        return int(fields[1])
+        self.stack.callback(self.kill_if_running, self.fetch)
+        self.fetch_message("started", timeout=10)
 
-    def finish_fetch(self, action, name):
-        process = self.clients[name]
+    def fetch_message(self, expected, *, timeout, call=None):
+        process = self.fetch
+        readable, _, _ = select.select([process.stdout], [], [], timeout)
+        fields = process.stdout.readline().split() if readable else []
+        if expected == "started" and fields == ["started"]:
+            return
+        if expected == "ready" and len(fields) == 2 and fields[0] == "ready" and fields[1].isdigit():
+            return int(fields[1])
+        reason = "invalid response" if fields else "unexpected EOF" if readable else "timeout"
+        model_state = f", model_started={call.started.is_set()}" if call else ""
+        self.kill_if_running(process)
+        _, stderr = process.communicate(timeout=1)
+        raise RuntimeError(f"Node fetch {expected}: {reason} (exit {process.returncode}{model_state}): {stderr.strip()}")
+
+    def start_fetch(self, request):
+        command = {"url": f"http://{HOST}:{self.chat.port}/api/chat", "cookie": self.chat.cookie,
+                   "body": request["body"], "marker": request["marker"]}
+        self.fetch.stdin.write(json.dumps(command) + "\n")
+        self.fetch.stdin.flush()
+        return self.fetch_message("ready", timeout=3, call=self.model.calls[request["name"]])
+
+    def finish_fetch(self, action):
+        process = self.fetch
         if action == "abort_fetch":
             started = time.monotonic()
             process.stdin.write("abort\n")
@@ -214,6 +230,8 @@ def main():
                     server_options={"worker_threads": 1, "model_queue_size": 1},
                 ))
                 model.control = Control(trial, chat, model)
+                if case in {"first-token-abort", "abort-fetch", "queue-abort"}:
+                    model.control.prepare_fetch()
                 env = {
                     **os.environ,
                     "CHAT_TEST_PORT": str(chat.port),

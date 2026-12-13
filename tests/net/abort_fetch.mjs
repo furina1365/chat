@@ -1,15 +1,22 @@
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
-const [url, cookie, body, marker] = process.argv.slice(2);
-const go = once(process.stdin, 'data');
+import { createInterface } from 'node:readline';
+
+const commands = createInterface({input: process.stdin});
+const request = once(commands, 'line');
 let clientPort;
 channel('undici:client:connected').subscribe(({socket}) => { clientPort = socket.localPort; });
+console.log('started');
+const {url, cookie, body, marker} = JSON.parse((await request)[0]);
+const go = once(commands, 'line');
 const controller = new AbortController();
+console.error('waiting for response headers');
 const response = await fetch(url, {
-  method: 'POST', body, signal: controller.signal,
+  method: 'POST', body: JSON.stringify(body), signal: controller.signal,
   headers: {'Content-Type': 'application/json', 'X-Chat-Request': '1', Cookie: cookie},
 });
 if (!response.ok) throw new Error(`chat returned HTTP ${response.status}`);
+console.error(`HTTP ${response.status}, waiting for SSE marker`);
 const reader = response.body.getReader();
 const decoder = new TextDecoder();
 let text = '';
@@ -20,7 +27,7 @@ while (!text.includes(marker)) {
 }
 if (!clientPort) throw new Error('fetch did not report its local socket port');
 console.log(`ready ${clientPort}`);
-await go;
+if ((await go)[0] !== 'abort') throw new Error('expected abort command');
 controller.abort();
 try {
   await reader.read();
