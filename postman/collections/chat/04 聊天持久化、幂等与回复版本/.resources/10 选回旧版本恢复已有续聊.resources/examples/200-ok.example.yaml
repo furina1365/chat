@@ -29,12 +29,12 @@ response:
     type: json
     content: |-
       {
-        "conversation": {"id": "101", "current_message_id": "204", "active_message_id": null},
+        "conversation": {"id": "101", "title": "新对话", "current_message_id": "204", "active_message_id": null, "created_at": 1733200000000, "updated_at": 1733200022000},
         "messages": [
-          {"id": "201", "role": "user", "created_at": 1733200001000, "content": "你好", "state": "completed"},
-          {"id": "202", "role": "assistant", "created_at": 1733200001000, "content": "你好世界", "state": "completed"},
-          {"id": "203", "role": "user", "created_at": 1733200020000, "content": "再简短回复一句", "state": "completed"},
-          {"id": "204", "role": "assistant", "created_at": 1733200020000, "content": "你好世界", "state": "completed"}
+          {"id": "201", "role": "user", "parent_id": null, "created_at": 1733200001000, "state": "completed", "content": "你好", "reasoning": "", "finish_reason": "", "error": "", "interrupted": false, "truncated": false},
+          {"id": "202", "role": "assistant", "parent_id": "201", "created_at": 1733200001000, "state": "completed", "content": "你好世界", "reasoning": "先整理思路。", "finish_reason": "stop", "error": "", "interrupted": false, "truncated": false, "provider": "deepseek", "model": "deepseek-v4-flash", "versions": {"index": 1, "total": 2, "previous_id": null, "next_id": "205"}},
+          {"id": "203", "role": "user", "parent_id": "202", "created_at": 1733200020000, "state": "completed", "content": "再简短回复一句", "reasoning": "", "finish_reason": "", "error": "", "interrupted": false, "truncated": false},
+          {"id": "204", "role": "assistant", "parent_id": "203", "created_at": 1733200020000, "state": "completed", "content": "你好世界", "reasoning": "", "finish_reason": "stop", "error": "", "interrupted": false, "truncated": false, "provider": "deepseek", "model": "deepseek-v4-flash", "versions": {"index": 1, "total": 1, "previous_id": null, "next_id": null}}
         ]
       }
 order: 1000

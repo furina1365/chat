@@ -19,6 +19,6 @@ response:
     content: |-
       {
         "items": [{"id": "101", "title": "新对话", "current_message_id": null, "active_message_id": null, "created_at": 1733200000000, "updated_at": 1733200000000}],
-        "next": {"before_updated_at": 1733200000000, "before_id": "101"}
+        "next": {"before_updated_at": "1733200000000", "before_id": "101"}
       }
 order: 1000

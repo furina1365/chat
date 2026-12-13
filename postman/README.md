@@ -56,11 +56,14 @@ npm install -g postman-cli
 
 ### 1. 静态契约门禁（零数据库、零云端）
 
+需要 Python 3、PyYAML 和支持 JSON Schema 2020-12 的 jsonschema 4.x。在 Ubuntu 24.04 上可运行 `sudo apt-get install python3-yaml python3-jsonschema`。
+
 ```bash
 python3 scripts/check-api-contract.py
+python3 tests/core/test_api_contract.py
 ```
 
-一次串联执行：Postman CLI 集合/环境 lint（`-f warning`）、离线 OpenAPI 3.1 语法与 `$ref` 校验，以及「后端路由 ↔ OpenAPI 3.1 ↔ Postman v3（含断言与 Saved Examples）↔ `docs/api.md`」四方一致性检查。
+首条命令执行 Postman CLI 集合和环境 lint、离线 OpenAPI 3.1 语法与本地 `$ref` 校验，以及后端、OpenAPI、Postman 和 `docs/api.md` 的路由一致性检查。它按请求方法、路径和响应状态码匹配 Saved Example，按 OpenAPI 的 `application/json` schema 检查响应正文。SSE 和文件下载示例按响应的 Content-Type 区分。第二条命令用临时集合副本回归检查错误定位。
 
 ### 2. 隔离实时接口回归（复用本机 MySQL/Redis 或专用 Docker 容器）
 

@@ -18,7 +18,10 @@ response:
     type: json
     content: |-
       {
-        "items": [{"id": "204", "role": "assistant", "created_at": 1733200020000, "content": "你好世界"}],
+        "items": [
+          {"id": "203", "role": "user", "parent_id": "202", "created_at": 1733200020000, "state": "completed", "content": "再简短回复一句", "reasoning": "", "finish_reason": "", "error": "", "interrupted": false, "truncated": false},
+          {"id": "204", "role": "assistant", "parent_id": "203", "created_at": 1733200020000, "state": "completed", "content": "你好世界", "reasoning": "", "finish_reason": "stop", "error": "", "interrupted": false, "truncated": false, "provider": "deepseek", "model": "deepseek-v4-flash"}
+        ],
         "next_before": "203"
       }
 order: 1000
