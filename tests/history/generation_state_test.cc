@@ -158,23 +158,23 @@ TEST_F(GenerationStateTest, ContinuesOnlyTheIdleCurrentReplyWithAnAcceptedPrefix
   EXPECT_TRUE(std::get<bool>(validate()));
   EXPECT_EQ(calls, 1);
   owner.conversation.active_message_id = 3;
-  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::Conflict);
+  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::ReplyChanged);
   owner.conversation.active_message_id.reset();
   owner.conversation.current_message_id = 5;
-  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::Conflict);
+  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::ReplyChanged);
   owner.conversation.current_message_id = 3;
   current.generation_id = "later";
-  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::Conflict);
+  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::ReplyChanged);
   current.generation_id = generation.generation_id;
   current.state = MessageState::Generating;
-  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::InvalidRequest);
+  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::CannotContinue);
   current.state = MessageState::Interrupted;
   current.parent_id.reset();
-  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::InvalidRequest);
+  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::CannotContinue);
   EXPECT_EQ(calls, 1);
   current.parent_id = 4;
   accepted = false;
-  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::InvalidRequest);
+  EXPECT_EQ(std::get<Error>(validate()).code, ErrorCode::CannotContinue);
   EXPECT_EQ(calls, 2);
 }
 

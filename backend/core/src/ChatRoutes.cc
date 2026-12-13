@@ -573,7 +573,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
       }, std::move(authorize), response, stream))
       {
         ReportModelQueueFull(notifications, CHAT_NOTIFY_LOC);
-        throw history::Error{history::ErrorCode::Unavailable, "模型任务队列已满，请稍后重试。"};
+        throw history::Error{history::ErrorCode::ModelQueueFull, "模型任务队列已满，请稍后重试。"};
       }
     }
     catch (...)

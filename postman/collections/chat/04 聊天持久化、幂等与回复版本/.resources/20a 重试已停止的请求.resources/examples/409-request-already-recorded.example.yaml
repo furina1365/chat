@@ -1,0 +1,40 @@
+$kind: http-example
+name: 409 Conflict (request_already_recorded)
+request:
+  method: POST
+  url: '{{base_url}}/api/chat'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  - key: Cookie
+    value: '{{cookie_a}}'
+  body:
+    type: json
+    content: |-
+      {
+        "conversation_id": "101",
+        "stream": true,
+        "request_id": "stop_active_demo",
+        "provider": "deepseek",
+        "model": "deepseek-v4-flash",
+        "content": "请列出步骤。"
+      }
+response:
+  statusCode: 409
+  statusText: Conflict
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "code": "conflict",
+        "reason": "request_already_recorded",
+        "error": "该请求已处理或正在生成，请刷新历史后重试。"
+      }
+order: 1000

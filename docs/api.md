@@ -169,6 +169,17 @@
 
 开启生成校验时，服务端按登录 Cookie 查找会话持有的短期访问凭证。每次新生成成功入队计 1 次，同一已受理请求的幂等重试只计一次。凭证缺失、过期或用尽时返回 `403 chat_credential_required`，Redis 无法确认时返回 `503 chat_credential_unavailable`。原请求仍在准入或生成时，同一请求标识返回 `409 chat_request_in_progress`，客户端可保留原请求标识并稍后重试。历史回放、历史读取、停止生成和已开始的输出沿用原有行为。
 
+`POST /api/chat` 在建立 SSE 之前或非流式请求失败时，以下 JSON 错误会在 `code` 和 `error` 之外返回 `reason`。客户端按 `reason` 判断如何重试，`error` 只用于展示。
+
+| HTTP | code | reason | 重试处理 |
+| --- | --- | --- | --- |
+| 503 | unavailable | model_queue_full | 开启生成校验时撤回占位，可用原请求重试。关闭时刷新历史，确认已保存的失败回复后重新生成。 |
+| 409 | conflict | request_already_recorded | 原请求已记录，回复仍在生成、已中断或失败。重试时刷新历史，仍在生成或刷新失败时保留原请求。 |
+| 409 | conflict | reply_changed | 续写目标、当前分支或回复版本已变化，或已有生成任务。结束本次续写重试，刷新历史。 |
+| 400 | invalid_request | cannot_continue | 当前回复不支持继续生成，结束本次续写重试。 |
+
+普通的 `503 unavailable` 和 `409 conflict` 不带上述原因。启用生成校验且原请求仍在处理时，沿用 `409 chat_request_in_progress`。
+
 如果 Redis 已扣次但服务端未能确认回执，服务端返回 503 并拒绝入队，凭证次数可能已减少。Redis 回执仍有效时，沿用原请求标识可避免重复扣次。
 
 发送和重新生成需要 `provider`、`model`，可以指定 `reasoning_effort`。继续生成发送 `continue_message_id`（当前助手回复 ID）和 `continue_from`（历史返回的回复版本标识），服务端沿用原模型和思考强度。`GET /api/conversation`、`POST /api/conversation/select`、`GET /api/conversation/messages` 和 `GET /api/conversation/context` 返回已记录模型的助手消息时，一并返回 `provider`、`model`，记录了思考强度时另返回 `reasoning_effort`；用户消息和未记录模型的历史消息省略这些字段。

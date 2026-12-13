@@ -34,7 +34,7 @@ inline void ReplyWithSavedTurn(HttpResponse &response, history::ConversationId c
   }
   if (saved.state != history::MessageState::Completed)
   {
-    response.Reply("409 Conflict", Json{{"code", "conflict"},
+    response.Reply("409 Conflict", Json{{"code", "conflict"}, {"reason", "request_already_recorded"},
                                       {"error", "该请求已处理或正在生成，请刷新历史后重试。"}}.dump());
     return;
   }

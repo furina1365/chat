@@ -23,9 +23,9 @@ inline void ValidateContinuation(const ConversationState &owner, const Message &
 {
   if (owner.conversation.active_message_id || owner.conversation.current_message_id != message ||
       answer.generation_id != revision)
-    throw Error{ErrorCode::Conflict, "当前回复已变化，请刷新历史后继续生成。"};
+    throw Error{ErrorCode::ReplyChanged, "当前回复已变化，请刷新历史后继续生成。"};
   if (!answer.CanContinue() || !answer.parent_id || !supports_prefix(answer))
-    throw Error{ErrorCode::InvalidRequest, "此回复无法继续生成。"};
+    throw Error{ErrorCode::CannotContinue, "此回复无法继续生成。"};
 }
 
 // A successful replay is a no-op. A new write must extend both saved prefixes.

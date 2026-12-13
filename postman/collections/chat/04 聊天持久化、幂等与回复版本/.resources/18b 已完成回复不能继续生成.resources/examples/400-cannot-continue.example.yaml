@@ -1,0 +1,39 @@
+$kind: http-example
+name: 400 Bad Request (cannot_continue)
+request:
+  method: POST
+  url: '{{base_url}}/api/chat'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  - key: Cookie
+    value: '{{cookie_a}}'
+  body:
+    type: json
+    content: |-
+      {
+        "conversation_id": "101",
+        "stream": true,
+        "continue_message_id": "208",
+        "request_id": "finished_demo",
+        "continue_from": "cont_demo"
+      }
+response:
+  statusCode: 400
+  statusText: Bad Request
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "code": "invalid_request",
+        "reason": "cannot_continue",
+        "error": "此回复无法继续生成。"
+      }
+order: 1000

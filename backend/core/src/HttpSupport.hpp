@@ -28,8 +28,12 @@ inline void OrdinarySessionCookie(const std::shared_ptr<HttpResponse> &response,
 }
 using Json = nlohmann::json;
 inline void ReplyError(const std::shared_ptr<HttpResponse> &response, const std::string &status,
-                       const std::string &code, const std::string &message)
-{ response->Reply(status, Json{{"code", code}, {"error", message}}.dump()); }
+                       const std::string &code, const std::string &message, const char *reason = nullptr)
+{
+  Json body{{"code", code}, {"error", message}};
+  if (reason) body["reason"] = reason;
+  response->Reply(status, body.dump());
+}
 inline void AttachmentError(const std::shared_ptr<HttpResponse> &response, const attachments::Error &error)
 {
   switch (error.code)
@@ -219,6 +223,12 @@ inline void HistoryError(const std::shared_ptr<HttpResponse> &response, const hi
     case C::InvalidRequest: status = "400 Bad Request"; code = "invalid_request"; status_code = 400; break;
     case C::NotFound: status = "404 Not Found"; code = "not_found"; status_code = 404; break;
     case C::Conflict: status = "409 Conflict"; code = "conflict"; status_code = 409; break;
+    case C::ReplyChanged:
+      return ReplyError(response, "409 Conflict", "conflict", error.message, "reply_changed");
+    case C::CannotContinue:
+      return ReplyError(response, "400 Bad Request", "invalid_request", error.message, "cannot_continue");
+    case C::ModelQueueFull:
+      return ReplyError(response, "503 Service Unavailable", "unavailable", error.message, "model_queue_full");
     case C::AdmissionRejected: status = "503 Service Unavailable"; code = "unavailable"; status_code = 503; break;
     case C::Timeout: status = "504 Gateway Timeout"; code = "timeout"; status_code = 504; break;
     case C::OutcomeUnknown: code = "outcome_unknown"; break;

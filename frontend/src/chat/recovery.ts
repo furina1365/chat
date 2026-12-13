@@ -13,14 +13,14 @@ export function reconcileUnconfirmedReply(
   const activity = state.activity(conversation.id);
   // 开启校验时，队列拒绝会撤回历史占位。
   const queueRejected = !chatCredentialEnabled && error.status === 503 && error.code === 'unavailable'
-    && error.message === '模型任务队列已满，请稍后重试。';
+    && error.reason === 'model_queue_full';
   const existingRequest = retry && error.status === 409 && error.code === 'conflict'
-    && error.message === '该请求已处理或正在生成，请刷新历史后重试。';
+    && error.reason === 'request_already_recorded';
   const recorded = queueRejected || existingRequest;
   const rejected = !retry && error.status !== undefined && error.status >= 400 && error.status < 500;
   if ('answerId' in request && ((refreshed && !isGenerating(conversation) && state.matchingAction(conversation) !== request)
-    || (error.status === 409 && error.message === '当前回复已变化，请刷新历史后继续生成。')
-    || (error.status === 400 && error.message === '此回复无法继续生成。'))) {
+    || (error.status === 409 && error.reason === 'reply_changed')
+    || (error.status === 400 && error.reason === 'cannot_continue'))) {
     activity.action = undefined;
     return;
   }

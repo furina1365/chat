@@ -494,13 +494,13 @@ TEST_F(HistoryIntegration, RestoredContinuationReplaysTheOriginalReplyAndReusesI
   const auto original = Ref(conversation, Value(history_->BeginTurn(user_, conversation, "original", "Question", model_)));
   Value(history_->Finish(original, {1, MessageState::Completed, "Prefix", "Reason", "length", ""}));
   ExpectError(history_->Continue(user_, conversation, original.message_id, "wrong-revision", "continue", accept_prefix),
-              ErrorCode::Conflict);
+              ErrorCode::ReplyChanged);
   ExpectError(history_->Continue(user_, conversation, original.message_id, original.generation_id, "continue",
-                                 [](const Message &) { return false; }), ErrorCode::InvalidRequest);
+                                 [](const Message &) { return false; }), ErrorCode::CannotContinue);
   const auto continuation = Value(history_->Continue(user_, conversation, original.message_id, original.generation_id,
                                                      "continue", accept_prefix));
   const auto generation = Ref(conversation, continuation);
-  ExpectError(history_->RestoreUnstartedContinuation(generation, continuation, 1), ErrorCode::Conflict);
+  ExpectError(history_->RestoreUnstartedContinuation(generation, continuation, 1), ErrorCode::ReplyChanged);
   Value(history_->RestoreUnstartedContinuation(generation, continuation, 0, true));
   ExpectSnapshot(original, 1, MessageState::Completed, "Prefix", "Reason");
   EXPECT_FALSE(Value(history_->Get(user_, conversation)).active_message_id);

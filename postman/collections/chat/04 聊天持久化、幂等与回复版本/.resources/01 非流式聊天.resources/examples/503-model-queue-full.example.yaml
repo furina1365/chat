@@ -1,0 +1,40 @@
+$kind: http-example
+name: 503 Service Unavailable (model_queue_full)
+request:
+  method: POST
+  url: '{{base_url}}/api/chat'
+  headers:
+  - key: Content-Type
+    value: application/json
+  - key: X-Chat-Request
+    value: '1'
+  - key: Cookie
+    value: '{{cookie_a}}'
+  body:
+    type: json
+    content: |-
+      {
+        "conversation_id": "101",
+        "stream": false,
+        "request_id": "queue_demo",
+        "provider": "deepseek",
+        "model": "deepseek-v4-flash",
+        "content": "你好"
+      }
+response:
+  statusCode: 503
+  statusText: Service Unavailable
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "code": "unavailable",
+        "reason": "model_queue_full",
+        "error": "模型任务队列已满，请稍后重试。"
+      }
+order: 2000

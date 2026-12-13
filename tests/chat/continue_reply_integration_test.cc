@@ -256,13 +256,13 @@ TEST_F(ContinueReply, AdvancesRevisionsAndKeepsEarlierReplayAfterRepeatedCutoffA
   EXPECT_EQ(saved.at("id"), partial.at("id"));
   EXPECT_EQ(saved.at("content"), "Before again");
   EXPECT_NE(saved.at("continue_from"), partial.at("continue_from"));
-  chat.Post("/api/chat", Continue(conversation, partial), 409);
+  EXPECT_EQ(chat.Post("/api/chat", Continue(conversation, partial), 409).at("reason"), "reply_changed");
   const auto failed = Continue(conversation, saved);
   EXPECT_EQ(Last(chat.Complete(failed)).first, "error");
   const auto after_failure = chat.Latest(conversation);
   EXPECT_EQ(after_failure.at("content"), saved.at("content"));
   EXPECT_EQ(after_failure.at("state"), "failed");
-  chat.Post("/api/chat", failed, 409);
+  EXPECT_EQ(chat.Post("/api/chat", failed, 409).at("reason"), "request_already_recorded");
   EXPECT_EQ(Last(chat.Complete(Continue(conversation, after_failure))).first, "done");
   const auto replay = chat.Complete(first);
   EXPECT_EQ(replay.at(0).second.at("snapshot"), true);
@@ -328,8 +328,9 @@ TEST_F(ContinueReply, ReselectsAnInterruptedVersionWithoutChangingItsSibling)
   chat.Post("/api/chat", Continue(conversation, partial), 409);
   EXPECT_EQ(chat.Latest(conversation), sibling);
   EXPECT_NE(sibling.at("id"), partial.at("id"));
-  chat.Post("/api/chat", ChatRequest(conversation, {{"continue_message_id", sibling.at("id")},
-                                                    {"continue_from", regenerate.at("request_id")}}), 400);
+  const auto unsupported = ChatRequest(conversation, {{"continue_message_id", sibling.at("id")},
+                                                      {"continue_from", regenerate.at("request_id")}});
+  EXPECT_EQ(chat.Post("/api/chat", unsupported, 400).at("reason"), "cannot_continue");
   EXPECT_FALSE(sibling.contains("continue_from"));
 
   const auto reselected = Select(chat, conversation, partial.at("id")).at("messages").back();

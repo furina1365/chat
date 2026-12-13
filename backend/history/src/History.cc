@@ -319,7 +319,7 @@ struct History::Impl
     auto owner = Owner(connection, user, conversation, true);
     auto current = Read(connection, conversation, message);
     if (!IsRestorableGeneration(owner, current, generation, sequence))
-      throw Error{ErrorCode::Conflict, "当前回复已变化，请刷新历史后继续生成。"};
+      throw Error{ErrorCode::ReplyChanged, "当前回复已变化，请刷新历史后继续生成。"};
 
     const auto updated_at = std::chrono::duration_cast<std::chrono::milliseconds>(original.updated_at.time_since_epoch());
     db::Take(connection.Execute(
