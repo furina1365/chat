@@ -16,11 +16,13 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <iterator>
 #include <poll.h>
 #include <stdexcept>
@@ -312,6 +314,24 @@ TEST_F(TcpServerIntegration, RunsItsMainLoopAndDispatchesConnectionsOnAWorker)
   ASSERT_EQ(poll(&readable, 1, 1000), 1);
   char byte;
   EXPECT_EQ(recv(peer.fd(), &byte, 1, 0), 0);
+}
+
+TEST_F(TcpServerIntegration, ShutsDownIoBeforePropagatingAMainLoopException)
+{
+  std::atomic<bool> stopped{false};
+  TcpServer server(endpoint, [&](EventLoop *worker, int descriptor) -> std::unique_ptr<TcpConnection> {
+    const Socket connection(descriptor);
+    worker->SetShutdownCallback([&] { stopped.store(true); });
+    server.mainLoop().QueueInLoop([] { throw std::runtime_error("main loop failed"); });
+    return nullptr;
+  });
+  ASSERT_TRUE(server.Init(1));
+  const auto peer = Socket::CreateConnect(endpoint);
+  ASSERT_GE(peer.fd(), 0);
+  server.mainLoop().timerQueue().AddTimer(NowMs() + 2000, [&] { server.mainLoop().Quit(); });
+  auto loop = std::async(std::launch::async, [&] { server.Loop(); });
+  EXPECT_THROW(loop.get(), std::runtime_error);
+  EXPECT_TRUE(stopped.load());
 }
 
 TEST_F(TcpServerIntegration, UsesTheHardwareThreadCountWhenNoWorkerCountIsConfigured)

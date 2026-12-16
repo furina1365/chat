@@ -65,7 +65,13 @@ public:
   size_t ioThreadCount() const { return pool_.loops().size(); }
   void LoopForever()
   {
-    main_loop_.Loop();
+    // 业务层开始回收任务前，先关闭连接并发出取消通知，保留 loop 对象供响应收尾。
+    try { main_loop_.Loop(); }
+    catch (...)
+    {
+      pool_.Stop();
+      throw;
+    }
     pool_.Stop();
   }
 
