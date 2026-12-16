@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Usage.hpp"
+#include "Admission.hpp"
 #include "ai/Types.hpp"
 #include "db/Redis.hpp"
 
@@ -26,6 +26,10 @@ namespace quota
 
     notify::Service *Notifications() const noexcept { return notifications_; }
     UsageSnapshot Read(std::uint64_t user_id, bool estimate_recovery = true) const;
+    std::optional<Rejection> Check(std::uint64_t user_id) const
+    {
+      return quota::Check([&](bool estimate) { return Read(user_id, estimate); });
+    }
     void Settle(std::uint64_t user_id, std::uint64_t message_id, const std::string &generation_id,
                 const ai::TokenUsage &usage) const;
 

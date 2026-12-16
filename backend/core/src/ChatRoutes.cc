@@ -23,110 +23,10 @@
 
 namespace chat
 {
-namespace detail
-{
-namespace
-{
-QuotaRejection MakeQuotaUnavailable(notify::Service *notifications, const db::Error &error,
-                                    const char *http_method, const char *http_path)
-{
-  QuotaRejection rejection{"503 Service Unavailable", "token_usage_unavailable",
-                           "暂时无法查询 Token 额度，请稍后重试。"};
-  rejection.notifications = notifications;
-  rejection.location = error.location.Empty() ? CHAT_NOTIFY_LOC : error.location;
-  rejection.db_code = db::FormatDbCode(error);
-  rejection.sql_state = error.sql_state;
-  rejection.http_method = http_method;
-  rejection.http_path = http_path;
-  return rejection;
-}
-}
-
-std::optional<QuotaRejection> CheckQuota(const std::function<quota::UsageSnapshot(bool)> &read,
-                                         notify::Service *notifications)
-{
-  try
-  {
-    const auto exhausted = ExhaustedQuota(read(false));
-    if (!exhausted)
-      return std::nullopt;
-    const bool site_exhausted = *exhausted == QuotaScope::Site;
-    QuotaRejection rejection = site_exhausted
-        ? QuotaRejection{"429 Too Many Requests", "site_token_quota_exceeded", "全站 Token 额度已用完。"}
-        : QuotaRejection{"429 Too Many Requests", "personal_token_quota_exceeded", "个人 Token 额度已用完。"};
-    if (site_exhausted)
-    {
-      rejection.notifications = notifications;
-      rejection.location = CHAT_NOTIFY_LOC;
-    }
-    try
-    {
-      const auto usage = read(true);
-      rejection.recover_at = QuotaForScope(usage, *exhausted).recover_at;
-    }
-    catch (const db::Error &) {} // The admission decision already succeeded.
-    return rejection;
-  }
-  catch (const db::Error &error)
-  {
-    return MakeQuotaUnavailable(notifications, error, "POST", "/api/chat");
-  }
-}
-
-void ReplyQuotaError(const std::shared_ptr<HttpResponse> &response, bool stream, const QuotaRejection &rejection)
-{
-  if (rejection.notifications)
-  {
-    if (std::string_view(rejection.code) == "site_token_quota_exceeded")
-    {
-      notify::Event event;
-      event.severity = notify::Severity::Critical;
-      event.event_code = "site_token_quota_exceeded";
-      event.component = "quota";
-      event.location = rejection.location.Empty() ? CHAT_NOTIFY_LOC : rejection.location;
-      event.summary = "Site-wide 24-hour token quota exhausted";
-      event.http_method = rejection.http_method ? rejection.http_method : "";
-      event.http_path = rejection.http_path ? rejection.http_path : "";
-      event.http_status = 429;
-      rejection.notifications->Report(std::move(event));
-    }
-    else if (std::string_view(rejection.code) == "token_usage_unavailable")
-    {
-      notify::Event event;
-      event.severity = notify::Severity::Critical;
-      event.event_code = "redis_unavailable";
-      event.component = "db";
-      event.location = rejection.location.Empty() ? CHAT_NOTIFY_LOC : rejection.location;
-      event.summary = "Redis unavailable while reading token quota usage";
-      event.http_method = rejection.http_method ? rejection.http_method : "";
-      event.http_path = rejection.http_path ? rejection.http_path : "";
-      event.http_status = 503;
-      event.db_code = rejection.db_code;
-      event.sql_state = rejection.sql_state;
-      rejection.notifications->Report(std::move(event));
-    }
-  }
-  const auto body = QuotaErrorBody(rejection.code, rejection.message, rejection.recover_at);
-  if (stream) response->SendEvent("error", body.dump(), true);
-  else response->Reply(rejection.status, body.dump());
-}
-}
-
 namespace
 {
 using detail::LeaseRenewer;
 using detail::Json;
-using detail::MakeQuotaUnavailable;
-using detail::QuotaRejection;
-using detail::ReplyQuotaError;
-
-std::optional<QuotaRejection> CheckQuota(const quota::Ledger &quota, std::uint64_t user)
-{
-  return detail::CheckQuota([&](bool estimate_recovery) {
-    return quota.Read(user, estimate_recovery);
-  }, quota.Notifications());
-}
-
 void SettleUsage(const quota::Ledger &quota, const history::GenerationRef &generation,
                  const ai::Result<ai::ChatResponse> &result)
 {
@@ -295,7 +195,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
       }
       return !response->cancelToken()->load() && !model_cancel->load() && (!stream || response->SendEvent(reasoning ? "reasoning_delta" : "delta", Json{{"text", text}}.dump()));
     };
-    if (const auto rejection = CheckQuota(quota, generation.user_id); rejection && !model_cancel->load())
+    if (const auto rejection = quota.Check(generation.user_id); rejection && !model_cancel->load())
     {
       if (turn.continuation)
       {
@@ -308,7 +208,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
           SendHistoryError(response, stream, *error);
         }
         else
-          ReplyQuotaError(response, stream, *rejection);
+          detail::ReplyQuotaError(response, stream, *rejection, quota.Notifications());
         return;
       }
       lease->Stop();
@@ -323,7 +223,7 @@ void Generate(history::History &history, const quota::Ledger &quota, const histo
         SendHistoryError(response, stream, *error);
       }
       else
-        ReplyQuotaError(response, stream, *rejection);
+        detail::ReplyQuotaError(response, stream, *rejection, quota.Notifications());
       return;
     }
     ai::Result<ai::ChatResponse> result;
@@ -398,7 +298,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     }
     catch (const db::Error &error)
     {
-      ReplyQuotaError(response, false, MakeQuotaUnavailable(quota.Notifications(), error, "GET", "/api/token-usage"));
+      detail::ReplyQuotaError(response, false, quota::Unavailable(error), quota.Notifications(), "GET", "/api/token-usage");
     }
   });
   route("GET", "/api/models", [&models](const auto &, const auto &, const auto &response) {
@@ -491,7 +391,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     auto conversation = detail::Id(body, "conversation_id");
     auto request_id = detail::String(body, "request_id");
     const ai::ModelClient *client = nullptr;
-    const auto rejection = CheckQuota(quota, context.user_id);
+    const auto rejection = quota.Check(context.user_id);
     const bool credential_enabled = auth.ChatCredentialEnabled();
     auth::ChatAdmission admission{conversation, request_id, {}};
     auth::Status credential_check;
@@ -533,7 +433,7 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
       detail::Take(std::move(credential_check));
       if (rejection)
       {
-        ReplyQuotaError(response, false, *rejection);
+        detail::ReplyQuotaError(response, false, *rejection, quota.Notifications());
         return;
       }
     }
