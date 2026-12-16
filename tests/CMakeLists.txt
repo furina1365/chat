@@ -34,6 +34,7 @@ function(chat_python_test name labels timeout module)
   set_tests_properties("${name}" PROPERTIES LABELS "${labels}" TIMEOUT "${timeout}")
 endfunction()
 
+chat_python_test(unit.architecture "unit" 15 tests.architecture)
 chat_python_test(database.isolation "database" 210 tests.database.regression_databases)
 chat_python_test(release.docker "release" 60 tests.release.docker_release -v)
 chat_python_test(release.deploy "release" 60 tests.release.deploy_release -v)
