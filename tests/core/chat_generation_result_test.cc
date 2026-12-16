@@ -1,4 +1,6 @@
-#include "core/src/ChatGenerationResult.hpp"
+#include "generation/src/Completion.hpp"
+#include "core/src/ChatOutput.hpp"
+#include "support/notification_test_peer.hpp"
 #include "common/AssistantText.hpp"
 #include "support/http_response_test_peer.hpp"
 
@@ -12,12 +14,12 @@ namespace
 {
 using ai::ErrorCode;
 using ai::FinishReason;
-using chat::detail::ApplyInterruption;
-using chat::detail::ApplyModelError;
-using chat::detail::ApplyModelReply;
-using chat::detail::GenerationError;
-using chat::detail::ModelErrorEvent;
-using chat::detail::ReplyWithGeneration;
+using generation::detail::ApplyInterruption;
+using generation::detail::ApplyModelError;
+using generation::detail::ApplyModelReply;
+using generation::Failure;
+using generation::detail::ModelErrorEvent;
+using chat::detail::ChatOutput;
 using history::MessageState;
 using Json = nlohmann::json;
 
@@ -147,11 +149,12 @@ TEST(ChatGenerationResult, ConvertsUpstreamFailuresForHttpAndSse)
       EXPECT_EQ(completion.state, MessageState::Failed);
       EXPECT_EQ(completion.reasoning_prefix_unsupported, test.upstream == ErrorCode::UnsupportedReasoningPrefix);
 
-      HttpResponse response;
-      HttpResponseTestPeer::SetWake(response);
-      if (stream) response.StartStream();
-      ReplyWithGeneration(response, 7, {}, completion, error, stream);
-      const auto body = stream ? ReadFinalEvent(response, "error") : ReadReply(response, test.status);
+      const auto response = std::make_shared<HttpResponse>();
+      HttpResponseTestPeer::SetWake(*response);
+      ChatOutput output(response, stream, nullptr);
+      output.Open();
+      output.Finish({}, completion, error);
+      const auto body = stream ? ReadFinalEvent(*response, "error") : ReadReply(*response, test.status);
       EXPECT_EQ(body, Json({{"code", stream ? test.stream_code : test.json_code}, {"error", "safe model message"}}));
     }
   }
@@ -200,7 +203,7 @@ TEST(ChatGenerationResult, RestoresThePriorFinishReasonForUnsupportedReasoningCo
   ApplyInterruption(completion, reply, true, false, false);
   EXPECT_EQ(completion.state, MessageState::Interrupted);
   EXPECT_EQ(completion.error, "生成已停止。");
-  EXPECT_STREQ(reply.code, "reasoning_prefix_unsupported");
+  EXPECT_EQ(reply.reason, Failure::Reason::UnsupportedPrefix);
 }
 
 TEST(ChatGenerationResult, SavesCancellationAndPrefersPersistenceErrorsToModelErrors)
@@ -214,16 +217,16 @@ TEST(ChatGenerationResult, SavesCancellationAndPrefersPersistenceErrorsToModelEr
     ApplyInterruption(completion, reply, false, true, save_failed);
     EXPECT_EQ(completion.state, MessageState::Interrupted);
     EXPECT_EQ(completion.error, save_failed ? "保存回复失败，请刷新历史确认。" : "客户端连接已断开，生成已中断。");
-    EXPECT_STREQ(reply.status, save_failed ? "503 Service Unavailable" : "502 Bad Gateway");
-    EXPECT_STREQ(reply.code, "generation_failed");
+    EXPECT_EQ(reply.kind, save_failed ? Failure::Kind::Persistence : Failure::Kind::Upstream);
+    EXPECT_EQ(reply.reason, Failure::Reason::Failed);
   }
   history::Completion manually_stopped;
   auto reply = ApplyModelError(manually_stopped, {}, Error(ErrorCode::Timeout), false, true);
   ApplyInterruption(manually_stopped, reply, true, true, true);
   EXPECT_EQ(manually_stopped.state, MessageState::Interrupted);
   EXPECT_EQ(manually_stopped.error, "生成已停止。");
-  EXPECT_STREQ(reply.status, "503 Service Unavailable");
-  EXPECT_STREQ(reply.code, "generation_failed");
+  EXPECT_EQ(reply.kind, Failure::Kind::Persistence);
+  EXPECT_EQ(reply.reason, Failure::Reason::Failed);
 
   history::Completion model_cancelled;
   model_cancelled.state = MessageState::Interrupted;
@@ -242,6 +245,7 @@ TEST(ChatGenerationResult, PublishesMetadataWithTextOnlyInTheJsonReply)
   turn.user_message.id = 21;
   turn.user_message.created_at = history::TimePoint(std::chrono::milliseconds(1733200001000));
   turn.assistant_message.id = 22;
+  turn.assistant_message.conversation_id = 7;
   history::Completion completion;
   completion.content = "answer";
   completion.reasoning = "thinking";
@@ -251,11 +255,12 @@ TEST(ChatGenerationResult, PublishesMetadataWithTextOnlyInTheJsonReply)
     for (bool stream : {false, true})
     {
       SCOPED_TRACE(::testing::Message() << finish << stream);
-      HttpResponse response;
-      HttpResponseTestPeer::SetWake(response);
-      if (stream) response.StartStream();
-      ReplyWithGeneration(response, 7, turn, completion, {}, stream);
-      const auto result = stream ? ReadFinalEvent(response, "done") : ReadReply(response, "200 OK");
+      const auto response = std::make_shared<HttpResponse>();
+      HttpResponseTestPeer::SetWake(*response);
+      ChatOutput output(response, stream, nullptr);
+      output.Open();
+      output.Finish(turn, completion, {});
+      const auto result = stream ? ReadFinalEvent(*response, "done") : ReadReply(*response, "200 OK");
       Json expected{
         {"conversation_id", "7"}, {"user_message_id", "21"}, {"assistant_message_id", "22"},
         {"user_created_at", 1733200001000},
@@ -273,20 +278,37 @@ TEST(ChatGenerationResult, PublishesMetadataWithTextOnlyInTheJsonReply)
 
 TEST(ChatGenerationResult, UsesTheInterruptionMessageWhenNoErrorWasSaved)
 {
-  HttpResponse response;
-  HttpResponseTestPeer::SetWake(response);
+  const auto response = std::make_shared<HttpResponse>();
+  HttpResponseTestPeer::SetWake(*response);
   history::Completion completion;
   completion.state = MessageState::Interrupted;
-  ReplyWithGeneration(response, 7, {}, completion, {}, false);
-  EXPECT_EQ(ReadReply(response, "502 Bad Gateway"),
+  ChatOutput(response, false, nullptr).Finish({}, completion, {});
+  EXPECT_EQ(ReadReply(*response, "502 Bad Gateway"),
             Json({{"code", "generation_failed"}, {"error", "生成已中断。"}}));
+}
+
+TEST(ChatGenerationResult, AddsRequestMetadataOnlyWhenDeliveringAlerts)
+{
+  notify::Service notifications({}, "127.0.0.1", 0);
+  auto critical = std::make_unique<notify::RecordingChannel>();
+  auto *recording = critical.get();
+  notify::ServiceTestPeer::UseChannels(notifications, std::move(critical), nullptr, nullptr);
+  ChatOutput output(std::make_shared<HttpResponse>(), false, &notifications);
+  output.Report(generation::detail::HistoryErrorEvent({"provider", "model", ""}, "generation_lease_lost",
+                                                     "Generation lease lost before completion", nullptr, CHAT_NOTIFY_LOC));
+  notify::ServiceTestPeer::ProcessPending(notifications);
+  ASSERT_EQ(recording->alerts.size(), 1U);
+  const auto &event = recording->alerts.front().event;
+  EXPECT_EQ(event.component, "chat");
+  EXPECT_EQ(event.http_method, "POST");
+  EXPECT_EQ(event.http_path, "/api/chat");
 }
 
 TEST(ChatGenerationResult, ReportsHistoryFailuresWithSafeStageAndFallbackLocation)
 {
   const history::GenerationModel model{"provider", "model", ""};
   const notify::SourceLocation fallback{"ChatRoutes.cc", 77, "Generate"};
-  const auto event = chat::detail::HistoryErrorEvent(model, "generation_lease_lost",
+  const auto event = generation::detail::HistoryErrorEvent(model, "generation_lease_lost",
                                                     "Generation lease lost before completion", nullptr, fallback);
   EXPECT_EQ(event.event_code, "generation_lease_lost");
   EXPECT_EQ(event.severity, notify::Severity::Critical);
@@ -294,8 +316,8 @@ TEST(ChatGenerationResult, ReportsHistoryFailuresWithSafeStageAndFallbackLocatio
   EXPECT_EQ(event.summary, "Generation lease lost before completion");
   EXPECT_EQ(event.provider, "provider");
   EXPECT_EQ(event.model, "model");
-  EXPECT_EQ(event.http_method, "POST");
-  EXPECT_EQ(event.http_path, "/api/chat");
+  EXPECT_TRUE(event.http_method.empty());
+  EXPECT_TRUE(event.http_path.empty());
   EXPECT_STREQ(event.location.file, fallback.file);
   EXPECT_EQ(event.location.line, fallback.line);
   EXPECT_STREQ(event.location.function, fallback.function);
@@ -313,7 +335,7 @@ TEST(ChatGenerationResult, ChoosesTheCompletionOrProgressSourceWhenBothWritesFai
   std::optional<history::Error> progress_error = history::Error{history::ErrorCode::Unavailable, "private progress error",
     {"ProgressStore.cc", 80, "Update"}, notify::ErrorOrigin::MySql, "timeout", "HYT00"};
   const auto alert = [&](notify::SourceLocation progress_location) {
-    return chat::detail::CompletionSaveErrorEvent(model, final_error, progress_error, progress_location, completion_call);
+    return generation::detail::CompletionSaveErrorEvent(model, final_error, progress_error, progress_location, completion_call);
   };
 
   const auto at_final_store = alert(progress_call);
@@ -390,8 +412,8 @@ TEST(ChatGenerationResult, ProvidesSafeModelAlertsAndSkipsExpectedFailures)
     EXPECT_EQ(alert->component, "ai");
     EXPECT_EQ(alert->provider, "provider");
     EXPECT_EQ(alert->model, "model");
-    EXPECT_EQ(alert->http_method, "POST");
-    EXPECT_EQ(alert->http_path, "/api/chat");
+    EXPECT_TRUE(alert->http_method.empty());
+    EXPECT_TRUE(alert->http_path.empty());
     EXPECT_EQ(alert->upstream_status, 0);
     EXPECT_STREQ(alert->location.file, fallback.file);
     EXPECT_EQ(alert->location.line, 77);

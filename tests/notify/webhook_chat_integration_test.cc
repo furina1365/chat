@@ -294,7 +294,7 @@ TEST_F(ChatNotification, ModelQueueFull)
   Contains(markdown, "http / worker_queue_full");
   Contains(markdown, "route=POST /api/chat");
   Contains(markdown, "http_status=503");
-  Location(markdown, "backend/core/src/ChatRoutes.cc");
+  Location(markdown, "backend/generation/src/Admission.hpp");
   EXPECT_TRUE(Requests(critical_path).empty());
   Privacy();
 }
@@ -329,7 +329,7 @@ TEST_F(ChatNotification, GenerationLeaseLost)
   Contains(markdown, "chat / generation_lease_lost");
   Contains(markdown, "model=deepseek/deepseek-flash");
   Contains(markdown, "route=POST /api/chat");
-  Location(markdown, "backend/core/src/ChatRoutes.cc");
+  Location(markdown, "backend/generation/src/Execution.cc");
   EXPECT_TRUE(Requests(warning_path).empty());
   Privacy();
 }

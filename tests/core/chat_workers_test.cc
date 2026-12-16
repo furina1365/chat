@@ -1,4 +1,6 @@
-#include "core/src/ChatWorkers.hpp"
+#include "runtime/Workers.hpp"
+#include "core/src/ChatOutput.hpp"
+#include "core/src/ServerShutdown.hpp"
 #include "support/http_response_test_peer.hpp"
 
 #include <gtest/gtest.h>
@@ -8,14 +10,14 @@
 #include <stdexcept>
 #include <system_error>
 
-namespace chat::detail
+namespace runtime
 {
-struct ChatWorkersTestPeer
+struct WorkersTestPeer
 {
-  static ChatWorkers Start(const ChatWorkers::StartThread &start_thread)
-  { return ChatWorkers(2, 1, true, start_thread); }
+  static Workers Start(const Workers::StartThread &start_thread)
+  { return Workers(2, 1, true, start_thread); }
 
-  static void CancelQueuedJob(ChatWorkers &workers)
+  static void CancelQueuedJob(Workers &workers)
   {
     std::lock_guard<std::mutex> lock(workers.mutex_);
     workers.jobs_.front().cancel->store(true);
@@ -25,9 +27,38 @@ struct ChatWorkersTestPeer
 
 namespace
 {
-using chat::detail::ChatWorkers;
-using chat::detail::ChatWorkersTestPeer;
+using runtime::Workers;
+using runtime::WorkersTestPeer;
 using namespace std::chrono_literals;
+
+TEST(ChatWorkers, JoinsWorkersBeforeLeavingTheServerScopeOnAnException)
+{
+  Workers model(0, 1), turnstile(0, 1), business(1, 1), attachments(0, 1);
+  notify::Service notifications({}, "127.0.0.1", 8080);
+  auto cancel = std::make_shared<std::atomic<bool>>(false);
+  model.Track(cancel);
+  std::promise<void> started;
+  std::atomic<bool> cancelled{false};
+  try
+  {
+    const chat::detail::ServerShutdown shutdown{model, turnstile, business, attachments, notifications};
+    ASSERT_TRUE(business.Submit([&] {
+      started.set_value();
+      const auto deadline = std::chrono::steady_clock::now() + 2s;
+      while (!cancel->load() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+      cancelled = cancel->load();
+    }));
+    ASSERT_EQ(started.get_future().wait_for(2s), std::future_status::ready);
+    throw std::runtime_error("server loop");
+  }
+  catch (const std::runtime_error &)
+  {
+    EXPECT_TRUE(cancelled);
+    for (auto *workers : {&model, &turnstile, &business, &attachments})
+      EXPECT_FALSE(workers->Submit([] {}));
+  }
+}
 
 TEST(ChatWorkers, JoinsAlreadyStartedWorkersIfThreadCreationFails)
 {
@@ -39,7 +70,7 @@ TEST(ChatWorkers, JoinsAlreadyStartedWorkersIfThreadCreationFails)
     std::atomic<int> exited{0};
     try
     {
-      auto workers = ChatWorkersTestPeer::Start([&](std::function<void()> run) {
+      auto workers = WorkersTestPeer::Start([&](std::function<void()> run) {
         if (attempted++ == failure)
           throw std::system_error(unavailable, "test thread creation");
         return std::thread([run = std::move(run), &exited] {
@@ -60,7 +91,7 @@ TEST(ChatWorkers, JoinsAlreadyStartedWorkersIfThreadCreationFails)
 
 TEST(ChatWorkers, ReservesCapacityWhileAuthorizationRuns)
 {
-  ChatWorkers workers(0, 1);
+  Workers workers(0, 1);
   std::promise<void> entered, release;
   auto authorization_ready = entered.get_future();
   auto unblock = release.get_future();
@@ -82,17 +113,18 @@ TEST(ChatWorkers, ReservesCapacityWhileAuthorizationRuns)
 
 TEST(ChatWorkers, ReleasesFailedReservationsAndStartsTheStreamBeforeRunningTheJob)
 {
-  ChatWorkers workers(1, 1);
+  Workers workers(1, 1);
   EXPECT_THROW(workers.Submit([] { ADD_FAILURE() << "unauthorized job executed"; }, [] {
     throw std::runtime_error("authorization failed");
   }), std::runtime_error);
 
   const auto response = std::make_shared<HttpResponse>();
   HttpResponseTestPeer::SetWake(*response);
+  chat::detail::ChatOutput output(response, true, nullptr);
   std::promise<std::string> observed;
   auto result = observed.get_future();
   ASSERT_TRUE(workers.Submit([&] { observed.set_value(HttpResponseTestPeer::Output(*response)); },
-                             [] {}, response, true));
+                             [&] { output.Open(); }, output.cancellation));
   EXPECT_EQ(result.wait_for(5s), std::future_status::ready);
   workers.Stop();
   ASSERT_EQ(result.wait_for(0s), std::future_status::ready);
@@ -102,7 +134,7 @@ TEST(ChatWorkers, ReleasesFailedReservationsAndStartsTheStreamBeforeRunningTheJo
 
 TEST(ChatWorkers, CompletesCancelledQueuedJobsWhileTheModelWorkerIsOccupied)
 {
-  ChatWorkers workers(1, 1, true);
+  Workers workers(1, 1, true);
   const auto response = std::make_shared<HttpResponse>();
   std::promise<void> running, release, cleaned, next;
   auto started = running.get_future();
@@ -117,7 +149,7 @@ TEST(ChatWorkers, CompletesCancelledQueuedJobsWhileTheModelWorkerIsOccupied)
   EXPECT_TRUE(workers.Submit([&] {
     EXPECT_TRUE(response->cancelToken()->load());
     cleaned.set_value();
-  }, {}, response));
+  }, {}, chat::detail::CancellationFor(response)));
   EXPECT_FALSE(workers.Submit([] {}));
   HttpResponseTestPeer::Cancel(*response);
   EXPECT_EQ(cancelled.wait_for(5s), std::future_status::ready);
@@ -129,9 +161,10 @@ TEST(ChatWorkers, CompletesCancelledQueuedJobsWhileTheModelWorkerIsOccupied)
 
 TEST(ChatWorkers, MarksStreamSetupFailuresCancelledAndCancelsTrackedTokensOnShutdown)
 {
-  ChatWorkers workers(0, 1, true);
+  Workers workers(0, 1, true);
   const auto response = std::make_shared<HttpResponse>();
   HttpResponseTestPeer::SetWake(*response, [] { throw std::runtime_error("could not wake the writer"); });
+  chat::detail::ChatOutput output(response, true, nullptr);
   const auto tracked = std::make_shared<std::atomic<bool>>(false);
   workers.Track(std::make_shared<std::atomic<bool>>(false));
   workers.Track(tracked);
@@ -140,7 +173,7 @@ TEST(ChatWorkers, MarksStreamSetupFailuresCancelledAndCancelsTrackedTokensOnShut
   ASSERT_TRUE(workers.Submit([&] {
     EXPECT_TRUE(response->cancelToken()->load());
     handled.set_value();
-  }, {}, response, true));
+  }, [&] { output.Open(); }, output.cancellation));
   EXPECT_EQ(result.wait_for(5s), std::future_status::ready);
   workers.Stop();
   EXPECT_TRUE(tracked->load());
@@ -157,16 +190,16 @@ TEST(ChatWorkers, SkipsCancelledJobsOnBothTheNormalAndDisconnectWorkers)
     auto done = finished.get_future();
     const auto cancelled = std::make_shared<HttpResponse>();
     const auto next = std::make_shared<HttpResponse>();
-    ChatWorkers workers(1, 2, finish_cancelled);
+    Workers workers(1, 2, finish_cancelled);
     ASSERT_TRUE(workers.Submit([&] {
       entered.set_value();
       EXPECT_EQ(unblock.wait_for(10s), std::future_status::ready);
     }));
     ASSERT_EQ(started.wait_for(5s), std::future_status::ready);
-    ASSERT_TRUE(workers.Submit([] { ADD_FAILURE() << "Cancelled work ran"; }, {}, cancelled));
+    ASSERT_TRUE(workers.Submit([] { ADD_FAILURE() << "Cancelled work ran"; }, {}, chat::detail::CancellationFor(cancelled)));
     // Model the cancellation flag a worker can observe when shutdown races with dequeueing.
-    ChatWorkersTestPeer::CancelQueuedJob(workers);
-    ASSERT_TRUE(workers.Submit([&] { finished.set_value(); }, {}, next));
+    WorkersTestPeer::CancelQueuedJob(workers);
+    ASSERT_TRUE(workers.Submit([&] { finished.set_value(); }, {}, chat::detail::CancellationFor(next)));
     if (finish_cancelled)
     {
       HttpResponseTestPeer::Cancel(*cancelled);
@@ -181,7 +214,7 @@ TEST(ChatWorkers, SkipsCancelledJobsOnBothTheNormalAndDisconnectWorkers)
 
 TEST(ChatWorkers, WaitsForAllReservedSubmissionsBeforeStopping)
 {
-  ChatWorkers workers(0, 3);
+  Workers workers(0, 3);
   const auto tracked = std::make_shared<std::atomic<bool>>(false);
   workers.Track(tracked);
   struct Authorization

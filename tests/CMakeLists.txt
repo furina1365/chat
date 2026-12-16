@@ -177,6 +177,10 @@ chat_python_test(integration.http.safe_defaults "integration;http" 150 tests.sup
   "$<TARGET_FILE:chat_startup_tests>" --gtest_filter=ServerStartup.SafeDefaults_*)
 
 chat_test_executable(chat_service_tests core/service_integration_test.cc)
+chat_python_test(integration.generation.output "integration;chat;db" 150 tests.support.run_with_server
+  --database-only "$<TARGET_FILE:chat_service_tests>" --gtest_filter=GenerationService.*)
+set_tests_properties(integration.generation.output PROPERTIES
+  ENVIRONMENT "no_proxy=127.0.0.1;NO_PROXY=127.0.0.1")
 chat_python_test(integration.storage.restart "integration;storage;db" 150 tests.support.run_with_server
   --database-only "$<TARGET_FILE:chat_service_tests>" --gtest_filter=StorageService.*)
 

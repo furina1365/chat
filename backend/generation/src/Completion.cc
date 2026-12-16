@@ -1,10 +1,9 @@
-#include "ChatGenerationResult.hpp"
-#include "ChatReplay.hpp"
+#include "Completion.hpp"
 #include "common/AssistantText.hpp"
 
 #include <string_view>
 
-namespace chat::detail
+namespace generation::detail
 {
 namespace
 {
@@ -57,10 +56,10 @@ void ApplyModelReply(history::Completion &completion, const ai::ChatResponse &re
   completion.state = (client_cancel.load() || model_cancel.load()) ? history::MessageState::Interrupted
                                                                   : history::MessageState::Completed;
   constexpr std::string_view refusal = "模型拒绝回答此问题。";
-  if (!HasMeaningfulText(completion.content) && reply.finish_reason == ai::FinishReason::Refusal &&
-      completion.content.size() + completion.reasoning.size() <= kMaxAssistantTextBytes - refusal.size())
+  if (!chat::HasMeaningfulText(completion.content) && reply.finish_reason == ai::FinishReason::Refusal &&
+      completion.content.size() + completion.reasoning.size() <= chat::kMaxAssistantTextBytes - refusal.size())
     completion.content += refusal;
-  if (completion.state == history::MessageState::Completed && !HasMeaningfulText(completion.content) &&
+  if (completion.state == history::MessageState::Completed && !chat::HasMeaningfulText(completion.content) &&
       reply.finish_reason == ai::FinishReason::Length)
   {
     completion.state = history::MessageState::Failed;
@@ -68,31 +67,31 @@ void ApplyModelReply(history::Completion &completion, const ai::ChatResponse &re
   }
 }
 
-GenerationError ApplyModelError(history::Completion &completion, const history::Message &assistant,
-                                const ai::Error &error, bool has_prefix, bool save_failed)
+Failure ApplyModelError(history::Completion &completion, const history::Message &assistant,
+                        const ai::Error &error, bool has_prefix, bool save_failed)
 {
   if (error.finish_reason) completion.finish_reason = FinishName(*error.finish_reason);
   else if (has_prefix && completion.content == assistant.content && completion.reasoning == assistant.reasoning)
     completion.finish_reason = assistant.finish_reason;
 
-  GenerationError result;
+  Failure result;
   switch (error.code)
   {
     case ai::ErrorCode::Timeout:
-      result.status = "504 Gateway Timeout";
-      result.code = "upstream_timeout";
+      result.kind = Failure::Kind::Timeout;
+      result.reason = Failure::Reason::Timeout;
       break;
-    case ai::ErrorCode::ConnectTimeout: result.code = "upstream_connect_timeout"; break;
-    case ai::ErrorCode::StreamIdleTimeout: result.code = "upstream_idle_timeout"; break;
-    case ai::ErrorCode::ContextLengthExceeded: result.code = "context_length_exceeded"; break;
+    case ai::ErrorCode::ConnectTimeout: result.reason = Failure::Reason::ConnectTimeout; break;
+    case ai::ErrorCode::StreamIdleTimeout: result.reason = Failure::Reason::IdleTimeout; break;
+    case ai::ErrorCode::ContextLengthExceeded: result.reason = Failure::Reason::ContextLength; break;
     case ai::ErrorCode::UnsupportedReasoningPrefix:
-      result.code = "reasoning_prefix_unsupported";
+      result.reason = Failure::Reason::UnsupportedPrefix;
       completion.reasoning_prefix_unsupported = true;
       completion.finish_reason = assistant.finish_reason;
       break;
     default: break;
   }
-  if (save_failed) result.status = "503 Service Unavailable";
+  if (save_failed) result.kind = Failure::Kind::Persistence;
   completion.error = save_failed ? "保存回复失败，请刷新历史确认。" : error.message;
   if (completion.reasoning_prefix_unsupported && !assistant.error.empty())
     completion.error = assistant.error + " " + completion.error;
@@ -108,7 +107,7 @@ const char *InterruptionMessage(bool manual_stop, bool client_disconnected)
   return "生成已中断。";
 }
 
-void ApplyInterruption(history::Completion &completion, GenerationError &error,
+void ApplyInterruption(history::Completion &completion, Failure &error,
                        bool manual_stop, bool client_disconnected, bool save_failed)
 {
   if (manual_stop || (completion.state == history::MessageState::Interrupted && !save_failed))
@@ -116,36 +115,7 @@ void ApplyInterruption(history::Completion &completion, GenerationError &error,
     completion.state = history::MessageState::Interrupted;
     completion.error = InterruptionMessage(manual_stop, client_disconnected);
     // 错误码跟随最终状态，停止前收到的上游错误不再对外报告。
-    if (!completion.reasoning_prefix_unsupported) error.code = "generation_failed";
-  }
-}
-
-void ReplyWithGeneration(HttpResponse &response, history::ConversationId conversation,
-                         const history::Turn &turn, const history::Completion &completion,
-                         const GenerationError &error, bool stream)
-{
-  if (completion.state != history::MessageState::Completed)
-  {
-    const auto message = completion.error.empty() ? "生成已中断。" : completion.error;
-    if (stream)
-      response.SendEvent("error", Json{{"code", error.code}, {"error", message}}.dump(), true);
-    else
-    {
-      const auto code = completion.reasoning_prefix_unsupported || std::string_view(error.code) == "context_length_exceeded"
-          ? error.code : "generation_failed";
-      response.Reply(error.status, Json{{"code", code}, {"error", message}}.dump());
-    }
-    return;
-  }
-  auto body = TurnMetadata(conversation, turn);
-  body["finish_reason"] = completion.finish_reason;
-  body["truncated"] = completion.finish_reason == "length";
-  if (stream) response.SendEvent("done", body.dump(), true);
-  else
-  {
-    body["reply"] = completion.content;
-    body["reasoning"] = completion.reasoning;
-    response.Reply("200 OK", body.dump());
+    if (!completion.reasoning_prefix_unsupported) error.reason = Failure::Reason::Failed;
   }
 }
 
@@ -166,8 +136,6 @@ std::optional<notify::Event> ModelErrorEvent(const history::GenerationModel &mod
   event.provider = model.provider;
   event.model = model.model;
   event.upstream_status = error.http_status.value_or(0);
-  event.http_method = "POST";
-  event.http_path = "/api/chat";
   return event;
 }
 
@@ -183,8 +151,6 @@ notify::Event HistoryErrorEvent(const history::GenerationModel &model, const cha
   event.summary = summary;
   event.provider = model.provider;
   event.model = model.model;
-  event.http_method = "POST";
-  event.http_path = "/api/chat";
   if (error)
   {
     event.db_code = error->db_code;
@@ -207,4 +173,4 @@ notify::Event CompletionSaveErrorEvent(const history::GenerationModel &model, co
                                           : "Failed to save final chat reply",
                            chosen, fallback);
 }
-} // namespace chat::detail
+} // namespace generation::detail

@@ -227,8 +227,6 @@ inline void HistoryError(const std::shared_ptr<HttpResponse> &response, const hi
       return ReplyError(response, "409 Conflict", "conflict", error.message, "reply_changed");
     case C::CannotContinue:
       return ReplyError(response, "400 Bad Request", "invalid_request", error.message, "cannot_continue");
-    case C::ModelQueueFull:
-      return ReplyError(response, "503 Service Unavailable", "unavailable", error.message, "model_queue_full");
     case C::AdmissionRejected: status = "503 Service Unavailable"; code = "unavailable"; status_code = 503; break;
     case C::Timeout: status = "504 Gateway Timeout"; code = "timeout"; status_code = 504; break;
     case C::OutcomeUnknown: code = "outcome_unknown"; break;

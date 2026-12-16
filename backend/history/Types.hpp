@@ -39,7 +39,6 @@ namespace history
     Conflict,
     ReplyChanged,
     CannotContinue,
-    ModelQueueFull,
     AdmissionRejected,
     Unavailable,
     Timeout,

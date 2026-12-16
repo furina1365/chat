@@ -158,7 +158,7 @@
 ### R23 重复聊天请求不重复生成
 
 - 保证：同一会话内相同请求标识与相同正文或重新生成目标会复用原轮次，已完成时返回或重放已存回答，未完成时返回冲突，同一标识换成不同正文或目标也返回冲突。
-- 依据：`backend/history/History.hpp` 的 `History::BeginTurn` 注释；`backend/history/src/History.cc` 的 `Impl::Start`；`backend/core/src/ChatRoutes.cc` 的 `RegisterChatRoutes`（`!turn.created` 分支）；`backend/db/schema.sql` 的 `turn_requests` 主键。
+- 依据：`backend/history/History.hpp` 的 `History::BeginTurn` 注释；`backend/history/src/History.cc` 的 `Impl::Start`；`backend/generation/src/Generation.cc` 的 `Generation::Start`（`!turn.created` 分支）；`backend/db/schema.sql` 的 `turn_requests` 主键。
 - 来源：明确写在代码里的
 
 ### R24 同一会话避免并行启动多个生成轮次
@@ -176,7 +176,7 @@
 ### R26 根据服务端历史构造模型上下文
 
 - 保证：一次聊天的模型上下文来自该问题所在的服务端历史链且只携带角色和正文，链上限为 200 条、用户正文累计上限为 240 KiB、助手正文累计上限为 4 MiB，遇到无正文或正文只有空白的助手记录时会跳过该记录并移除已加入的上一条消息。
-- 依据：`backend/core/src/ChatRoutes.cc` 的 `RegisterChatRoutes`（构造 `ai::ChatRequest` 的循环）；`backend/history/src/History.cc` 的 `History::Context`。
+- 依据：`backend/generation/src/ModelRequest.cc` 的 `BuildModelRequest`；`backend/history/src/History.cc` 的 `History::Context`。
 - 来源：从代码推测的
 
 ### R27 有序保存进度并保护终态
@@ -188,7 +188,7 @@
 ### R28 回复保存有容量约束
 
 - 保证：历史调用者保存的单条助手正文与思考文字合计不得超过 4 MiB，超过上限会返回错误且不接受该次快照或结束结果。
-- 依据：`backend/history/src/History.cc` 的 `Impl::Update`；`backend/core/src/ChatRoutes.cc` 的 `Generate`（流式累计检查）。
+- 依据：`backend/history/src/History.cc` 的 `Impl::Update`；`backend/generation/src/Execution.cc` 的 `Execute`（流式累计检查）。
 - 来源：明确写在代码里的
 
 ### 模型选择与回复交付
@@ -214,7 +214,7 @@
 ### R32 支持流式或完整回复
 
 - 保证：聊天默认通过 SSE 提供轮次标识、按接收顺序交付的正文与独立思考增量以及结束事件，指定 `stream:false` 时返回含相应标识、完整正文、思考文字和结束原因的 JSON。
-- 依据：`backend/core/src/ChatRoutes.cc` 的 `RegisterChatRoutes`、`Meta`、`Generate`；`backend/http/src/HttpResponse.cc` 的 `HttpResponse::StartStream`、`HttpResponse::SendEvent`。
+- 依据：`backend/core/src/ChatRoutes.cc` 的 `RegisterChatRoutes`、`backend/core/src/ChatOutput.cc` 的 `Started` 和 `Delta`、`backend/generation/src/Execution.cc` 的 `Execute`；`backend/http/src/HttpResponse.cc` 的 `HttpResponse::StartStream`、`HttpResponse::SendEvent`。
 - 来源：明确写在代码里的
 
 ### R33 模型流必须具有正常终止标记
@@ -226,19 +226,19 @@
 ### R34 区分截断、拒绝和无文字回复
 
 - 保证：正常返回的模型回答区分 `stop`、`length`、`refusal` 和 `other`，长度耗尽的回答标记为截断，空正文仅在拒绝回答时可被接受且历史及完整 JSON 回复会填入拒绝提示。
-- 依据：`backend/ai/src/ModelResponseState.cc` 的 `Reason`；`backend/ai/src/ModelClient.cc` 的 `ModelClient::Call`（空回复检查）；`backend/core/src/ChatRoutes.cc` 的 `FinishName`、`Generate`。
+- 依据：`backend/ai/src/ModelResponseState.cc` 的 `Reason`；`backend/ai/src/ModelClient.cc` 的 `ModelClient::Call`（空回复检查）；`backend/generation/src/Completion.cc` 的 `FinishName`、`ApplyModelReply`。
 - 来源：从代码推测的
 
 ### R35 成功响应之前确认最终历史保存
 
 - 保证：聊天成功的完整 JSON 回复或 SSE `done` 事件只在最终回答已成功保存后发出，最终保存失败时返回历史错误。
-- 依据：`backend/core/src/ChatRoutes.cc` 的 `Generate`（`History::Finish`、错误分支和成功响应的先后顺序）。
+- 依据：`backend/generation/src/Execution.cc` 的 `Execute`（`History::Finish`、错误分支和成功响应的先后顺序）。
 - 来源：从代码推测的
 
 ### R36 保存可用的流式中间结果并报告失败
 
 - 保证：流式生成会在收到增量时按时间或累计大小保存进度，后续模型错误或取消时尝试将已收集内容保存为失败或中断，最终保存成功后通过 `error` 事件告知客户端而不发送 `done`。
-- 依据：`backend/core/src/ChatRoutes.cc` 的 `Generate`（增量到达时距上次保存至少 250 毫秒或新增至少 32768 字节触发保存，随后调用 `History::Finish`）。
+- 依据：`backend/generation/src/Execution.cc` 的 `Execute` 和 `backend/generation/src/ChatProgress.hpp` 的 `ProgressCheckpoint::Due`（首个增量和首个有效输出优先保存，后续每隔至少 250 毫秒或新增至少 32768 字节时触发保存）。
 - 来源：从代码推测的
 
 ### R37 模型调用有超时和响应大小上限
@@ -258,7 +258,7 @@
 ### R39 等待任务有容量限制
 
 - 保证：账号及历史业务与模型生成分别限制并行处理数和排队数量，业务队列满时返回 `503 busy`，模型队列满时返回 `503 unavailable`。
-- 依据：`backend/core/Chat.cc` 的 `ChatWorkers::Submit`、`RunChatServer`；`backend/core/src/Api.cc` 的 `ApiHandler`；`backend/core/src/ChatRoutes.cc` 的模型任务投递分支；`backend/ServerConfig.hpp` 的默认值（业务线程 4、队列 64，模型线程 2、队列 8）。
+- 依据：`backend/runtime/Workers.hpp` 的 `Workers::Submit`、`backend/core/Chat.cc` 的 `RunChatServer`；`backend/core/src/Api.cc` 的 `ApiHandler`；`backend/generation/src/Admission.hpp` 的模型任务投递分支；`backend/ServerConfig.hpp` 的默认值（业务线程 4、队列 64，模型线程 2、队列 8）。
 - 来源：明确写在代码里的
 
 ### R40 存储调用提供有界等待和事务结果
@@ -302,7 +302,7 @@
 ### R46 模型错误的 HTTP 表达
 
 - 保证：非流式聊天在最终失败状态保存成功后，将模型调用超时报告为 HTTP 504、进度保存失败报告为 503、其他生成失败通常报告为 502，已经开始的 SSE 则通过 `error` 事件表达失败。
-- 依据：`backend/core/src/ChatRoutes.cc` 的 `Generate`；`backend/http/src/HttpResponse.cc` 的 `HttpResponse::Reply`。
+- 依据：`backend/generation/src/Execution.cc` 的 `Execute` 和 `backend/core/src/ChatOutput.cc` 的 `ChatOutput::Finish`。
 - 来源：明确写在代码里的
 
 ### R47 Cookie 与会话列表字段
@@ -314,7 +314,7 @@
 ### R48 历史响应字段格式
 
 - 保证：会话及消息标识以字符串表示、无父消息或当前消息时用 `null`，时间以 Unix 毫秒表示，消息同时返回状态、正文、思考文字、结束原因、错误和截断标记。
-- 依据：`backend/core/src/HttpSupport.hpp` 的 `Millis`、`Conversation`、`Message`；`backend/core/src/ChatRoutes.cc` 的 `Meta`、`RegisterChatRoutes`。
+- 依据：`backend/core/src/HttpSupport.hpp` 的 `Millis`、`Conversation`、`Message`；`backend/core/src/ChatReplay.hpp` 的 `TurnMetadata`、`backend/core/src/ChatRoutes.cc` 的 `RegisterChatRoutes`。
 - 来源：明确写在代码里的
 
 ### R49 允许来源的跨域响应
@@ -373,13 +373,13 @@
 
 模型超时从实际上游调用开始；业务队列和模型队列有容量限制，但未找到排队任务的独立截止时间。是否需要从 HTTP 收到请求起计算总耗时，并取消超时排队任务？
 
-定位：`backend/core/Chat.cc` 的 `ChatWorkers::Submit`、`Work`；`backend/core/src/ChatRoutes.cc` 的模型任务投递；`backend/ai/src/ModelClient.cc` 的 `ModelClient::Call`。
+定位：`backend/runtime/Workers.hpp` 的 `Workers::Submit`、`Work`；`backend/generation/src/Admission.hpp` 的模型任务投递；`backend/ai/src/ModelClient.cc` 的 `ModelClient::Call`。
 
 ### Q2 是否需要模型失败重试或供应方切换？
 
 模型上游请求只执行一次；未找到针对临时断网、429 或 5xx 的退避重试或备用模型选择。哪些失败可重试，已向客户端发送增量后应如何处理？
 
-定位：`backend/ai/src/ModelClient.cc` 的 `ModelClient::Call`；`backend/core/src/ChatRoutes.cc` 的 `Generate`。
+定位：`backend/ai/src/ModelClient.cc` 的 `ModelClient::Call`；`backend/generation/src/Execution.cc` 的 `Execute`。
 
 ### Q3 是否需要专门的请求头和请求体接收期限？
 
@@ -391,19 +391,19 @@
 
 会话只在进入受保护处理函数前认证，未找到生成期间再次认证或撤销登录时主动取消该会话生成任务的机制。退出全部设备或改密是否应同时终止已有流？
 
-定位：`backend/core/src/Api.cc` 的 `ApiHandler`；`backend/auth/src/Session.cc` 的 `Auth::Impl::RevokeAll`；`backend/core/src/ChatRoutes.cc` 的 `Generate`。
+定位：`backend/core/src/Api.cc` 的 `ApiHandler`；`backend/auth/src/Session.cc` 的 `Auth::Impl::RevokeAll`；`backend/generation/src/Execution.cc` 的 `Execute`。
 
 ### Q5 崩溃后是否需要主动恢复生成状态？
 
 进度保存依赖增量到达，过期清理依赖后续特定访问；未找到重启扫描、后台清理、继续生成或恢复投递。进程崩溃后需要保留到什么粒度、何时向用户确认中断？
 
-定位：`backend/core/src/ChatRoutes.cc` 的 `Generate`；`backend/history/src/History.cc` 的 `Impl::Expire`、`History::Get`、`Impl::Start`。
+定位：`backend/generation/src/Execution.cc` 的 `Execute`；`backend/history/src/History.cc` 的 `Impl::Expire`、`History::Get`、`Impl::Start`。
 
 ### Q6 是否需要每用户的资源与费用配额？
 
 账号操作有限流、任务队列有全局容量、单条内容有上限；未找到每用户的聊天频率、并行会话数、累计 token、存储总量或邮件目标地址配额。是否需要这些限制以及公平排队？
 
-定位：`backend/auth/src/Auth.cc` 的 `Impl::Limit`；`backend/auth/src/Codes.cc` 的 `Auth::Impl::SendCode`；`backend/core/Chat.cc` 的 `ChatWorkers`；`backend/history/src/History.cc` 的创建和写入方法。
+定位：`backend/auth/src/Auth.cc` 的 `Impl::Limit`；`backend/auth/src/Codes.cc` 的 `Auth::Impl::SendCode`；`backend/runtime/Workers.hpp` 的 `Workers`；`backend/history/src/History.cc` 的创建和写入方法。
 
 ### Q7 浏览器到服务端的加密传输由谁保证？
 
@@ -423,13 +423,13 @@ HTTP 服务使用普通 TCP，Cookie 默认带 `Secure`；未找到后端 HTTP �
 
 - 观察：请求摘要只包含正文或重新生成目标，不包含 `provider`、`model`；同一 `request_id` 换模型但不换正文，会返回此前轮次的结果。
 - 可疑点：客户端可能把模型选择也视为同一次请求内容的一部分，但服务端不会报“请求内容冲突”。
-- 定位：`backend/history/src/History.cc` 的 `Impl::Start`（`request_hash`）；`backend/core/src/ChatRoutes.cc` 的 `RegisterChatRoutes`（模型查找及重复请求分支）。
+- 定位：`backend/history/src/History.cc` 的 `Impl::Start`（`request_hash`）；`backend/generation/src/Generation.cc` 的 `Generation::Start`（模型查找及重复请求分支）。
 
 ### S2 部分失败路径会留下生成中占位
 
 - 观察：首次 `SaveProgress` 失败时 `Generate` 直接返回；入模型队列前出错时虽调用 `Finish`，却忽略其返回结果；停止 worker 时直接丢弃排队任务。
 - 可疑点：问题及助手占位已经提交，以上路径可能没有写入终态，后续要等有效期到达并触发清理才能解除占用。
-- 定位：`backend/core/src/ChatRoutes.cc` 的 `Generate` 首次保存分支及 `RegisterChatRoutes` 末尾 `catch`；`backend/core/Chat.cc` 的 `ChatWorkers::Stop`；`backend/history/src/History.cc` 的 `Impl::Start`、`Impl::Expire`。
+- 定位：`backend/generation/src/Execution.cc` 的 `Execute` 首次保存分支及 `backend/generation/src/Generation.cc` 中的入队失败处理；`backend/runtime/Workers.hpp` 的 `Workers::Stop`；`backend/history/src/History.cc` 的 `Impl::Start`、`Impl::Expire`。
 
 ### S3 连续输出的长回复仍可能触发网络空闲关闭
 
@@ -441,7 +441,7 @@ HTTP 服务使用普通 TCP，Cookie 默认带 `Secure`；未找到后端 HTTP �
 
 - 观察：模型 `timeout_ms` 可配置超过 5 分钟，历史生成有效期固定为 5 分钟；非流式调用在等待完整回复期间没有中间进度续期，流式长时间无增量时也不会续期。
 - 可疑点：上游在自身时限内成功完成，最终结果仍可能因历史生成已过期而保存失败。
-- 定位：`backend/ai/src/ModelManager.cc` 的 `ModelManager::ModelManager`；`backend/core/src/ChatRoutes.cc` 的 `Generate`；`backend/history/src/History.cc` 的 `lease_ms`、`Impl::Update`。
+- 定位：`backend/ai/src/ModelManager.cc` 的 `ModelManager::ModelManager`；`backend/generation/src/Execution.cc` 的 `Execute`；`backend/history/src/History.cc` 的 `lease_ms`、`Impl::Update`。
 
 ### S5 列表可能长期显示已经过期的生成状态
 
@@ -459,7 +459,7 @@ HTTP 服务使用普通 TCP，Cookie 默认带 `Secure`；未找到后端 HTTP �
 
 - 观察：模型以拒绝结束且未给正文时，`Generate` 会补出“模型拒绝回答此问题。”并保存，但不会为这段补文发送 `delta`；同一请求的 SSE 重放会发送该正文。
 - 可疑点：首次流式调用与重放、非流式调用收到的可见正文不同，客户端需自行补文才能与历史一致。
-- 定位：`backend/core/src/ChatRoutes.cc` 的 `Generate`（拒绝补文与 `done` 分支）、`RegisterChatRoutes`（重复请求重放）；`frontend/src/app.js` 的 `requestReply`（`done` 分支补文）。
+- 定位：`backend/generation/src/Completion.cc` 的 `ApplyModelReply`、`backend/core/src/ChatOutput.cc` 的 `ChatOutput::Finish` 和 `backend/core/src/ChatReplay.hpp` 的 `ReplyWithSavedTurn`；`frontend/src/app.js` 的 `requestReply`（`done` 分支补文）。
 
 ### S8 Messages 非流式拒绝标记会被后续赋值覆盖
 

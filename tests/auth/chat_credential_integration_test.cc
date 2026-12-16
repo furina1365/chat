@@ -3,6 +3,7 @@
 #include "ServerConfig.hpp"
 #include "ai/ModelManager.hpp"
 #include "attachments/Store.hpp"
+#include "generation/Generation.hpp"
 #include "storage/Root.hpp"
 #include "auth/Auth.hpp"
 #include "core/src/ChatRoutes.hpp"
@@ -826,9 +827,8 @@ TEST_F(ChatCredential, StoppingBeforeWorkerAuthorizationRollsBackTheNewTurnWitho
       {"x-chat-request", "1"}, {"content-type", "application/json"}, {"cookie", client.cookie}};
   HttpRouter router;
   bool at_authorization = false;
-  chat::RegisterChatRoutes(router, auth, history, models, quota, attachment_store,
-      [](auto run) { run(); return true; },
-      [&](auto, auto authorize, const auto &, bool) {
+  generation::Generation generation(auth, history, models, quota, attachment_store,
+      [&](auto, auto authorize, const auto &) {
         EXPECT_TRUE(authorize);
         const auto stopped = std::make_shared<HttpResponse>();
         HttpResponseTestPeer::SetWake(*stopped);
@@ -839,7 +839,9 @@ TEST_F(ChatCredential, StoppingBeforeWorkerAuthorizationRollsBackTheNewTurnWitho
         authorize();
         ADD_FAILURE() << "The stopped request was admitted";
         return false;
-      }, http);
+      });
+  chat::RegisterChatRoutes(router, auth, history, models, quota, generation,
+                           [](auto run) { run(); return true; }, http);
   const auto response = std::make_shared<HttpResponse>();
   HttpResponseTestPeer::SetWake(*response);
   router({"POST", "/api/chat", request.dump(), headers}, response);
