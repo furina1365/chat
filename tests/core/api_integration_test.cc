@@ -1,6 +1,7 @@
 #include "ServerConfig.hpp"
 #include "ai/ModelManager.hpp"
 #include "attachments/Store.hpp"
+#include "storage/Root.hpp"
 #include "auth/Auth.hpp"
 #include "auth/src/Support.hpp"
 #include "core/src/Api.hpp"
@@ -170,7 +171,9 @@ TEST(ChatHttp, RecordsFailedGenerationAndReportsAnUnexpectedResponseWakeError)
   db::Redis redis(config.redis);
   auth::Auth auth(mysql, redis, config.auth);
   history::History history(mysql, config.generation_lease);
-  attachments::Store attachment_store(mysql, std::filesystem::path(std::getenv("CHAT_TEST_CONFIG")).parent_path());
+  const auto files = storage::OpenRoot(mysql, std::filesystem::path(std::getenv("CHAT_TEST_CONFIG")).parent_path(),
+                                       config.library.legacy_retention);
+  attachments::Store attachment_store(mysql, files.attachments);
   const ai::ModelManager models(std::getenv("CHAT_TEST_CONFIG"));
   const quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota",
                             config.personal_token_quota, config.site_token_quota);
@@ -246,7 +249,9 @@ TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsDuringAdmissionOrWhileChec
   db::Redis redis(config.redis);
   auth::Auth auth(mysql, redis, config.auth);
   history::History history(mysql, config.generation_lease);
-  attachments::Store attachment_store(mysql, std::filesystem::path(std::getenv("CHAT_TEST_CONFIG")).parent_path());
+  const auto files = storage::OpenRoot(mysql, std::filesystem::path(std::getenv("CHAT_TEST_CONFIG")).parent_path(),
+                                       config.library.legacy_retention);
+  attachments::Store attachment_store(mysql, files.attachments);
   const ai::ModelManager models(std::getenv("CHAT_TEST_CONFIG"));
   chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins,
                             config.auth.session_idle_timeout};

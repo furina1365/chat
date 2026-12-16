@@ -176,6 +176,10 @@ chat_python_test(integration.http.safe_defaults "integration;http" 150 tests.sup
   --database-only "${CMAKE_COMMAND}" -E env "CHAT_TEST_SERVER=$<TARGET_FILE:server>"
   "$<TARGET_FILE:chat_startup_tests>" --gtest_filter=ServerStartup.SafeDefaults_*)
 
+chat_test_executable(chat_service_tests core/service_integration_test.cc)
+chat_python_test(integration.storage.restart "integration;storage;db" 150 tests.support.run_with_server
+  --database-only "$<TARGET_FILE:chat_service_tests>" --gtest_filter=StorageService.*)
+
 chat_test_executable(chat_api_tests core/api_integration_test.cc)
 chat_python_test(integration.core.api "integration;core;auth;chat" 150 tests.support.run_with_server
   --server "$<TARGET_FILE:server>" "$<TARGET_FILE:chat_api_tests>"

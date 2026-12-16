@@ -3,6 +3,7 @@
 #include "ServerConfig.hpp"
 #include "ai/ModelManager.hpp"
 #include "attachments/Store.hpp"
+#include "storage/Root.hpp"
 #include "auth/Auth.hpp"
 #include "core/src/ChatRoutes.hpp"
 #include "db/MySql.hpp"
@@ -814,7 +815,8 @@ TEST_F(ChatCredential, StoppingBeforeWorkerAuthorizationRollsBackTheNewTurnWitho
   db::Redis redis(config.redis);
   auth::Auth auth(mysql, redis, config.auth);
   history::History history(mysql, config.generation_lease);
-  attachments::Store attachment_store(mysql, std::filesystem::path(path).parent_path());
+  const auto files = storage::OpenRoot(mysql, std::filesystem::path(path).parent_path(), config.library.legacy_retention);
+  attachments::Store attachment_store(mysql, files.attachments);
   const ai::ModelManager models(path);
   const quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota",
                             config.personal_token_quota, config.site_token_quota);

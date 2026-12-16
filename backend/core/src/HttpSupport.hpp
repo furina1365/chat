@@ -3,7 +3,7 @@
 #include "auth/Types.hpp"
 #include "db/Types.hpp"
 #include "history/Types.hpp"
-#include "library/FileStore.hpp"
+#include "storage/FileStore.hpp"
 #include "notify/Notify.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -442,7 +442,7 @@ template<class F> void Safely(const std::shared_ptr<HttpResponse> &response, F a
   catch (const auth::Error &error) { AuthError(response, error, notifications, request); }
   catch (const history::Error &error) { HistoryError(response, error, notifications, request); }
   catch (const attachments::Error &error) { AttachmentError(response, error); }
-  catch (const library::StorageError &)
+  catch (const storage::StorageError &)
   { AttachmentError(response, {attachments::ErrorCode::Unavailable, "暂时无法读取或保存附件。"}); }
   catch (const db::Error &error)
   {

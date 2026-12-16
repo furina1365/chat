@@ -163,7 +163,7 @@ void RegisterLibraryRoutes(HttpRouter &router, auth::Auth &auth, library::Librar
           try { handler(context, request, response); }
           catch (library::Error error) { ReplyLibraryError(response, error); }
           catch (const db::Error &error) { ReplyDatabaseError(response, request, error, notifications); }
-          catch (const library::StorageError &) { ReplyStorageError(response, request, notifications); }
+          catch (const storage::StorageError &) { ReplyStorageError(response, request, notifications); }
         }, SessionRenewal::Refresh, body);
   };
 

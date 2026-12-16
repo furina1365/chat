@@ -11,7 +11,7 @@
 #include <unistd.h>
 #include <utility>
 
-namespace library
+namespace storage
 {
 namespace
 {
@@ -220,4 +220,4 @@ std::vector<std::string> FileStore::Keys() const
     if (S_ISREG(info.st_mode)) result.emplace_back(entry->d_name);
   }
 }
-} // namespace library
+} // namespace storage

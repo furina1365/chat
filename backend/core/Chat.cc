@@ -16,6 +16,7 @@
 #include "library/Library.hpp"
 #include "notify/Notify.hpp"
 #include "quota/Ledger.hpp"
+#include "storage/Root.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -29,8 +30,9 @@ int RunChatServer(const ServerConfig &config)
   notify::Service notifications(config.notifications, config.host, config.port);
   auth::Auth auth(mysql, redis, config.auth, &notifications);
   history::History history(mysql, config.generation_lease);
-  library::Library library(mysql, config.library, notifications);
-  attachments::Store attachment_store(mysql, config.library.storage_dir);
+  const auto files = storage::OpenRoot(mysql, config.library.storage_dir, config.library.legacy_retention);
+  library::Library library(mysql, config.library, notifications, files.library);
+  attachments::Store attachment_store(mysql, files.attachments);
   quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota", config.personal_token_quota,
                       config.site_token_quota, &notifications);
   chat::detail::ChatWorkers business(config.business_threads, config.business_queue_size);

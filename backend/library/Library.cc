@@ -3,6 +3,7 @@
 #include "common/Crypto.hpp"
 #include "db/Support.hpp"
 #include "notify/Notify.hpp"
+#include "storage/Root.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -14,6 +15,9 @@
 
 namespace library
 {
+using storage::FileStore;
+using storage::StorageError;
+
 namespace
 {
 constexpr std::size_t page_size = 50;
@@ -69,58 +73,6 @@ std::optional<ShareLink> ReadLink(const Row &row, const Item &item, ShareAccess 
   const auto expires_at = ShareExpiry(item, std::stoll(*share_expiry));
   if (expires_at <= now) return std::nullopt;
   return ShareLink{*token, expires_at, access};
-}
-
-Row LockQuota(db::MySql::Connection &connection)
-{
-  auto rows = db::Take(connection.Query("SELECT storage_id FROM library_quota_guard WHERE id=1 FOR UPDATE"));
-  if (rows.values.empty()) throw StorageError("Library storage: quota guard is missing");
-  return std::move(rows.values.front());
-}
-
-FileStore OpenFileStore(db::MySql &mysql, const Config &config)
-{
-  auto connection = db::Take(mysql.Acquire());
-  db::Take(connection.Begin());
-  const auto guard = LockQuota(connection);
-  const auto stored = db::Take(connection.Query("SELECT storage_key FROM library_items WHERE storage_key IS NOT NULL LIMIT 1"));
-  const bool has_files = !stored.values.empty();
-  auto storage_id = db::Text(guard, 0);
-  if (storage_id.empty())
-  {
-    if (has_files) throw StorageError("Library storage: database storage identifier is missing");
-    storage_id = crypto::Random(16);
-    db::Take(connection.Execute("UPDATE library_quota_guard SET storage_id=? WHERE id=1", {storage_id}));
-  }
-  const auto legacy_ms = std::chrono::duration_cast<std::chrono::milliseconds>(config.legacy_retention).count();
-  db::Take(connection.Execute("UPDATE library_items SET expires_at=IF(?=0,NULL,created_at+?) WHERE expires_at=-1",
-                             {legacy_ms, legacy_ms}));
-  db::Take(connection.Commit());
-  try { return FileStore(config.storage_dir, storage_id, has_files); }
-  catch (const StorageError &error) { throw StorageError(std::string("Library storage: ") + error.what()); }
-}
-
-db::WriteResult StoreContent(db::MySql::Connection &connection, const FileStore &files,
-                             const std::string &key, const std::string &bytes, const char *sql,
-                             const db::SqlParams &params, bool verify = false)
-{
-  files.Write(key, bytes);
-  db::WriteResult result;
-  try
-  {
-    if (verify && files.Read(key, bytes.size()) != bytes)
-      throw StorageError("Library storage: moved file did not match its existing content");
-    result = db::Take(connection.Execute(sql, params));
-  }
-  catch (...)
-  {
-    try { files.Remove(key); }
-    catch (const StorageError &) {} // Reconciliation retries cleanup.
-    throw;
-  }
-  // If commit fails with an unknown outcome, reconciliation checks whether the row owns the file.
-  db::Take(connection.Commit());
-  return result;
 }
 
 std::string ReadContent(const FileStore &files, const std::optional<std::string> &key, std::uint64_t size)
@@ -217,15 +169,15 @@ const char *ShareAccessName(ShareAccess access)
   return access == ShareAccess::Public ? "public" : "owner";
 }
 
-Library::Library(db::MySql &mysql, Config config, notify::Service &notifications)
+Library::Library(db::MySql &mysql, Config config, notify::Service &notifications, const FileStore &files)
     : mysql_(mysql), config_(config), notifications_(notifications),
-      files_(OpenFileStore(mysql, config_)), retention_(config.retention)
+      files_(files), retention_(config.retention)
 {
   MigrateLegacyContents();
   {
     auto connection = db::Take(mysql_.Acquire());
     db::Take(connection.Begin());
-    LockQuota(connection);
+    storage::Lock(connection);
     ReconcileFiles(connection, files_);
     db::Take(connection.Commit());
   }
@@ -248,7 +200,7 @@ void Library::MigrateLegacyContents()
   {
     auto connection = db::Take(mysql_.Acquire());
     db::Take(connection.Begin());
-    LockQuota(connection);
+    storage::Lock(connection);
     const auto pending = db::Take(connection.Query(
         "SELECT id,size_bytes,content_hash FROM library_items WHERE storage_key IS NULL"
         " AND (expires_at IS NULL OR expires_at>?) ORDER BY id LIMIT 1 FOR UPDATE", {db::NowMs()}));
@@ -263,7 +215,7 @@ void Library::MigrateLegacyContents()
     if (!row.front() || row.front()->size() != db::Number(item, 1) || crypto::Hash(*row.front()) != db::Text(item, 2))
       throw StorageError("Library storage: existing data is incomplete, migration stopped");
     const auto key = crypto::Random();
-    StoreContent(connection, files_, key, *row.front(),
+    storage::WriteAndCommit(connection, files_, key, *row.front(),
                  "UPDATE library_items SET storage_key=?,content=NULL WHERE id=?", {key, id}, true);
   }
 }
@@ -336,7 +288,7 @@ Item Library::Create(std::uint64_t user, const std::string &kind, const std::str
   db::Take(connection.Begin());
 
   // 所有实例在同一行上串行执行内容配额检查与插入。删除只会释放配额。
-  LockQuota(connection);
+  storage::Lock(connection);
   RequireRow(db::Take(connection.Query("SELECT id FROM users WHERE id=? FOR SHARE", {user})));
 
   const auto now = db::NowMs();
@@ -371,7 +323,7 @@ Item Library::Create(std::uint64_t user, const std::string &kind, const std::str
   const std::optional<std::int64_t> expires_at =
       retention_.count() == 0 ? std::nullopt : std::optional(now + retention_.count());
   const auto key = crypto::Random();
-  const auto inserted = StoreContent(connection, files_, key, content,
+  const auto inserted = storage::WriteAndCommit(connection, files_, key, content,
       "INSERT INTO library_items (user_id,kind,name,size_bytes,created_at,expires_at,request_id,content_hash,storage_key) "
       "VALUES (?,?,?,?,?,?,?,?,?)",
       {user, kind, name, static_cast<std::uint64_t>(content.size()), now,
@@ -531,7 +483,7 @@ void Library::PurgeExpired()
     {
       auto connection = db::Take(mysql_.Acquire());
       db::Take(connection.Begin());
-      LockQuota(connection);
+      storage::Lock(connection);
       const auto count = PurgeBatch(connection, files_, db::NowMs());
       if (reconcile) ReconcileFiles(connection, files_);
       db::Take(connection.Commit());
