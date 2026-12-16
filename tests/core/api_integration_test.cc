@@ -5,7 +5,7 @@
 #include "auth/src/Support.hpp"
 #include "core/src/Api.hpp"
 #include "core/src/ChatRoutes.hpp"
-#include "db/src/Support.hpp"
+#include "db/Support.hpp"
 #include "history/History.hpp"
 #include "http/HttpRouter.hpp"
 #include "quota/Ledger.hpp"

@@ -1,7 +1,7 @@
 #include "core/src/AdminPayload.hpp"
 #include "core/src/Frontend.hpp"
 #include "core/src/HttpSupport.hpp"
-#include "core/src/StartupFailure.hpp"
+#include "core/StartupFailure.hpp"
 #include "support/http_response_test_peer.hpp"
 #include "support/notification_test_peer.hpp"
 

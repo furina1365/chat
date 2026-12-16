@@ -2,7 +2,7 @@
 
 #include "history/History.hpp"
 #include "common/AssistantText.hpp"
-#include "db/src/Support.hpp"
+#include "db/Support.hpp"
 
 namespace history::detail
 {

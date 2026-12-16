@@ -2,7 +2,8 @@
 #include "auth/Config.hpp"
 #include "auth/Types.hpp"
 #include "common/Crypto.hpp"
-#include "db/src/Support.hpp"
+#include "db/Redis.hpp"
+#include "db/Support.hpp"
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>

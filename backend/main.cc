@@ -1,6 +1,6 @@
 #include "common/BuildInfo.hpp"
 #include "core/Chat.hpp"
-#include "core/src/StartupFailure.hpp"
+#include "core/StartupFailure.hpp"
 #include "db/Types.hpp"
 #include "notify/Notify.hpp"
 #include "ServerConfig.hpp"

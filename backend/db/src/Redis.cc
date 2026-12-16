@@ -1,6 +1,6 @@
 #include "db/Redis.hpp"
 #include "RedisSupport.hpp"
-#include "Support.hpp"
+#include "db/Support.hpp"
 #include <sw/redis++/redis++.h>
 #include <sw/redis++/command_args.h>
 
@@ -123,5 +123,11 @@ Result<RedisReply> Redis::Connection::Command(const std::vector<std::string> &ar
     return MakeRedisError(ErrorCode::OutcomeUnknown, "Redis 命令结果未知", CHAT_NOTIFY_LOC);
   }
   catch (...) { return MakeRedisError(ErrorCode::Internal, "读取 Redis 结果失败", CHAT_NOTIFY_LOC); }
+}
+
+RedisReply Command(Redis &redis, const std::vector<std::string> &args)
+{
+  auto connection = Take(redis.Acquire());
+  return Take(connection.Command(args));
 }
 } // namespace db

@@ -282,7 +282,7 @@
 ### R43 启动时验证配置和依赖
 
 - 保证：部署者以无额外参数方式启动服务时，配置缺失或无效、模型列表不满足 1–128 个有效且不重复的模型配置、MySQL 或 Redis 无法初始连接、必要表无法查询或监听初始化失败都会使启动失败。
-- 依据：`backend/main.cc` 的 `main`；`backend/ServerConfig.cc` 的 `LoadServerConfig` 及各加载函数；`backend/ai/src/ModelManager.cc` 的 `ModelManager::ModelManager`；`backend/core/Chat.cc` 的 `RunChatServer`；`backend/db/src/MySql.cc` 的 `MySql::Impl::Impl`；`backend/db/src/Redis.cc` 的 `Redis::Impl::Impl`；`backend/http/src/Http.cc` 的 `HttpServer::Run`。
+- 依据：`backend/main.cc` 的 `main`；`backend/ServerConfig.cc` 的 `LoadServerConfig` 及各加载函数；`backend/ai/src/ModelManager.cc` 的 `ModelManager::ModelManager`；`backend/core/Chat.cc` 的 `RunChatServer`、`backend/db/src/Schema.cc` 的 `ValidateSchema`；`backend/db/src/MySql.cc` 的 `MySql::Impl::Impl`；`backend/db/src/Redis.cc` 的 `Redis::Impl::Impl`；`backend/http/src/Http.cc` 的 `HttpServer::Run`。
 - 来源：从代码推测的
 
 ## 二、次要细节
@@ -338,7 +338,7 @@
 ### R52 静态资源和辅助接口
 
 - 保证：匿名客户端可以获取白名单内的前端静态文件及受文件名约束的 KaTeX 字体。`server.enable_test_routes` 为 `true` 时，匿名客户端可使用 `GET /api/hello` 获取问候，`POST /api/echo` 原样返回正文。未匹配的 GET 返回 404，未匹配的 POST 返回 405。
-- 依据：`backend/core/Chat.cc` 的 `StaticFile`、`RunChatServer`（辅助路由和回退处理）；`backend/http/src/HttpRouter.cc` 的 `HttpRouter::operator()`。
+- 依据：`backend/core/src/Frontend.cc` 的 `ServeFrontendFile`、`backend/core/Chat.cc` 的 `RunChatServer`（辅助路由和回退处理）；`backend/http/src/HttpRouter.cc` 的 `HttpRouter::operator()`。
 - 来源：明确写在代码里的
 
 ### R53 启动配置的默认值和校验

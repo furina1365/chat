@@ -1,9 +1,10 @@
 #include "db/MySql.hpp"
+#include "db/Redis.hpp"
 #include "db/Types.hpp"
 #include "db/src/MySqlSupport.hpp"
 #include "db/src/Pool.hpp"
 #include "db/src/RedisSupport.hpp"
-#include "db/src/Support.hpp"
+#include "db/Support.hpp"
 
 #include <gtest/gtest.h>
 #include <hiredis/hiredis.h>

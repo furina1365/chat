@@ -2,7 +2,7 @@
 #include "Catalog.hpp"
 #include "Extract.hpp"
 #include "common/Crypto.hpp"
-#include "db/src/Support.hpp"
+#include "db/Support.hpp"
 
 #include <chrono>
 #include <unordered_set>

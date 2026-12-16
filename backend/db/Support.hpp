@@ -1,6 +1,5 @@
 #pragma once
-#include "db/MySql.hpp"
-#include "db/Redis.hpp"
+#include "Types.hpp"
 #include <chrono>
 #include <stdexcept>
 
@@ -20,9 +19,4 @@ inline std::string Text(const std::vector<std::optional<std::string>> &row, std:
 { return row.at(i).value_or(""); }
 inline std::uint64_t Number(const std::vector<std::optional<std::string>> &row, std::size_t i)
 { return std::stoull(Text(row, i)); }
-inline RedisReply Command(Redis &redis, const std::vector<std::string> &args)
-{
-  auto connection = Take(redis.Acquire());
-  return Take(connection.Command(args));
-}
 } // namespace db

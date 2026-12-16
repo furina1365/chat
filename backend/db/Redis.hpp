@@ -59,4 +59,6 @@ namespace db
     struct Impl;
     std::unique_ptr<Impl> impl_;
   };
+
+  RedisReply Command(Redis &redis, const std::vector<std::string> &args);
 } // namespace db
