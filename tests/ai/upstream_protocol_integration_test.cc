@@ -354,6 +354,17 @@ TEST(UpstreamProtocolTest, CancellationAfterSendingTheRequestPreventsResponseDel
   EXPECT_EQ(upstream.Request().headers.find("POST /v1/chat/completions HTTP/1.1\r\n"), 0u);
 }
 
+TEST(UpstreamProtocolTest, ObservesClientCancellationIndependentlyOfTheModelLease)
+{
+  const auto lease = std::make_shared<std::atomic<bool>>(false);
+  const auto disconnected = std::make_shared<std::atomic<bool>>(false);
+  LoopbackHttp upstream({R"({"choices":[{"message":{"content":"too late"},"finish_reason":"stop"}]})"},
+                        [&] { disconnected->store(true); });
+  const ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
+  ExpectError(client.Generate(Prompt(), {lease, disconnected}), ErrorCode::Cancelled);
+  EXPECT_FALSE(lease->load());
+}
+
 TEST(UpstreamProtocolTest, CancelsBetweenChunksWithoutDeliveringMoreTextOrUsage)
 {
   const auto chunk = [](std::string_view payload) {

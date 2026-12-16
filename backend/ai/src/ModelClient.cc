@@ -114,7 +114,7 @@ namespace ai
       size_t length = size * count;
       try
       {
-        if (t.cancel && t.cancel->load())
+        if (t.cancel.Requested())
         {
           t.failure = Failure(ErrorCode::Cancelled, "生成已停止。", CHAT_NOTIFY_LOC);
           return 0;
@@ -168,7 +168,7 @@ namespace ai
     int Progress(void *context, curl_off_t, curl_off_t, curl_off_t, curl_off_t) noexcept
     {
       auto &t = *static_cast<Transfer *>(context);
-      return t.cancel && t.cancel->load() ? 1 : 0;
+      return t.cancel.Requested() ? 1 : 0;
     }
 
     bool TransferStarted(CURL *curl)
@@ -188,7 +188,7 @@ namespace ai
       CURLcode result = CURLE_RECV_ERROR;
       for (;;)
       {
-        if (transfer.cancel && transfer.cancel->load())
+        if (transfer.cancel.Requested())
         {
           result = CURLE_ABORTED_BY_CALLBACK;
           break;
@@ -261,7 +261,7 @@ namespace ai
     };
     try
     {
-      if (cancel && cancel->load())
+      if (cancel.Requested())
         return Failure(ErrorCode::Cancelled, "生成已停止。", CHAT_NOTIFY_LOC);
       if (request.reasoning_effort && !SupportsReasoningEffort())
         return Failure(ErrorCode::UnsupportedFeature, "该模型不支持设置思考强度。", CHAT_NOTIFY_LOC);
@@ -346,7 +346,7 @@ namespace ai
         body = Json::parse(transfer.body, nullptr, false);
         ReadUsage(body, transfer);
       }
-      if (cancel && cancel->load())
+      if (cancel.Requested())
         return with_accounting(Failure(ErrorCode::Cancelled, "生成已停止。", CHAT_NOTIFY_LOC));
       if (sink && code == CURLE_OPERATION_TIMEDOUT)
       {

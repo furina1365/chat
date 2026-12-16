@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -152,7 +153,22 @@ struct Error
 template <typename T>
 using Result = std::variant<T, Error>;
 
-// 每次调用使用独立的取消标记；调用方持有可写指针，客户端只读。
-// 空指针表示不主动取消。网络等待期间也需检查，不仅在收到文字时检查。
-using CancelToken = std::shared_ptr<const std::atomic<bool>>;
+// 调用方可独立取消任务或断开输出。网络等待期间也检查两个标记，不依赖输出回调。
+class CancelToken
+{
+  using Flag = std::shared_ptr<const std::atomic<bool>>;
+
+public:
+  CancelToken(std::nullptr_t = nullptr) noexcept {}
+  CancelToken(const std::shared_ptr<std::atomic<bool>> &task) noexcept : task_(task) {}
+  CancelToken(Flag task, Flag client = {}) noexcept : task_(std::move(task)), client_(std::move(client)) {}
+
+  bool Requested() const noexcept
+  {
+    return (task_ && task_->load()) || (client_ && client_->load());
+  }
+
+private:
+  Flag task_, client_;
+};
 } // namespace ai
