@@ -9,8 +9,8 @@
 class HttpConnection final : public TcpConnection
 {
 public:
-  HttpConnection(EventLoop *loop, int fd, const HttpHandler &handler)
-      : TcpConnection(loop, fd), loop_(loop), handler_(handler) {}
+  HttpConnection(EventLoop *loop, int fd, const HttpHandler &handler, const HttpRouter *routes)
+      : TcpConnection(loop, fd), loop_(loop), handler_(handler), parser_(routes) {}
   ~HttpConnection() override { OnClose(); }
 
 protected:
@@ -231,33 +231,34 @@ private:
        close_after_reply_ = false, half_close_probed_ = false;
 };
 
-std::unique_ptr<TcpConnection> http::detail::MakeConnection(EventLoop *loop, int fd, const HttpHandler &handler)
+std::unique_ptr<TcpConnection> http::detail::MakeConnection(EventLoop *loop, int fd, const HttpHandler &handler,
+                                                            const HttpRouter *routes)
 {
-  return std::make_unique<HttpConnection>(loop, fd, handler);
+  return std::make_unique<HttpConnection>(loop, fd, handler, routes);
 }
 
 struct HttpServer::Impl
 {
-  ServerConfig config;
+  int io_threads;
   HttpHandler handler;
   TcpServer server;
 
-  Impl(const ServerConfig &config, HttpHandler handler)
-      : config(config), handler(std::move(handler)),
-        server(InetAddress(config.port, config.host), [this](EventLoop *loop, int fd)
+  Impl(const HttpConfig &config, const HttpRouter &routes, HttpHandler handler)
+      : io_threads(config.io_threads), handler(std::move(handler)),
+        server(InetAddress(config.port, config.host), [this, &routes](EventLoop *loop, int fd)
         {
-          return http::detail::MakeConnection(loop, fd, this->handler);
+          return http::detail::MakeConnection(loop, fd, this->handler, &routes);
         }) {}
 };
 
-HttpServer::HttpServer(const ServerConfig &config, HttpHandler handler)
-    : impl_(std::make_unique<Impl>(config, std::move(handler))) {}
+HttpServer::HttpServer(const HttpConfig &config, const HttpRouter &routes, HttpHandler handler)
+    : impl_(std::make_unique<Impl>(config, routes, std::move(handler))) {}
 HttpServer::~HttpServer() = default;
 
 int HttpServer::Run()
 {
   PrepareServerProcess();
-  if (!impl_->server.Init(impl_->config.io_threads))
+  if (!impl_->server.Init(impl_->io_threads))
     return 1;
   std::cout << "HTTP IO threads: " << impl_->server.ioThreadCount() << std::endl;
   impl_->server.Loop();

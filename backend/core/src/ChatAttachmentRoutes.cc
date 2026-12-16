@@ -19,7 +19,7 @@ void RegisterChatAttachmentRoutes(HttpRouter &router, auth::Auth &auth, attachme
     if (!history::IsRequestId(id)) throw std::invalid_argument("upload id");
     const auto file = store.Upload(context.user_id, id, detail::UploadName(query), request.body, *response->cancelToken());
     response->Reply("201 Created", Json{{"attachment", detail::Attachment(file)}}.dump());
-  }, RequestBody::Binary));
+  }, RequestBody::Binary), attachments::MaxFileBytes);
   router.Add("GET", "/api/chat/attachments/content", handler(business, [&store](const auto &context, const auto &request, const auto &response) {
     const auto id = detail::Id(detail::Query(request, {"id"}), "id");
     auto [file, bytes] = store.Read(context.user_id, id);

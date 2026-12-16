@@ -46,12 +46,13 @@ int RunChatServer(const ServerConfig &config)
   { return workers.Submit(std::move(task), authorize, response, stream); };
   chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins,
                             config.auth.session_idle_timeout, &notifications};
+  const HttpConfig listener{config.host, config.port, config.io_threads};
   HttpRouter router;
   chat::RegisterAuthRoutes(router, auth, business_tasks, turnstile_tasks, http, config.auth);
   chat::RegisterAdminRoutes(router, auth, business_tasks, turnstile_tasks, http, config.auth.turnstile.enabled);
   chat::RegisterChatRoutes(router, auth, history, models, quota, attachment_store, business_tasks, model_tasks, http);
   chat::RegisterChatAttachmentRoutes(router, auth, attachment_store, business_tasks, attachment_tasks, http);
-  chat::RegisterLibraryRoutes(router, auth, library, business_tasks, http, config);
+  chat::RegisterLibraryRoutes(router, auth, library, business_tasks, http, listener, config.library.share_base_url);
   if (config.enable_test_routes)
   {
     router.Add("GET", "/api/hello", [](const HttpRequest &, const auto &response)
@@ -77,8 +78,7 @@ int RunChatServer(const ServerConfig &config)
       response->Reply("405 Method Not Allowed", R"({"error":"不支持此请求方法或路径。"})");
   });
 
-  // Run 返回后 IO 线程已经停止；在 HTTP server 析构前取消并回收所有模型任务。
-  HttpServer server(config, [&router, &workers, &notifications](const HttpRequest &request, const auto &response) {
+  HttpServer server(listener, router, [&router, &workers, &notifications](const HttpRequest &request, const auto &response) {
     chat::detail::Safely(response, [&] {
       workers.Track(response->cancelToken());
       router(request, response);

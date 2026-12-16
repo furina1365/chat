@@ -94,6 +94,32 @@ TEST(HttpServer, HTTP02_RejectsUnsupportedAndAmbiguousRequestFraming)
   }
 }
 
+TEST(HttpServer, AppliesEachUploadLimitOnlyToItsOwnRequest)
+{
+  const auto header = [](const std::string &path, std::size_t size) {
+    return "POST " + path + " HTTP/1.1\r\nHost: localhost\r\nContent-Length: " +
+           std::to_string(size) + "\r\n\r\n";
+  };
+  const std::pair<const char *, std::size_t> uploads[] = {
+      {"/api/library/items?kind=file", 8 * 1024 * 1024},
+      {"/api/chat/attachments?name=test.txt", 5 * 1024 * 1024},
+  };
+  for (const auto &[path, limit] : uploads)
+  {
+    SCOPED_TRACE(path);
+    EXPECT_EQ(Request(header(path, limit + 1)).status, 413);
+    chat::test::StreamingHttpConnection peer(TestPort(), 10);
+    peer.Send(header(path, limit));
+    peer.Send(std::string(limit, 'a'));
+    // Omit X-Chat-Request to stop at the real route's CSRF check without storing files.
+    const auto accepted = peer.ReadFixedResponse();
+    ASSERT_EQ(accepted.status, 403);
+    EXPECT_EQ(accepted.Json().at("code"), "csrf_rejected");
+    peer.Send(header("/api/echo", 256 * 1024 + 1));
+    EXPECT_EQ(peer.ReadFixedResponse().status, 413);
+  }
+}
+
 TEST(HttpServer, SEC04_RejectsPrivateFilesAndLiteralDotSegments)
 {
   for (const auto *path : {"/config.json", "/../config.json", "/src/../config.json", "/backend/main.cc"})

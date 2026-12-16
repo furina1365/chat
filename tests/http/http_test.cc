@@ -123,24 +123,31 @@ TEST(HttpParser, AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt)
   EXPECT_TRUE(excessive.request().body.empty());
 }
 
-TEST(HttpParser, AllowsLargerBodiesOnlyForLibraryUploads)
+TEST(HttpParser, UsesTheExactMethodAndPathForTheRegisteredBodyLimit)
 {
   const std::string body(270000, '\0');
   std::size_t consumed = 0;
-  HttpParser parser;
-  EXPECT_EQ(parser.Feed("POST /api/library/items?kind=file HTTP/1.1\r\nContent-Length: 270000\r\n\r\n", consumed),
+  HttpRouter routes;
+  const auto handler = [](const auto &, const auto &) {};
+  routes.Add("POST", "/upload", handler, body.size());
+  HttpParser parser(&routes);
+  EXPECT_EQ(parser.Feed("POST /upload?kind=file HTTP/1.1\r\nContent-Length: 270000\r\n\r\n", consumed),
             Status::NeedMore);
   EXPECT_EQ(parser.Feed(body, consumed), Status::Complete);
   EXPECT_TRUE(parser.request().body == body);
 
-  parser.Reset();
-  EXPECT_EQ(parser.Feed("POST /api/library/items-other HTTP/1.1\r\nContent-Length: 270000\r\n\r\n", consumed),
-            Status::Error);
-  EXPECT_EQ(parser.errorStatus(), 413);
+  for (const auto *header : {"POST /upload-other HTTP/1.1\r\nContent-Length: 270000\r\n\r\n",
+                             "GET /upload HTTP/1.1\r\nContent-Length: 270000\r\n\r\n",
+                             "POST /upload HTTP/1.1\r\nContent-Length: 270001\r\n\r\n"})
+  {
+    parser.Reset();
+    EXPECT_EQ(parser.Feed(header, consumed), Status::Error);
+    EXPECT_EQ(parser.errorStatus(), 413);
+  }
 
+  routes.Add("POST", "/upload", handler);
   parser.Reset();
-  EXPECT_EQ(parser.Feed("POST /api/library/items HTTP/1.1\r\nContent-Length: 8388609\r\n\r\n", consumed),
-            Status::Error);
+  EXPECT_EQ(parser.Feed("POST /upload HTTP/1.1\r\nContent-Length: 270000\r\n\r\n", consumed), Status::Error);
   EXPECT_EQ(parser.errorStatus(), 413);
 }
 
