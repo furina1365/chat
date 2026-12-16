@@ -1,4 +1,4 @@
-import type { Attachment, AttachmentMode, AttachmentSelection, MessageAttachment } from '../types';
+import type { Attachment, AttachmentMode, MessageAttachment } from '../types';
 
 type DraftId = string | null;
 interface Entry {
@@ -59,10 +59,6 @@ function button(label: string, action: () => void, disabled = false) {
   control.disabled = disabled;
   control.addEventListener('click', action);
   return control;
-}
-
-export function selectionsKey(files: readonly AttachmentSelection[] = []) {
-  return files.map(({ id, mode }) => `${id}:${mode}`).join(',');
 }
 
 export class AttachmentDrafts {

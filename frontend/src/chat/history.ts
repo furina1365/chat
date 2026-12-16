@@ -5,7 +5,8 @@ import type { Conversation, GetResponses, Message } from '../types';
 import type { Drafts } from './drafts';
 import { createHistoryPages } from './history-pages';
 import { latestAssistantModel } from './models';
-import { type ChatState, isGenerating } from './state';
+import type { ChatState } from './state';
+import { isGenerating } from './activity';
 
 export function bindHistory(client: Client, state: ChatState, drafts: Drafts, view: {
   render(): void;
@@ -71,7 +72,6 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
 
   function applyConversation(conversation: Conversation, data: GetResponses[`/api/conversation?${string}`], forceModel = false) {
     const activity = state.activity(conversation.id);
-    activity.loadError = undefined;
     if (!conversation.loaded) {
       const draft = drafts.restore(conversation.id);
       if (draft && state.activeId === conversation.id) {
@@ -93,17 +93,12 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
       conversation.model = latest?.model;
       conversation.reasoningEffort = latest?.reasoningEffort;
     }
-    const { action } = activity;
-    if (action && 'answerId' in action && !activity.flight && !isGenerating(conversation)
-      && !state.matchingAction(conversation)) {
-      activity.action = undefined;
-    }
-    activity.failure = undefined;
+    activity.loaded(conversation, forceModel);
     scheduleConversationPoll(conversation);
   }
 
   function recordConversationError(conversationId: string, error: unknown) {
-    state.activity(conversationId).loadError = error instanceof TypeError ? '无法连接服务，请稍后重试。' : errorMessage(error);
+    state.activity(conversationId).loadFailed(error instanceof TypeError ? '无法连接服务，请稍后重试。' : errorMessage(error));
   }
 
   function isRetryableConversationError(error: unknown) {
@@ -136,14 +131,13 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
       .find(element => element.dataset.messageId === previousMessageId);
     const top = article?.getBoundingClientRect().top;
     const activity = state.activity(conversation.id);
-    activity.selecting = true;
+    activity.setSelecting(true);
     state.formError = '';
     renderReplyProgress();
     try {
       const data = await api('/api/conversation/select', { conversation_id: conversation.id, message_id: messageId });
       if (!state.conversations.includes(conversation)) return;
       applyConversation(conversation, data, true);
-      activity.notice = undefined;
     } catch (error) {
       if (client.session && state.conversations.includes(conversation) && errorCode(error) !== 'session_changed') {
         state.formError = error instanceof TypeError ? '无法切换回复版本，请重试。' : errorMessage(error);
@@ -152,7 +146,7 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
         }
       }
     } finally {
-      activity.selecting = false;
+      activity.setSelecting(false);
       if (client.session && state.conversations.includes(conversation) && state.activeId === conversation.id) {
         render();
         const selected = [...messagesElement.querySelectorAll<HTMLElement>('[data-message-id]')]

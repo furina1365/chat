@@ -6,10 +6,10 @@ import type { Conversation, Message, PendingSend } from '../types';
 import { readEvents } from './events';
 import type { History } from './history';
 import type { ModelPicker } from './models';
-import { finishReply, preservePartialReply } from './recovery';
-import { createReply, type Reply } from './reply';
+import { createReply, preservePartialReply, type Reply } from './reply';
 import { makeId, type ReplyRequest, withinContextLimit } from './request';
-import { type ChatState, isGenerating, latestQuestionId } from './state';
+import type { ChatState } from './state';
+import { isGenerating, latestQuestionId } from './activity';
 import type { Transcript } from './transcript';
 
 export function bindReplies(
@@ -64,7 +64,7 @@ export function bindReplies(
     const messages = conversation.messages;
     const last = messages.at(-1);
     const previousAnswer = last?.role === 'assistant' ? last : undefined;
-    const previous = state.matchingAction(conversation);
+    const previous = state.activity(conversation.id).matchingAction(conversation);
     if (credential.enabled && previous && 'questionId' in previous
       && previous.previousAssistantId === previousAnswer?.id) return requestReply(conversation, previous, true);
     const context = previousAnswer ? messages.slice(0, -1) : messages;
@@ -83,7 +83,7 @@ export function bindReplies(
 
   function continueReply(conversation: Conversation, message: Message) {
     if (!message.id || !message.continue_from || conversation.messages.at(-1) !== message) return;
-    const previous = state.matchingAction(conversation);
+    const previous = state.activity(conversation.id).matchingAction(conversation);
     if (previous && 'answerId' in previous) return requestReply(conversation, previous, true);
     return requestReply(conversation, {
       answerId: message.id, revision: message.continue_from, requestId: makeId(), error: '',
@@ -110,17 +110,11 @@ export function bindReplies(
     const id = conversation.id;
     if (state.busy(conversation)) return;
     const activity = state.activity(id);
-    request.error = '';
-    if ('content' in request) activity.send = request;
-    else activity.action = request;
     const continuing = 'answerId' in request;
     const epoch = client.epoch;
     const reply = createReply(conversation, request, retry);
     const { flight, consume } = reply;
-    activity.flight = flight;
-    activity.failure = undefined;
-    activity.notice = undefined;
-    activity.loadError = undefined;
+    activity.begin(reply);
     if (state.activeId === id) state.formError = '';
     transcript.beginTurn(conversation, request, retry);
     if (state.activeId === id) {
@@ -144,11 +138,10 @@ export function bindReplies(
         const progress = consume(event, data);
         if (progress.kind === 'meta') {
           if (progress.first && state.conversations[0] !== conversation) void history.refreshRecentOrder();
+          activity.confirm(request);
           if ('content' in request) {
             clearConfirmedSend(id, request);
             transcript.confirmTurn(id, flight.requestId, progress.userId);
-          } else if (!continuing && activity.action === request) {
-            activity.action = undefined;
           }
           if (state.activeId === id) renderReplyProgress();
         }
@@ -177,7 +170,7 @@ export function bindReplies(
     }
     if (!isCurrent()) return;
     transcript.endTurn(id, flight);
-    const confirmed = finishReply(state, conversation, reply, {
+    const confirmed = activity.finishReply(conversation, reply, {
       refreshed, savedFlightError, quotaError, responseError, chatCredentialEnabled: credential.enabled,
     });
     if (confirmed) clearConfirmedSend(id, confirmed);

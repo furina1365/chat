@@ -1,4 +1,4 @@
-import { AttachmentDrafts, selectionsKey } from './attachments';
+import { AttachmentDrafts } from './attachments';
 import type { Client } from '../client';
 import { $ } from '../dom';
 import { errorCode, errorMessage } from '../errors';
@@ -8,8 +8,10 @@ import type { ModelPicker } from './models';
 import { bindPrompt } from './prompt';
 import type { Replies } from './replies';
 import { makeId } from './request';
+import { retryAction } from './retry';
 import { updateConversationUrl } from './route';
-import { type ChatState, isGenerating } from './state';
+import type { ChatState } from './state';
+import { isGenerating } from './activity';
 
 export function bindComposer(
   client: Client, state: ChatState, models: ModelPicker, drafts: Drafts,
@@ -49,14 +51,18 @@ export function bindComposer(
 
   function matchingPendingSend(id: string | null, text = prompt.value.trim()): PendingSend | undefined {
     if (!id) return undefined;
-    const { send } = state.activity(id);
-    return send && send.content === text && selectionsKey(send.attachments) === selectionsKey(attachmentDrafts.items(id))
-      ? send : undefined;
+    return state.activity(id).matchingSend(text, attachmentDrafts.items(id));
+  }
+
+  function currentRetry(send: PendingSend | undefined, hasModel: boolean) {
+    return retryAction(state, {
+      send, hasModel,
+      creating: state.activeId === null && creatingConversation !== null,
+      retryCreate: Boolean(createError && (prompt.value.trim() || attachmentDrafts.hasFiles(null))),
+    });
   }
 
   function clearConfirmedSend(id: string, send: PendingSend) {
-    const activity = state.activity(id);
-    if (activity.send === send) activity.send = undefined;
     attachmentDrafts.confirmed(id, send.attachments);
     drafts.confirm(id, send.raw);
     if (state.activeId === id && prompt.value === send.raw) {
@@ -69,7 +75,7 @@ export function bindComposer(
     const conversation = state.current();
     const creating = state.activeId === null && creatingConversation !== null;
     const loading = state.conversationLoad !== null;
-    const { flight, loadError: detailError, failure, notice, selecting = false } = state.activity(state.activeId);
+    const { flight, loadError: detailError, failure, notice, selecting } = state.activity(state.activeId);
     const unloaded = state.activeId !== null && !conversation?.loaded;
     const waiting = Boolean(flight);
     const thinking = flight?.reasoning.trim() && !flight.text.trim();
@@ -78,7 +84,7 @@ export function bindComposer(
     const remote = isGenerating(conversation);
     const activeUnsent = matchingPendingSend(state.activeId);
     const uncertainSend = activeUnsent?.rejected ? undefined : activeUnsent;
-    const activeReplyAction = !activeUnsent && conversation ? state.matchingAction(conversation) : undefined;
+    const activeReplyAction = !activeUnsent && conversation ? state.activity(conversation.id).matchingAction(conversation) : undefined;
     const verifying = Boolean(flight?.verifying);
     const promptTooLong = prompt.value.length > maxPromptLength;
     prompt.setAttribute('aria-invalid', String(promptTooLong));
@@ -102,15 +108,11 @@ export function bindComposer(
       !chosen || !attachmentDrafts.ready(state.activeId, supportsImages) || Boolean(uncertainSend);
     models.disable(loading || unloaded || creating || selecting);
     messagesElement.setAttribute('aria-busy', String(waiting || remote || loading || (unloaded && !detailError)));
-    const canRetryCreate = state.activeId === null && Boolean(createError && (prompt.value.trim() || hasFiles));
-    const canRetryLoad = Boolean(detailError);
-    const canRetrySaved = !activeUnsent && (unanswered || (failure !== undefined && Boolean(conversation?.messages.at(-1))));
-    const canResendDraft = activeUnsent?.rejected && chosen && !remote;
-    const canRetrySend = !remote && (uncertainSend || canResendDraft || activeReplyAction || canRetryCreate || canRetrySaved);
-    retryButton.hidden = loading || creating || waiting || selecting || !(canRetryLoad || canRetrySend);
-    const originalRequest = canRetrySend ? uncertainSend ?? activeReplyAction : undefined;
+    const retry = currentRetry(activeUnsent, Boolean(chosen));
+    retryButton.hidden = !retry;
+    const originalRequest = retry?.kind === 'request' ? retry.request : undefined;
     const retryModel = originalRequest && 'model' in originalRequest ? originalRequest.model : undefined;
-    retryButton.textContent = originalRequest ? '重试原请求' : canRetryLoad && !canResendDraft ? '刷新对话' : '重试';
+    retryButton.textContent = originalRequest ? '重试原请求' : retry?.kind === 'refresh' ? '刷新对话' : '重试';
     retryButton.title = retryModel ? `使用原请求重试（${retryModel.provider} / ${retryModel.model}）` : '';
     const lengthError = promptTooLong ? `消息最多可输入 ${maxPromptLength.toLocaleString('en-US')} 个字符，请缩短内容后发送。` : '';
     const error = lengthError || state.formError || activeUnsent?.error || activeReplyAction?.error || failure
@@ -231,38 +233,19 @@ export function bindComposer(
     updateComposer();
   });
   retryButton.addEventListener('click', () => {
-    const conversation = state.current();
-    if (state.activeId !== null && !conversation?.loaded && state.activity(state.activeId).loadError) {
-      void switchConversation(state.activeId, true);
-      return;
-    }
-    if (state.activeId === null || !conversation) {
-      if (state.activeId === null && createError && (prompt.value.trim() || attachmentDrafts.hasFiles(null))) $('#chat-form').requestSubmit();
-      return;
-    }
-    if (!state.busy(conversation)) {
-      const unsent = matchingPendingSend(conversation.id);
-      if (unsent) {
-        if (unsent.rejected) {
-          $('#chat-form').requestSubmit();
-          return;
+    const retry = currentRetry(matchingPendingSend(state.activeId), Boolean(models.selectedModel()));
+    if (!retry) return;
+    switch (retry.kind) {
+      case 'refresh': return void switchConversation(retry.id, true);
+      case 'submit': return $('#chat-form').requestSubmit();
+      case 'regenerate': return void regenerateReply(retry.conversation);
+      case 'request':
+        if ('content' in retry.request) {
+          retry.request.raw = prompt.value;
+          drafts.write(retry.conversation.id, prompt.value);
         }
-        unsent.raw = prompt.value;
-        drafts.write(conversation.id, prompt.value);
-        void requestReply(conversation, unsent, true);
-        return;
-      }
-      const action = state.matchingAction(conversation);
-      if (action) {
-        void requestReply(conversation, action, true);
-        return;
-      }
+        void requestReply(retry.conversation, retry.request, true);
     }
-    if (state.activity(conversation.id).loadError) {
-      void switchConversation(conversation.id, true);
-      return;
-    }
-    void regenerateReply(conversation);
   });
 
   function newConversation() {
