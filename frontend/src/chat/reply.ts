@@ -86,3 +86,19 @@ export function createReply(conversation: Conversation, request: ReplyRequest, r
 }
 
 export type Reply = ReturnType<typeof createReply>;
+
+export function preservePartialReply(
+  conversation: Conversation, flight: PendingReply, savedFlightError: string, quotaError: string, retry: boolean,
+) {
+  const continuing = Boolean(flight.continueId);
+  const last = conversation.messages.at(-1);
+  if (continuing && !quotaError && !flight.finished && flight.assistantId && last?.id === flight.continueId) {
+    conversation.messages[conversation.messages.length - 1] = {
+      ...last, role: 'assistant', content: flight.text, reasoning: flight.reasoning, state: 'interrupted',
+      interrupted: true, error: savedFlightError, continue_from: undefined,
+    };
+  } else if (!continuing && !retry && !flight.regenerate && !flight.finished && flight.assistantId
+    && (flight.text.trim() || flight.reasoning.trim())) {
+    conversation.messages.push({ role: 'assistant', content: flight.text, reasoning: flight.reasoning, interrupted: true });
+  }
+}

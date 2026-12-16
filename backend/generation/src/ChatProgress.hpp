@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <string_view>
 
-namespace chat::detail
+namespace generation::detail
 {
 class ProgressCheckpoint
 {
@@ -18,7 +18,7 @@ public:
 
   bool Due(Time now, std::size_t bytes, std::string_view delta) const
   {
-    return saved_bytes_ == 0 || (!saved_meaningful_output_ && HasMeaningfulText(delta)) ||
+    return saved_bytes_ == 0 || (!saved_meaningful_output_ && chat::HasMeaningfulText(delta)) ||
            now - last_saved_ >= std::chrono::milliseconds(250) || bytes - saved_bytes_ >= 32768;
   }
 
@@ -26,7 +26,7 @@ public:
   {
     last_saved_ = now;
     saved_bytes_ = bytes;
-    saved_meaningful_output_ = saved_meaningful_output_ || HasMeaningfulText(delta);
+    saved_meaningful_output_ = saved_meaningful_output_ || chat::HasMeaningfulText(delta);
   }
 
 private:
@@ -50,4 +50,4 @@ inline bool IsLeaseLost(history::ErrorCode code)
   return code == history::ErrorCode::Conflict || code == history::ErrorCode::NotFound ||
          code == history::ErrorCode::InvalidRequest;
 }
-} // namespace chat::detail
+} // namespace generation::detail

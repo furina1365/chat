@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-namespace library
+namespace storage
 {
 class StorageError : public std::runtime_error
 {
@@ -33,4 +33,4 @@ public:
 private:
   int directory_;
 };
-} // namespace library
+} // namespace storage

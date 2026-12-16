@@ -76,6 +76,9 @@ TEST(ModelClientTest, RejectsPreCancelledRequestsAndInvalidInputsBeforeContactin
   const auto okay = Prompt();
   const auto cancelled = std::make_shared<std::atomic<bool>>(true);
   ExpectRejected(client.Generate(okay, cancelled), ErrorCode::Cancelled);
+  const auto active = std::make_shared<std::atomic<bool>>(false);
+  ExpectRejected(client.Generate(okay, {active, cancelled}), ErrorCode::Cancelled);
+  ExpectRejected(client.Generate(okay, {cancelled, active}), ErrorCode::Cancelled);
   ExpectRejected(client.Stream(okay, {}, nullptr), ErrorCode::InvalidRequest);
   ExpectRejected(client.Generate({}, nullptr), ErrorCode::InvalidRequest);
 

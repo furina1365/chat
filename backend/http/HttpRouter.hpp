@@ -8,11 +8,19 @@
 class HttpRouter
 {
 public:
-  void Add(std::string method, std::string path, HttpHandler handler);
+  static constexpr std::size_t DefaultBodyLimit = 256 * 1024;
+  void Add(std::string method, std::string path, HttpHandler handler, std::size_t body_limit = DefaultBodyLimit);
+  std::size_t BodyLimit(const HttpRequest &request) const;
   void SetFallback(HttpHandler handler);
   void operator()(const HttpRequest &request, const std::shared_ptr<HttpResponse> &response) const;
 
 private:
-  std::map<std::pair<std::string, std::string>, HttpHandler> routes_;
+  struct Route
+  {
+    HttpHandler handler;
+    std::size_t body_limit;
+  };
+  const Route *Find(const HttpRequest &request) const;
+  std::map<std::pair<std::string, std::string>, Route> routes_;
   HttpHandler fallback_;
 };

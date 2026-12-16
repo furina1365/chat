@@ -388,7 +388,7 @@ TEST_F(InfraTest, AlertsForSiteQuotaAndRedisButNotPersonalQuotaOrOrdinaryClientE
   third.SaveCookie(Response{});
   ASSERT_EQ(Register(third, "infra_quota_three").status, 201);
   ExpectCode(third.Post("/api/chat", Question(third, "site_block")), 429, {"site_token_quota_exceeded"});
-  const auto card = Alert("critical", "quota / site_token_quota_exceeded", "backend/core/src/ChatRoutes.cc:");
+  const auto card = Alert("critical", "quota / site_token_quota_exceeded", "backend/quota/Admission.cc:");
   Contains(card, "http_status=429");
 
   Clear();

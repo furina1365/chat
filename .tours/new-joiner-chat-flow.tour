@@ -5,7 +5,7 @@
   "steps": [
     {
       "file": "README.md",
-      "line": 202,
+      "line": 221,
       "title": "准备本地服务",
       "description": "Chat 把 Web 界面、账号、聊天历史和资料库放在同一个 C++17 服务里，Qt 客户端通过 WebEngine 加载同一套页面。按本节准备 MySQL 8、Redis 和模型配置，为新库导入 `backend/db/schema.sql`，再从仓库根目录启动 `server`。在默认本地地址 `http://127.0.0.1:53411` 登录，选一个模型，发一条纯文本消息。"
     },
@@ -16,13 +16,13 @@
     },
     {
       "file": "backend/core/Chat.cc",
-      "line": 184,
+      "line": 25,
       "title": "看服务如何装配依赖",
-      "description": "`backend/main.cc` 读取配置后进入 `RunChatServer`。这里把 MySQL 交给聊天历史，把 MySQL 和 Redis 交给鉴权，把 Redis 交给额度账本，再注册 API 路由。业务线程池处理会话鉴权和请求准备，模型线程池执行上游调用。继续往下可以看到 GET 回退路由从 `frontend/` 提供页面和静态资源。"
+      "description": "`RunChatServer` 组装服务。先取得共享存储标识，再分别把独立目录交给资料库和附件服务。业务线程池处理请求准备，模型线程池执行上游调用。留意 `generation::Generation` 如何接收调度函数，以及路由何时拿到服务引用。"
     },
     {
       "file": "frontend/src/chat/composer.ts",
-      "line": 142,
+      "line": 169,
       "title": "从发送按钮找到请求的起点",
       "description": "提交 `#chat-form` 时，浏览器读取草稿、附件和当前模型，并检查当前对话是否已有生成任务。第一条消息会先调用 `POST /api/conversations` 取得会话 ID。随后创建带有新 `requestId` 的 `PendingSend`，交给 `requestReply`。在开发者工具里发送第一条消息，可以按这个顺序找到两次请求。"
     },
@@ -34,43 +34,49 @@
     },
     {
       "file": "backend/core/src/ChatRoutes.cc",
-      "line": 482,
+      "line": 113,
       "title": "从 HTTP 路由进入聊天业务",
-      "description": "`RegisterChatRoutes` 用 `ApiHandler` 包装已认证路由，处理函数从会话上下文取得 `context.user_id`。`POST /api/chat` 读取会话与请求 ID，检查模型和新生成所需的额度，并按动作进入 `BeginTurn`、`Regenerate` 或 `Continue`。沿这次纯文本发送进入 `BeginTurn`，会走到下一步的 MySQL 事务。"
+      "description": "`ApiHandler` 在业务线程中鉴权。路由将请求解析为发送、重新生成或续写命令，把登录上下文、命令和 `ChatOutput` 交给生成服务。此处还没有开启 SSE。"
+    },
+    {
+      "file": "backend/generation/src/Generation.cc",
+      "title": "区分新请求和历史回放",
+      "description": "`Generation::Start` 选择模型和准入条件，再按动作进入 `BeginTurn`、`Regenerate` 或 `Continue`。历史事务排除幂等回放后才调用 `allow_new`。沿纯文本发送进入 `BeginTurn` 查看事务。",
+      "line": 49
     },
     {
       "file": "backend/history/src/History.cc",
-      "line": 201,
+      "line": 167,
       "title": "在调用模型前创建可追踪的历史",
       "description": "`BeginTurn` 调用 `Start`，在事务中锁定当前用户的会话行，并查询 `turn_requests`。已完成的同一请求可以回放，仍在生成的同一请求会返回冲突。新请求写入用户消息、`generating` 状态的助手占位和请求记录，同时设置活跃消息及租约。排查重复回复时，先用会话 ID 和 `request_id` 核对这条请求记录。"
     },
     {
-      "file": "backend/core/src/ChatRoutes.cc",
-      "line": 553,
+      "file": "backend/generation/src/Generation.cc",
+      "line": 111,
       "title": "组装当前分支，再交给模型队列",
-      "description": "路由为本轮注册租约续期，从用户消息读取所在分支的上下文，组装模型请求后提交有界模型队列。入队的任务执行同文件里的 `Generate`。如果客户端收到了队列满的 `503`，从这里检查提交结果和占位清理。"
+      "description": "为本轮注册续租，读取分支上下文并组装模型请求。`Enqueue` 先预留名额，再执行授权和开流。若队列已满，检查 `PendingTurn::OnFailure` 如何区分撤回占位、中断和保留失败记录。"
     },
     {
       "file": "backend/ai/src/ModelClient.cc",
-      "line": 290,
+      "line": 246,
       "title": "把通用请求转换为上游协议",
       "description": "`ModelClient::Call` 用具体协议的 `RequestBody` 生成载荷，再通过 libcurl 调用上游。`backend/ai/src/protocols/` 中的适配器分别处理 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages 的载荷及事件。查某个供应商的字段或增量格式，从对应适配器的 `RequestBody` 或 `ParseEvent` 开始。"
     },
     {
-      "file": "backend/core/src/ChatRoutes.cc",
-      "line": 277,
+      "file": "backend/generation/src/Execution.cc",
+      "line": 99,
       "title": "在生成中保存进度并推送增量",
-      "description": "`Generate` 先发送带消息 ID 的 `meta`，再通过模型回调分别累积正文和思考内容，发送 `delta` 与 `reasoning_delta`。`ProgressCheckpoint` 决定何时通过 `History::SaveProgress` 保存带序号的快照。首段有效正文或思考先保存再发送，客户端断开后可以从历史找回已保存内容。"
+      "description": "`Execute` 先保存初始状态，由 `ChatOutput::Started` 发送带消息 ID 的 `meta`。随后，`ProgressCheckpoint` 决定何时保存正文和思考快照。首段有效输出先保存再发送，客户端断开后可以从历史找回已保存内容。"
     },
     {
-      "file": "backend/core/src/ChatRoutes.cc",
-      "line": 364,
+      "file": "backend/generation/src/Execution.cc",
+      "line": 199,
       "title": "先提交最终状态，再结束事件流",
-      "description": "`History::Finish` 保存最终文本和状态，并清除活跃生成标记。写入由 `backend/history/src/History.cc` 的 `Update` 完成，更新前会检查任务归属、租约和快照序号。服务确认保存成功后才会进入 `ReplyWithGeneration`，成功的流式回复以 `done` 结束。"
+      "description": "`History::Finish` 保存最终文本和状态，并清除活跃生成标记。更新前会检查任务归属、租约和快照序号。确认保存成功后才进入 `ChatOutput::Finish`，成功的流式回复以 `done` 结束。"
     },
     {
       "file": "frontend/src/chat/reply.ts",
-      "line": 28,
+      "line": 30,
       "title": "对照 SSE 和页面上的回复",
       "description": "`events.ts` 中的 `readEvents` 从网络分块还原完整的 SSE 事件。`consume` 从 `meta` 绑定消息 ID，分别累积思考和正文，在 `done` 时核对回复 ID。`transcript.ts` 将增量绘制到当前对话。用开发者工具对照 `/api/chat` 的事件与刷新后的对话，观察实时文本怎样对应到保存的消息。"
     },

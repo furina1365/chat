@@ -1,6 +1,6 @@
 #include "auth/auth_http_client.hpp"
 #include "common/Crypto.hpp"
-#include "db/src/Support.hpp"
+#include "db/Support.hpp"
 #include "ServerConfig.hpp"
 
 #include <gtest/gtest.h>

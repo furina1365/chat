@@ -12,15 +12,18 @@ using Json = nlohmann::json;
 TEST(ChatQuota, RejectsAtTheLimitAndGivesTheSiteLimitPriority)
 {
   auto usage = quota::UsageSnapshot{{9, 10, true, 1234}, {19, 20, false, 5678}};
-  EXPECT_FALSE(ExhaustedQuota(usage));
+  const auto check = [&] { return quota::Check([&](bool) { return usage; }); };
+  EXPECT_FALSE(check());
   ++usage.personal.confirmed_tokens;
-  EXPECT_EQ(ExhaustedQuota(usage), QuotaScope::Personal);
-  EXPECT_EQ(QuotaForScope(usage, QuotaScope::Personal).recover_at, 1234);
+  ASSERT_TRUE(check());
+  EXPECT_EQ(check()->reason, quota::Rejection::Reason::PersonalLimit);
+  EXPECT_EQ(check()->recover_at, 1234);
   ++usage.site.confirmed_tokens;
-  EXPECT_EQ(ExhaustedQuota(usage), QuotaScope::Site);
-  EXPECT_EQ(QuotaForScope(usage, QuotaScope::Site).recover_at, 5678);
+  ASSERT_TRUE(check());
+  EXPECT_EQ(check()->reason, quota::Rejection::Reason::SiteLimit);
+  EXPECT_EQ(check()->recover_at, 5678);
   --usage.personal.confirmed_tokens;
-  EXPECT_EQ(ExhaustedQuota(usage), QuotaScope::Site);
+  EXPECT_EQ(check()->reason, quota::Rejection::Reason::SiteLimit);
 }
 
 TEST(ChatQuota, SerializesCountersAndOptionalRecoveryForPublicResponses)
@@ -46,38 +49,35 @@ TEST(ChatQuota, ReadsRecoveryOnlyAfterRejectingAdmission)
     return quota::UsageSnapshot{{usage.personal.confirmed_tokens, 10, false, std::nullopt},
                                 {usage.site.confirmed_tokens, 20, false, std::nullopt}};
   };
-  EXPECT_FALSE(CheckQuota(read, nullptr));
+  EXPECT_FALSE(quota::Check(read));
   EXPECT_EQ(reads, (std::vector<bool>{false}));
   reads.clear();
 
   usage.personal.confirmed_tokens = 10;
-  auto personal = CheckQuota(read, nullptr);
+  auto personal = quota::Check(read);
   ASSERT_TRUE(personal);
-  EXPECT_STREQ(personal->status, "429 Too Many Requests");
-  EXPECT_STREQ(personal->code, "personal_token_quota_exceeded");
+  EXPECT_EQ(personal->reason, quota::Rejection::Reason::PersonalLimit);
   EXPECT_EQ(personal->recover_at, 1234);
   EXPECT_EQ(reads, (std::vector<bool>{false, true}));
   reads.clear();
 
   usage.site.confirmed_tokens = 20;
-  notify::Service notifications({}, "127.0.0.1", 0);
-  auto site = CheckQuota(read, &notifications);
+  auto site = quota::Check(read);
   ASSERT_TRUE(site);
-  EXPECT_STREQ(site->code, "site_token_quota_exceeded");
+  EXPECT_EQ(site->reason, quota::Rejection::Reason::SiteLimit);
   EXPECT_EQ(site->recover_at, 5678);
-  EXPECT_EQ(site->notifications, &notifications);
   EXPECT_FALSE(site->location.Empty());
   EXPECT_EQ(reads, (std::vector<bool>{false, true}));
 }
 
 TEST(ChatQuota, KeepsAQuotaRejectionIfRecoveryEstimateFails)
 {
-  const auto rejected = CheckQuota([](bool estimate_recovery) {
+  const auto rejected = quota::Check([](bool estimate_recovery) {
     if (estimate_recovery) throw db::Error{db::ErrorCode::Timeout, "Estimate timed out"};
     return quota::UsageSnapshot{{11, 10, true, std::nullopt}, {19, 20, false, std::nullopt}};
-  }, nullptr);
+  });
   ASSERT_TRUE(rejected);
-  EXPECT_STREQ(rejected->code, "personal_token_quota_exceeded");
+  EXPECT_EQ(rejected->reason, quota::Rejection::Reason::PersonalLimit);
   EXPECT_FALSE(rejected->recover_at);
 }
 
@@ -88,16 +88,15 @@ TEST(ChatQuota, MapsUnavailableAdmissionToAServiceErrorAndReportsItWithoutDriver
   auto *recording = critical.get();
   notify::ServiceTestPeer::UseChannels(notifications, std::move(critical), nullptr, nullptr);
   const auto location = CHAT_NOTIFY_LOC;
-  const auto rejection = CheckQuota([&](bool estimate_recovery) -> quota::UsageSnapshot {
+  const auto rejection = quota::Check([&](bool estimate_recovery) -> quota::UsageSnapshot {
     EXPECT_FALSE(estimate_recovery);
     throw db::Error{db::ErrorCode::Unavailable, "driver-secret", 45, "08000", location};
-  }, &notifications);
+  });
   ASSERT_TRUE(rejection);
-  EXPECT_STREQ(rejection->status, "503 Service Unavailable");
-  EXPECT_STREQ(rejection->code, "token_usage_unavailable");
+  EXPECT_EQ(rejection->reason, quota::Rejection::Reason::Unavailable);
   const auto response = std::make_shared<HttpResponse>();
   HttpResponseTestPeer::SetWake(*response);
-  ReplyQuotaError(response, false, *rejection);
+  ReplyQuotaError(response, false, *rejection, &notifications);
   const auto wire = HttpResponseTestPeer::Output(*response);
   EXPECT_EQ(wire.find("HTTP/1.1 503 Service Unavailable\r\n"), 0U);
   EXPECT_EQ(wire.find("driver-secret"), wire.npos);
@@ -125,15 +124,15 @@ TEST(ChatQuota, ReportsSiteExhaustionAndSendsAStreamErrorWithRecoveryTime)
   auto critical = std::make_unique<notify::RecordingChannel>();
   auto *recording = critical.get();
   notify::ServiceTestPeer::UseChannels(notifications, std::move(critical), nullptr, nullptr);
-  const auto rejection = CheckQuota([](bool) {
+  const auto rejection = quota::Check([](bool) {
     return quota::UsageSnapshot{{9, 10, false, 1234}, {20, 20, false, 5678}};
-  }, &notifications);
+  });
   ASSERT_TRUE(rejection);
 
   const auto response = std::make_shared<HttpResponse>();
   HttpResponseTestPeer::SetWake(*response);
   response->StartStream();
-  ReplyQuotaError(response, true, *rejection);
+  ReplyQuotaError(response, true, *rejection, &notifications);
   const auto wire = HttpResponseTestPeer::Output(*response);
   EXPECT_EQ(wire.find("HTTP/1.1 200 OK\r\n"), 0U);
   constexpr std::string_view marker = "event: error\ndata: ";

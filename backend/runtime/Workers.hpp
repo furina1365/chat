@@ -1,6 +1,6 @@
 #pragma once
 
-#include "http/HttpResponse.hpp"
+#include "Task.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -13,23 +13,23 @@
 #include <utility>
 #include <vector>
 
-namespace chat::detail
+namespace runtime
 {
-// 模型调用阻塞 worker；HTTP IO 线程只提交任务和发送结果。
-class ChatWorkers
+// 有界工作队列。可选的取消线程及时取出排队期间被取消的任务，由任务自行收尾。
+class Workers
 {
 public:
-  explicit ChatWorkers(int count, std::size_t capacity, bool finish_cancelled = false)
-      : ChatWorkers(count, capacity, finish_cancelled,
-                    [](auto run) { return std::thread(std::move(run)); })
+  explicit Workers(int count, std::size_t capacity, bool finish_cancelled = false)
+      : Workers(count, capacity, finish_cancelled,
+                [](auto run) { return std::thread(std::move(run)); })
   {}
-  ~ChatWorkers() { Stop(); }
+  ~Workers() { Stop(); }
 
 private:
-  friend struct ChatWorkersTestPeer;
+  friend struct WorkersTestPeer;
   using StartThread = std::function<std::thread(std::function<void()>)>;
 
-  ChatWorkers(int count, std::size_t capacity, bool finish_cancelled, const StartThread &start_thread)
+  Workers(int count, std::size_t capacity, bool finish_cancelled, const StartThread &start_thread)
       : capacity_(capacity)
   {
     threads_.reserve(static_cast<std::size_t>(std::max(0, count)) + (finish_cancelled ? 1 : 0));
@@ -48,13 +48,11 @@ private:
   }
 
 public:
-  bool Submit(std::function<void()> run, const std::function<void()> &authorize = {},
-              const std::shared_ptr<HttpResponse> &response = {}, bool stream = false)
+  bool Submit(Task run, const Task &on_reserved = {}, const Cancellation &client = {})
   {
     auto cancel = std::make_shared<std::atomic<bool>>(false);
-    auto response_cancel = response ? response->cancelToken() : nullptr;
-    if (response)
-      response->SetCancelHandler([this] {
+    if (client.on_cancel)
+      client.on_cancel([this] {
         std::lock_guard<std::mutex> lock(mutex_);
         cancelled_.notify_one();
       });
@@ -62,33 +60,28 @@ public:
     if (stopping_ || jobs_.size() + reserved_ >= capacity_)
       return false;
     std::list<Job> prepared;
-    prepared.emplace_back(Job{cancel, std::move(run), response_cancel});
+    prepared.emplace_back(Job{cancel, std::move(run), client.token});
     tokens_.erase(std::remove_if(tokens_.begin(), tokens_.end(), [](const auto &token)
                                 { return token.expired(); }), tokens_.end());
     tokens_.push_back(cancel);
-    if (authorize || stream)
+    if (on_reserved)
     {
-      // 预留名额并准备好节点，解锁授权。授权成功后即承诺接收任务。
+      // 预留名额并准备好节点，回调在锁外执行，成功后即承诺接收任务。
       ++reserved_;
       lock.unlock();
-      try { if (authorize) authorize(); }
+      try { on_reserved(); }
       catch (...)
       {
         lock.lock();
         if (--reserved_ == 0) reservations_drained_.notify_all();
         throw;
       }
-      if (stream)
-      {
-        try { response->StartStream(); }
-        catch (...) { response_cancel->store(true); }
-      }
       lock.lock();
       if (--reserved_ == 0) reservations_drained_.notify_all();
     }
     jobs_.splice(jobs_.end(), prepared);
     ready_.notify_one();
-    if (response_cancel && response_cancel->load())
+    if (client.token && client.token->load())
       cancelled_.notify_one();
     return true;
   }
@@ -123,7 +116,7 @@ private:
   {
     std::shared_ptr<std::atomic<bool>> cancel;
     std::function<void()> run;
-    std::shared_ptr<std::atomic<bool>> response_cancel;
+    std::shared_ptr<std::atomic<bool>> client_cancel;
   };
 
   void Work()
@@ -156,7 +149,7 @@ private:
           if (stopping_)
             return true;
           found = std::find_if(jobs_.begin(), jobs_.end(), [](const Job &pending) {
-            return pending.response_cancel && pending.response_cancel->load();
+            return pending.client_cancel && pending.client_cancel->load();
           });
           return found != jobs_.end();
         });
@@ -165,7 +158,7 @@ private:
         job = std::move(*found);
         jobs_.erase(found);
       }
-      // Generate 看到取消标记后只写入 interrupted，不请求上游。
+      // 客户端取消仍执行收尾，关停取消则跳过任务。
       if (!job.cancel->load())
         job.run();
     }
@@ -179,4 +172,4 @@ private:
   bool stopping_ = false;
   std::size_t capacity_, reserved_ = 0;
 };
-} // namespace chat::detail
+} // namespace runtime

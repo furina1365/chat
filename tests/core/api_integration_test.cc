@@ -1,11 +1,13 @@
 #include "ServerConfig.hpp"
 #include "ai/ModelManager.hpp"
 #include "attachments/Store.hpp"
+#include "generation/Generation.hpp"
+#include "storage/Root.hpp"
 #include "auth/Auth.hpp"
 #include "auth/src/Support.hpp"
 #include "core/src/Api.hpp"
 #include "core/src/ChatRoutes.hpp"
-#include "db/src/Support.hpp"
+#include "db/Support.hpp"
 #include "history/History.hpp"
 #include "http/HttpRouter.hpp"
 #include "quota/Ledger.hpp"
@@ -170,7 +172,9 @@ TEST(ChatHttp, RecordsFailedGenerationAndReportsAnUnexpectedResponseWakeError)
   db::Redis redis(config.redis);
   auth::Auth auth(mysql, redis, config.auth);
   history::History history(mysql, config.generation_lease);
-  attachments::Store attachment_store(mysql, std::filesystem::path(std::getenv("CHAT_TEST_CONFIG")).parent_path());
+  const auto files = storage::OpenRoot(mysql, std::filesystem::path(std::getenv("CHAT_TEST_CONFIG")).parent_path(),
+                                       config.library.legacy_retention);
+  attachments::Store attachment_store(mysql, files.attachments);
   const ai::ModelManager models(std::getenv("CHAT_TEST_CONFIG"));
   const quota::Ledger quota(redis, config.auth.key_namespace + ":token-quota",
                             config.personal_token_quota, config.site_token_quota);
@@ -183,12 +187,11 @@ TEST(ChatHttp, RecordsFailedGenerationAndReportsAnUnexpectedResponseWakeError)
 
   HttpRouter router;
   unsigned wakes = 0;
-  chat::RegisterChatRoutes(router, auth, history, models, quota, attachment_store,
-      [](auto run) { run(); return true; },
-      [&](auto run, auto authorize, const auto &response, bool stream) {
-        EXPECT_FALSE(authorize);
-        EXPECT_TRUE(stream);
-        response->StartStream();
+  const auto response = std::make_shared<HttpResponse>();
+  generation::Generation generation(auth, history, models, quota, attachment_store,
+      [&](auto run, auto on_reserved, const auto &) {
+        EXPECT_TRUE(on_reserved);
+        on_reserved();
         HttpResponseTestPeer::Drain(*response);
         HttpResponseTestPeer::SetWake(*response, [&] {
           ++wakes;
@@ -196,7 +199,9 @@ TEST(ChatHttp, RecordsFailedGenerationAndReportsAnUnexpectedResponseWakeError)
         });
         run();
         return true;
-      }, http);
+      });
+  chat::RegisterChatRoutes(router, auth, history, models, quota, generation,
+                           [](auto run) { run(); return true; }, http);
 
   Session user;
   const auto registration = Register(user, "chat_wake_failure");
@@ -205,7 +210,6 @@ TEST(ChatHttp, RecordsFailedGenerationAndReportsAnUnexpectedResponseWakeError)
   ASSERT_EQ(created.status, 201) << created.body;
   const auto id = created.Json().at("conversation").at("id").get<std::string>();
   const auto cookie = registration.Header("Set-Cookie");
-  const auto response = std::make_shared<HttpResponse>();
   HttpResponseTestPeer::SetWake(*response);
   const json body{{"conversation_id", id}, {"request_id", "wake-failure"}, {"content", "question"},
                   {"provider", "local-test"}, {"model", "fixture"}, {"stream", true}};
@@ -246,7 +250,9 @@ TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsDuringAdmissionOrWhileChec
   db::Redis redis(config.redis);
   auth::Auth auth(mysql, redis, config.auth);
   history::History history(mysql, config.generation_lease);
-  attachments::Store attachment_store(mysql, std::filesystem::path(std::getenv("CHAT_TEST_CONFIG")).parent_path());
+  const auto files = storage::OpenRoot(mysql, std::filesystem::path(std::getenv("CHAT_TEST_CONFIG")).parent_path(),
+                                       config.library.legacy_retention);
+  attachments::Store attachment_store(mysql, files.attachments);
   const ai::ModelManager models(std::getenv("CHAT_TEST_CONFIG"));
   chat::AuthHttpConfig http{config.cookie_name, config.secure_cookie, config.allowed_origins,
                             config.auth.session_idle_timeout};
@@ -273,22 +279,22 @@ TEST(ChatHttp, RecordsInterruptionWhenTheClientCancelsDuringAdmissionOrWhileChec
     }, nullptr, config.auth.key_namespace + ":token-quota", config.personal_token_quota, config.site_token_quota);
 
     HttpRouter router;
-    chat::RegisterChatRoutes(router, auth, history, models, quota, attachment_store,
-        [](auto run) { run(); return true; },
-        [&](auto run, auto authorize, const auto &stream_response, bool stream) {
+    generation::Generation generation(auth, history, models, quota, attachment_store,
+        [&](auto run, auto on_reserved, const auto &) {
           EXPECT_NE(stage, CancelAt::AdmissionQuota);
-          EXPECT_FALSE(authorize);
-          EXPECT_TRUE(stream);
+          EXPECT_TRUE(on_reserved);
           scheduled = true;
           if (stage == CancelAt::WorkerSubmission)
           {
-            HttpResponseTestPeer::Cancel(*stream_response);
+            HttpResponseTestPeer::Cancel(*response);
             return false;
           }
-          stream_response->StartStream();
+          on_reserved();
           run();
           return true;
-        }, http);
+        });
+    chat::RegisterChatRoutes(router, auth, history, models, quota, generation,
+                             [](auto run) { run(); return true; }, http);
 
     const auto created = user.Post("/api/conversations", {{"title", "Cancelled during quota check"}});
     ASSERT_EQ(created.status, 201) << created.body;
@@ -865,6 +871,18 @@ TEST(ChatHttp, RejectsChatActionAndFieldBoundariesBeforeGeneration)
     auto body = valid;
     body[field] = bad;
     ExpectError(owner.Post("/api/chat", body), 400, "invalid_request");
+  }
+  auto empty_files = valid;
+  empty_files["attachments"] = json::array();
+  EXPECT_EQ(owner.Post("/api/chat", empty_files).Json().at("error"), "每条消息可发送一至四个附件。");
+  for (const auto &field : {"stream", "model", "reasoning_effort"})
+  {
+    SCOPED_TRACE(field);
+    auto body = empty_files;
+    body[field] = "invalid";
+    const auto response = owner.Post("/api/chat", body);
+    ExpectError(response, 400, "invalid_request");
+    EXPECT_EQ(response.Json().at("error"), "请求参数无效。");
   }
   auto ambiguous = valid;
   ambiguous["regenerate_message_id"] = "1";

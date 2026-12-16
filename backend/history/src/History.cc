@@ -32,7 +32,7 @@ void ReadAttachments(db::MySql::Connection &connection, Message &question)
 
 void RequireImageSupport(bool supported)
 {
-  if (!supported) throw Error{ErrorCode::InvalidRequest, "当前模型无法直接读取图片，请切换模型或提取文字后发送。"};
+  if (!supported) throw Error{ErrorCode::InvalidRequest, attachments::ImageSupportRequired};
 }
 
 bool HasImages(const Message &question)
@@ -40,41 +40,6 @@ bool HasImages(const Message &question)
   return std::any_of(question.attachments.begin(), question.attachments.end(), [](const auto &item) {
     return item.mode == attachments::Mode::Image;
   });
-}
-
-void ValidateAttachments(db::MySql::Connection &connection, UserId user, ConversationId conversation,
-                         std::vector<attachments::Selection> selections, bool supports_images)
-{
-  if (selections.size() > attachments::MaxPerMessage)
-    throw Error{ErrorCode::InvalidRequest, "每条消息最多添加四个附件。"};
-  std::sort(selections.begin(), selections.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
-  std::uint64_t previous = 0, text_bytes = 0, image_bytes = 0;
-  for (const auto &selection : selections)
-  {
-    if (selection.id == previous)
-      throw Error{ErrorCode::InvalidRequest, "同一附件只能添加一次。"};
-    previous = selection.id;
-    const auto stored = attachments::FindOwned(connection, user, selection.id, true);
-    if (!stored || (stored->conversation && *stored->conversation != conversation))
-      throw Error{ErrorCode::NotFound, "附件不存在、已过期或不在当前对话中。"};
-    if (selection.mode == attachments::Mode::Image)
-    {
-      RequireImageSupport(supports_images);
-      if (!attachments::IsImage(stored->item.mime_type))
-        throw Error{ErrorCode::InvalidRequest, "仅 PNG 和 JPEG 支持图片发送。"};
-      image_bytes += stored->item.size;
-    }
-    else
-    {
-      if (!stored->text_size)
-        throw Error{ErrorCode::InvalidRequest, "附件还没有可发送的正文，请先提取文字。"};
-      text_bytes += stored->text_size;
-    }
-  }
-  if (text_bytes > attachments::MaxTurnTextBytes)
-    throw Error{ErrorCode::InvalidRequest, "这条消息的附件正文合计超过 192 KiB，请分开询问。"};
-  if (image_bytes > attachments::MaxTurnImageBytes)
-    throw Error{ErrorCode::InvalidRequest, "这条消息的图片合计超过 12 MiB，请分开发送。"};
 }
 
 std::string MessageDigest(const std::string &content, const std::vector<attachments::Selection> &selections)
@@ -232,7 +197,9 @@ struct History::Impl
     }
     else if (previous_current && Read(connection, conversation, *previous_current).role != Role::Assistant)
       throw Error{ErrorCode::Conflict, "上一条消息还没有回复，请先重试。"};
-    ValidateAttachments(connection, user, conversation, files, supports_images);
+    if (const auto error = attachments::CheckForTurn(connection, user, conversation, files, supports_images))
+      throw Error{error->code == attachments::SelectionError::NotFound ? ErrorCode::NotFound : ErrorCode::InvalidRequest,
+                  error->message};
     CheckAdmission(allow_new, model, hash, already_admitted);
     auto now = db::NowMs();
     if (!regenerate)

@@ -2,7 +2,7 @@
 
 #include "FileHttp.hpp"
 #include "auth/Auth.hpp"
-#include "db/src/Support.hpp"
+#include "db/Support.hpp"
 #include "http/HttpRouter.hpp"
 #include "library/Library.hpp"
 #include "library/ShareAddress.hpp"
@@ -154,7 +154,8 @@ void ReplyStorageError(const Response &response, const HttpRequest &request, not
 }
 
 void RegisterLibraryRoutes(HttpRouter &router, auth::Auth &auth, library::Library &library,
-                           const SubmitTask &submit, const AuthHttpConfig &http, const ServerConfig &config)
+                           const SubmitTask &submit, const AuthHttpConfig &http,
+                           const HttpConfig &listener, const std::string &share_base_url)
 {
   const auto route = [&](Access access, AuthenticatedHandler handler, RequestBody body = RequestBody::Json) {
     return ApiHandler(auth, submit, http, access,
@@ -163,7 +164,7 @@ void RegisterLibraryRoutes(HttpRouter &router, auth::Auth &auth, library::Librar
           try { handler(context, request, response); }
           catch (library::Error error) { ReplyLibraryError(response, error); }
           catch (const db::Error &error) { ReplyDatabaseError(response, request, error, notifications); }
-          catch (const library::StorageError &) { ReplyStorageError(response, request, notifications); }
+          catch (const storage::StorageError &) { ReplyStorageError(response, request, notifications); }
         }, SessionRenewal::Refresh, body);
   };
 
@@ -207,7 +208,7 @@ void RegisterLibraryRoutes(HttpRouter &router, auth::Auth &auth, library::Librar
         }
         const auto item = library.Create(context.user_id, kind, name, key, request.body);
         response->Reply("201 Created", Json{{"item", OwnerItem(item)}}.dump());
-      }, RequestBody::Binary));
+      }, RequestBody::Binary), library::MaxFileBytes);
 
   router.Add("GET", "/api/library/content", route(Access::Authenticated,
       [&library](const auto &context, const auto &request, const auto &response) {
@@ -238,8 +239,8 @@ void RegisterLibraryRoutes(HttpRouter &router, auth::Auth &auth, library::Librar
         response->Reply("200 OK", Json{{"access_override", access ? Json(library::ShareAccessName(*access)) : Json(nullptr)}}.dump());
       }));
 
-  const auto share_json = [base = config.library.share_base_url, host = config.host,
-                           port = config.port, direct_http = !http.secure_cookie](
+  const auto share_json = [base = share_base_url, host = listener.host,
+                           port = listener.port, direct_http = !http.secure_cookie](
       const library::ShareLink &share, const HttpRequest &request) {
     std::vector<std::string> lan;
     if (base.empty() && direct_http)

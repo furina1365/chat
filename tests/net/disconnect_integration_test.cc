@@ -378,6 +378,8 @@ void Disconnect::Queued(const std::string &mode) const
   const auto rejection = Api("POST", "/api/chat", rejected.body);
   ASSERT_EQ(rejection.status, 503) << rejection.body;
   EXPECT_NE(rejection.Json().at("error").get<std::string>().find("队列"), std::string::npos);
+  EXPECT_EQ(rejection.Json().at("reason"), "model_queue_full");
+  ExpectHistory(rejected, "failed", "");
   EXPECT_TRUE(Status(rejected, "started_at").is_null());
 
   if (mode == "order")

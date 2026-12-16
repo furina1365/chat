@@ -108,17 +108,21 @@ flowchart TB
         Api["ApiHandler<br/>Origin / CSRF 校验"]
         BizPool["有界业务线程池<br/>会话鉴权 · 历史与管理<br/>准备生成任务"]
         VerifyPool["有界验证线程池"]
-        ModelPool["有界模型线程池<br/>生成 · 推送 SSE 增量"]
+        Generation["generation<br/>准入 · 幂等回放 · 停止"]
+        ModelPool["有界模型线程池<br/>模型调用 · 进度与终态"]
+        Output["core · ChatOutput<br/>JSON / SSE 输出"]
         Lease["租约续期线程"]
         Auth["auth<br/>账号、会话与管理"]
         Library["library<br/>资料库条目、分享与清理"]
+        Attachments["attachments<br/>聊天附件、提取与绑定"]
+        Files["storage<br/>目录标识 · 文件读写与提交"]
         Adapter["ai · libcurl<br/>模型协议适配"]
         Storage["db<br/>MySQL / Redis 连接池"]
         Notify["notify · 可选通知服务<br/>有界队列 · 后台线程<br/>冷却去重 · 周期汇总"]
     end
 
     MySQL[("MySQL 8<br/>账号、对话、生成状态与条目元数据")]
-    LibraryFiles[("资料库存储目录<br/>文件与文本正文")]
+    LibraryFiles[("资料库与聊天附件<br/>独立文件目录")]
     Redis[("Redis<br/>会话、限流、验证码<br/>聊天凭证与 Token 用量")]
     AuthServices["可选验证与邮件服务<br/>Cloudflare Turnstile<br/>SMTP"]
     LLM["上游模型 API<br/>OpenAI · Anthropic<br/>DeepSeek"]
@@ -130,11 +134,18 @@ flowchart TB
     Http -->|API| Api
     Api --> BizPool
     Api -->|Turnstile 验证请求| VerifyPool --> Auth
-    BizPool --->|/api/chat 入队| ModelPool
-    BizPool --> Lease -->|history| Storage
+    BizPool -->|/api/chat| Generation
+    Generation -->|runtime · 预留名额| ModelPool
+    Generation -->|回放或拒绝| Output
+    Generation --> Lease -->|history| Storage
+    Generation -->|凭证| Auth
+    Generation -->|加载本轮附件| Attachments
+    ModelPool -->|增量与最终结果| Output
     BizPool --> Auth
     BizPool --> Library --> Storage
-    Library --> LibraryFiles
+    BizPool --> Attachments --> Storage
+    Attachments --> Files
+    Library --> Files --> LibraryFiles
     BizPool -->|history / quota| Storage
     ModelPool -->|history / quota| Storage
     ModelPool --> Adapter --> LLM
@@ -147,6 +158,10 @@ flowchart TB
     Notify -->|分级通知与汇总| Feishu
 ```
 
+一次生成从 [ChatRoutes.cc](backend/core/src/ChatRoutes.cc) 进入 [Generation::Start](backend/generation/src/Generation.cc)。历史事务先判断能否回放，只有新生成才需要准入。队列预留名额后再扣减凭证、开启事件流。[执行阶段](backend/generation/src/Execution.cc) 先保存首段有效输出，再推送给客户端，成功保存最终状态后才发送 `done`。
+
+排查重试问题时，先用 `conversation_id` 和 `request_id` 核对历史记录。模型队列满时，启用凭证的请求会撤回占位，关闭凭证的请求通常会保留失败记录。前端由 [ConversationActivity](frontend/src/chat/activity.ts) 对照最新历史确认原请求，再由 [retryAction](frontend/src/chat/retry.ts) 统一决定按钮文案对应的操作。运行 `python3 -m tests.architecture` 可以检查后端模块间的直接依赖和私有头文件引用。
+
 ### 目录结构
 
 ```text
@@ -156,14 +171,18 @@ flowchart TB
 │   ├── ServerConfig.*         # config.json 严格加载与校验
 │   ├── net/                   # 双模网络库 chat_net（公共接口 + reactor/epoll + proactor/io_uring）
 │   ├── http/                  # HTTP/1.1 服务、路由、llhttp 封装与 SSE 流式响应
+│   ├── runtime/               # 有界队列、任务预留、取消与关停
+│   ├── generation/            # 发送、重新生成、续写、租约与失败恢复
 │   ├── ai/                    # 模型管理、增量 SSE 解析与多协议客户端
 │   ├── auth/                  # 账号、scrypt、Redis 多设备会话、验证码与 SMTP 投递
 │   ├── history/               # 归属校验、游标分页、多版本分支与幂等快照落盘
-│   ├── library/               # 文件和文本存储、临时分享、容量与过期清理
+│   ├── attachments/           # 聊天附件上传、提取、选择校验与消息绑定
+│   ├── library/               # 资料库条目、临时分享、容量与过期清理
+│   ├── storage/               # 共享目录标识、安全文件读写与事务提交
 │   ├── quota/                 # 个人与全站滚动 Token 配额与用量结算
 │   ├── db/                    # SOCI MySQL / redis++ 连接池、schema.sql 与 migrations/
 │   ├── notify/                # 分级通知、冷却去重、周期汇总与飞书 Webhook 投递
-│   └── core/                  # 服务装配、API 路由与有界线程池
+│   └── core/                  # 服务装配、API 路由、JSON / SSE 输出与静态资源
 ├── frontend/
 │   ├── index.html / admin.html
 │   ├── src/                   # TypeScript 源码、样式与编译产物
@@ -331,7 +350,7 @@ chat-qt
 
 ### 前端开发（Node.js 22+）
 
-前端入口是 `frontend/src/app.ts` 和 `frontend/src/admin.ts`。对话页由 `chat/workspace.ts` 组装，`chat/request.ts` 构造请求，`chat/events.ts` 解析 SSE，`chat/reply.ts` 更新消息，`chat/recovery.ts` 处理断流和重试。账号、资料库和后台登录分别在 `auth/`、`library/` 和 `admin/` 下。
+前端入口是 `frontend/src/app.ts` 和 `frontend/src/admin.ts`。对话页由 `chat/workspace.ts` 组装，`chat/request.ts` 构造请求，`chat/events.ts` 解析 SSE，`chat/reply.ts` 更新消息，`chat/activity.ts` 根据历史恢复对话状态，`chat/retry.ts` 决定下一次重试的动作。账号、资料库和后台登录分别在 `auth/`、`library/` 和 `admin/` 下。
 
 对话页样式在 `frontend/src/styles/` 中分模块维护，由 `frontend/scripts/build.cjs` 按层叠顺序合并为 `src/styles.css`。更新源码或依赖后，连同生成的脚本、样式和 HTML 中的资源版本一起提交。
 

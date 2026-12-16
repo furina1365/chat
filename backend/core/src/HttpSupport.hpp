@@ -3,7 +3,7 @@
 #include "auth/Types.hpp"
 #include "db/Types.hpp"
 #include "history/Types.hpp"
-#include "library/FileStore.hpp"
+#include "storage/FileStore.hpp"
 #include "notify/Notify.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -227,8 +227,6 @@ inline void HistoryError(const std::shared_ptr<HttpResponse> &response, const hi
       return ReplyError(response, "409 Conflict", "conflict", error.message, "reply_changed");
     case C::CannotContinue:
       return ReplyError(response, "400 Bad Request", "invalid_request", error.message, "cannot_continue");
-    case C::ModelQueueFull:
-      return ReplyError(response, "503 Service Unavailable", "unavailable", error.message, "model_queue_full");
     case C::AdmissionRejected: status = "503 Service Unavailable"; code = "unavailable"; status_code = 503; break;
     case C::Timeout: status = "504 Gateway Timeout"; code = "timeout"; status_code = 504; break;
     case C::OutcomeUnknown: code = "outcome_unknown"; break;
@@ -442,7 +440,7 @@ template<class F> void Safely(const std::shared_ptr<HttpResponse> &response, F a
   catch (const auth::Error &error) { AuthError(response, error, notifications, request); }
   catch (const history::Error &error) { HistoryError(response, error, notifications, request); }
   catch (const attachments::Error &error) { AttachmentError(response, error); }
-  catch (const library::StorageError &)
+  catch (const storage::StorageError &)
   { AttachmentError(response, {attachments::ErrorCode::Unavailable, "暂时无法读取或保存附件。"}); }
   catch (const db::Error &error)
   {

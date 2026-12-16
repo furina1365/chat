@@ -3,7 +3,8 @@ import { $, syncChildren } from '../dom';
 import type { Conversation, PendingReply } from '../types';
 import { type createMessageRenderer, type MessageView, isNearEnd, scrollToEnd } from './messages';
 import type { ReplyRequest } from './request';
-import { type ChatState, isGenerating } from './state';
+import type { ChatState } from './state';
+import { isGenerating } from './activity';
 
 export function bindTranscript(
   state: ChatState, messages: ReturnType<typeof createMessageRenderer>, updateComposer: () => void,

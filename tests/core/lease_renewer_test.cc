@@ -1,4 +1,4 @@
-#include "core/src/LeaseRenewer.hpp"
+#include "generation/src/LeaseRenewer.hpp"
 
 #include <gtest/gtest.h>
 
@@ -6,7 +6,7 @@
 
 namespace
 {
-using chat::detail::LeaseRenewer;
+using generation::detail::LeaseRenewer;
 using history::Error;
 using history::ErrorCode;
 using history::GenerationRef;

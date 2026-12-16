@@ -2,7 +2,8 @@
 #include "Catalog.hpp"
 #include "Extract.hpp"
 #include "common/Crypto.hpp"
-#include "db/src/Support.hpp"
+#include "db/Support.hpp"
+#include "storage/Root.hpp"
 
 #include <chrono>
 #include <unordered_set>
@@ -18,22 +19,6 @@ constexpr std::uint64_t site_bytes = 1024 * mib;
 constexpr std::uint64_t account_items = 256;
 constexpr std::uint64_t site_items = 10'000;
 
-std::string LockStorage(db::MySql::Connection &connection)
-{
-  const auto guard = db::Take(connection.Query("SELECT storage_id FROM library_quota_guard WHERE id=1 FOR UPDATE"));
-  return db::Text(guard.values.at(0), 0);
-}
-
-library::FileStore OpenFiles(db::MySql &mysql, const std::filesystem::path &storage_base)
-{
-  auto connection = db::Take(mysql.Acquire());
-  db::Take(connection.Begin());
-  const auto id = LockStorage(connection);
-  const auto rows = db::Take(connection.Query("SELECT id FROM chat_attachments LIMIT 1"));
-  db::Take(connection.Commit());
-  return library::FileStore(storage_base / "chat-attachments", id, !rows.values.empty());
-}
-
 [[noreturn]] void NotFound()
 { throw Error{ErrorCode::NotFound, "附件不存在或已过期。"}; }
 
@@ -44,7 +29,7 @@ Stored GetOwned(db::MySql::Connection &connection, std::uint64_t user, std::uint
   return std::move(*value);
 }
 
-std::string ReadBytes(const library::FileStore &files, const Stored &stored)
+std::string ReadBytes(const storage::FileStore &files, const Stored &stored)
 {
   auto bytes = files.Read(stored.key, stored.item.size);
   if (!bytes) NotFound();
@@ -82,8 +67,8 @@ void CheckQuota(db::MySql::Connection &connection, std::uint64_t user, std::size
 }
 } // namespace
 
-Store::Store(db::MySql &mysql, const std::filesystem::path &library_storage)
-    : mysql_(mysql), files_(OpenFiles(mysql, library_storage))
+Store::Store(db::MySql &mysql, const storage::FileStore &files)
+    : mysql_(mysql), files_(files)
 {
   Sweep();
   cleanup_ = std::thread([this] { CleanupLoop(); });
@@ -111,7 +96,7 @@ Item Store::Upload(std::uint64_t user, const std::string &request, const std::st
   if (cancel.load()) throw Error{ErrorCode::Unavailable, "附件上传已取消。"};
   auto connection = db::Take(mysql_.Acquire());
   db::Take(connection.Begin());
-  LockStorage(connection);
+  storage::Lock(connection);
   if (auto item = ExistingUpload(connection, user, request, name, digest, true))
   {
     db::Take(connection.Commit());
@@ -123,23 +108,10 @@ Item Store::Upload(std::uint64_t user, const std::string &request, const std::st
       {user, request, now - DraftLifetimeMs}));
   CheckQuota(connection, user, bytes.size());
   const auto key = crypto::Random();
-  files_.Write(key, bytes);
-  db::WriteResult inserted;
-  try
-  {
-    inserted = db::Take(connection.Execute(
-        "INSERT INTO chat_attachments (user_id,name,mime_type,size_bytes,storage_key,created_at,request_id,"
-        "content_hash,extracted_text) VALUES (?,?,?,?,?,?,?,?,?)",
-        {user, name, prepared.mime_type, static_cast<std::uint64_t>(bytes.size()), key, now, request, digest, prepared.text}));
-  }
-  catch (...)
-  {
-    try { files_.Remove(key); }
-    catch (const library::StorageError &) {}
-    throw;
-  }
-  // Commit can have an unknown outcome. Cleanup checks for a referencing row before removing the file.
-  db::Take(connection.Commit());
+  const auto inserted = storage::WriteAndCommit(connection, files_, key, bytes,
+      "INSERT INTO chat_attachments (user_id,name,mime_type,size_bytes,storage_key,created_at,request_id,"
+      "content_hash,extracted_text) VALUES (?,?,?,?,?,?,?,?,?)",
+      {user, name, prepared.mime_type, static_cast<std::uint64_t>(bytes.size()), key, now, request, digest, prepared.text});
   return {inserted.insert_id, name, std::move(prepared.mime_type), bytes.size(), !prepared.text.empty()};
 }
 
@@ -176,7 +148,7 @@ void Store::Discard(std::uint64_t user, std::uint64_t id)
   db::Take(connection.Execute("DELETE FROM chat_attachments WHERE id=?", {id}));
   db::Take(connection.Commit());
   try { files_.Remove(stored.key); }
-  catch (const library::StorageError &) {}
+  catch (const storage::StorageError &) {}
 }
 
 std::vector<Input> Store::Load(std::uint64_t user, std::uint64_t conversation, const std::vector<Attached> &items) const
@@ -212,7 +184,7 @@ void Store::Sweep()
   db::Take(connection.Commit());
 
   db::Take(connection.Begin());
-  LockStorage(connection);
+  storage::Lock(connection);
   const auto keys = files_.Keys();
   std::unordered_set<std::string> untracked(keys.begin(), keys.end());
   if (!untracked.empty())

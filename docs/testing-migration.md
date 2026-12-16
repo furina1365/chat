@@ -177,9 +177,9 @@
 - `ModelManager::Positive` 和 `Sampling` 接收配置文件经过 JSON 解析后的值。非负整数字面量解码为无符号值，数值溢出在解析阶段报错。范围、负数和非法类型由 `ModelManagerTest.RequiresPositiveBoundedIntegerLimits` 及 `ModelManagerTest.AppliesSamplingLimitsForEachProtocol` 验证。
 - `ModelClient::Perform` 在新建的 libcurl multi 对象内注册一个请求，完成时只读取一次消息。当前 libcurl 的完成消息类型为 `CURLMSG_DONE`。`ModelClientTest.ReportsTransportFailureWhenCurlCannotRegisterOrRunTheTransfer` 验证注册、推进和等待失败，`ModelClientTest.ReportsTransportFailureWhenCurlHasNoCompletionMessage` 验证没有收到完成消息时返回传输错误。[libcurl 消息说明](https://curl.se/libcurl/c/curl_multi_info_read.html)
 - 服务入口 `RunChatServer` 创建通知服务后将其地址传给鉴权和聊天路由。关闭告警通道由通知服务配置控制，空指针防护属于独立调用方可选择的配置。禁用通道的行为由 `NotificationServiceTest.RunsWithoutAWorkerWhenAllChannelsAreDisabled` 验证。
-- `CheckQuota` 的全站额度拒绝使用 `QuotaRejection` 默认的请求方法和路径，Redis 不可用时向 `MakeQuotaUnavailable` 传入相同的固定路由。Redis 驱动在构造错误时附上源位置。配额告警和脱敏由 `integration.notify.infra` 及 `ChatQuota` 单测验证。
+- `quota::Check` 负责额度判定，`ChatOutput::Reject` 和 `ReplyQuotaError` 根据是否已经开流选择 JSON 或 SSE，并为告警补充请求方法与路径。Redis 驱动在构造错误时附上源位置。配额告警和脱敏由 `integration.notify.infra` 及 `ChatQuota` 单测验证。
 - `ApiHttp.RejectsAnUnavailableWorkerAndReportsTheRouteWithoutItsQuery` 显式拒绝任务并验证 HTTP 503。模型队列拒绝时的 HTTP 与 SSE 行为由 `integration.notify.chat` 验证。队列条件与回调定义位于同一行，原始计数仍包含回调生成的控制流。
-- `ChatRoutes` 的新任务准入回调只在额度拒绝或凭证检查失败时拒绝。收到 `AdmissionRejected` 后先处理凭证错误，此时若能继续执行，拒绝原因就是额度。租约句柄在创建成功后才会保存，异常清理在句柄存在时停止续租。
+- `Generation::Start` 的新任务准入回调只在额度拒绝或凭证检查失败时拒绝。收到 `AdmissionRejected` 后先处理凭证错误，此时若能继续执行，拒绝原因就是额度。租约句柄在创建成功后才会保存，异常清理在句柄存在时停止续租。
 - `integration.net.disconnect`、`integration.history.generation_lease`、`integration.auth.credential` 和 `integration.notify.chat` 覆盖客户端断开、主动停止、租约丢失、任务恢复和连接关闭后取消发送。输出回调检测中断后停止交付，HTTP 唤醒回调在响应或连接仍存在时继续发送。
 - `HttpParser::OnBody` 的二次上限检查受头部声明长度和 llhttp 的正文分帧约束。`HttpParser.AcceptsTheBodyLimitAndRejectsADeclaredSizeAboveIt` 验证最大合法正文及其相邻的拒绝分支。
 - `HttpParser.RejectsARequestWhenTheBodyParserReturnsAnUnexpectedError` 验证解析库在正文阶段报告错误时返回 HTTP 400，重置后仍可正常解析后续请求。

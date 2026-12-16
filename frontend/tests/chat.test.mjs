@@ -5,10 +5,10 @@ import { createClient } from '../src/client';
 import { createDrafts } from '../src/chat/drafts';
 import { readEvents } from '../src/chat/events';
 import { createHistoryPages } from '../src/chat/history-pages';
-import { finishReply, preservePartialReply, reconcileUnconfirmedReply } from '../src/chat/recovery';
-import { createReply } from '../src/chat/reply';
+import { createReply, preservePartialReply } from '../src/chat/reply';
 import { withinContextLimit } from '../src/chat/request';
 import { ChatState } from '../src/chat/state';
+import { retryAction } from '../src/chat/retry';
 import { ApiError, generationError } from '../src/errors';
 
 test('a Chat server on the preview port keeps its own origin', () => {
@@ -77,6 +77,64 @@ const done = { assistant_message_id: '92', finish_reason: 'stop' };
 const question = { role: 'user', id: '91', parent_id: null, content: '问题' };
 const answer = { role: 'assistant', id: '92', parent_id: '91', content: '前文', reasoning: '想', continue_from: 'v1' };
 const resume = { requestId: 'r2', answerId: '92', revision: 'v1', error: '' };
+
+test('retry chooses the same original, draft, refresh or regeneration action for each state', () => {
+  const state = new ChatState();
+  const chat = conversation([question, answer]);
+  state.conversations.push(chat);
+  state.activeId = chat.id;
+  const activity = state.activity(chat.id);
+  const choose = (options = {}) => retryAction(state, { hasModel: true, ...options });
+  assert.equal(choose(), undefined);
+  activity.loadFailed('无法加载');
+  assert.deepEqual(choose(), { kind: 'refresh', id: chat.id });
+  assert.equal(choose({ send }).request, send);
+  assert.deepEqual(choose({ send: { ...send, rejected: true } }), { kind: 'submit' });
+  assert.equal(choose({ send: { ...send, rejected: true }, hasModel: false }).kind, 'refresh');
+  chat.loaded = false;
+  assert.equal(choose({ send }).kind, 'refresh');
+  chat.loaded = true;
+  chat.active_message_id = '92';
+  assert.equal(choose({ send }).kind, 'refresh');
+  chat.active_message_id = null;
+  activity.loaded(chat);
+  chat.messages = [question];
+  assert.deepEqual(choose(), { kind: 'regenerate', conversation: chat });
+  state.conversationLoad = { id: chat.id };
+  assert.equal(choose(), undefined);
+  state.conversationLoad = null;
+  state.activeId = null;
+  assert.deepEqual(choose({ retryCreate: true }), { kind: 'submit' });
+  assert.equal(choose({ retryCreate: true, creating: true }), undefined);
+});
+
+test('confirmation only clears the matching send and retry respects the current continuation revision', () => {
+  const state = new ChatState();
+  const chat = conversation([question, { ...answer }]);
+  state.conversations.push(chat);
+  state.activeId = chat.id;
+  const activity = state.activity(chat.id);
+  const request = { ...send, attachments: [{ id: '1', mode: 'text' }] };
+  const reply = createReply(chat, request);
+  activity.begin(reply);
+  assert.equal(retryAction(state, { send: request }), undefined);
+  assert.equal(activity.matchingSend('问题', [{ id: '1', mode: 'image' }]), undefined);
+  assert.equal(activity.matchingSend('问题', request.attachments), request);
+  activity.confirm({ ...request });
+  assert.equal(activity.send, request);
+  activity.confirm(request);
+  assert.equal(activity.send, undefined);
+  const continuation = createReply(chat, { ...resume });
+  activity.begin(continuation);
+  activity.confirm(continuation.request);
+  activity.finishReply(chat, continuation, { refreshed: false, savedFlightError: '', quotaError: '' });
+  assert.equal(retryAction(state, {}).request, continuation.request);
+  chat.messages.at(-1).continue_from = 'v2';
+  activity.loaded(chat);
+  assert.equal(activity.action, undefined);
+  assert.equal(retryAction(state, {}), undefined);
+});
+
 
 test('SSE handles every byte boundary in UTF-8, comments, multiline data and CRLF', async () => {
   const bytes = new TextEncoder().encode(': keepalive\r\nevent: delta\r\ndata: {\r\ndata: "text":"回复🙂"}\r\n\r\nevent: done\ndata: {}\n\n');
@@ -183,10 +241,50 @@ test('a retry conflict confirms only the same saved question and attachments', (
   const state = new ChatState();
   const chat = conversation([question, { ...answer, state: 'completed' }]);
   const error = generationError({ code: 'conflict', reason: 'request_already_recorded', error: '请刷新。' }, 409);
-  assert.equal(reconcileUnconfirmedReply(state, chat, send, error, true, true, false), send);
+  assert.equal(state.activity(chat.id).reconcileUnconfirmedReply(chat, send, error, true, true, false), send);
   const other = { ...send, attachments: [{ id: '11', mode: 'text' }] };
-  assert.equal(reconcileUnconfirmedReply(state, chat, other, error, true, true, false), undefined);
+  assert.equal(state.activity(chat.id).reconcileUnconfirmedReply(chat, other, error, true, true, false), undefined);
   assert.ok(state.activity(chat.id).notice);
+});
+
+test('queue rejection regenerates the saved question or retries the original draft after rollback', () => {
+  for (const chatCredentialEnabled of [false, true]) {
+    const state = new ChatState();
+    const chat = conversation();
+    state.conversations.push(chat);
+    state.activeId = chat.id;
+    const activity = state.activity(chat.id);
+    const attachments = [{ id: '11', mode: 'text' }];
+    const request = { ...send, attachments };
+    const reply = createReply(chat, request);
+    activity.begin(reply);
+    request.error = '模型任务队列已满，请稍后重试。';
+    const responseError = generationError({ code: 'unavailable', reason: 'model_queue_full', error: request.error }, 503);
+    if (!chatCredentialEnabled) {
+      chat.messages = [{ ...question, attachments }, {
+        role: 'assistant', id: '92', parent_id: '91', state: 'failed', content: '', reasoning: '',
+        error: '请求未开始生成，请重试。',
+      }];
+    }
+    activity.loaded(chat);
+    const confirmed = activity.finishReply(chat, reply, {
+      refreshed: true, chatCredentialEnabled, responseError, savedFlightError: '', quotaError: '',
+    });
+    const retry = retryAction(state, { send: activity.matchingSend(send.content, attachments), hasModel: true });
+    if (chatCredentialEnabled) {
+      assert.equal(confirmed, undefined);
+      assert.equal(retry.kind, 'request');
+      assert.equal(retry.request, request);
+      assert.equal(retry.request.requestId, send.requestId);
+      assert.deepEqual(retry.request.model, model);
+      assert.deepEqual(retry.request.attachments, [{ id: '11', mode: 'text' }]);
+    } else {
+      assert.equal(confirmed, request);
+      assert.equal(activity.send, undefined);
+      assert.equal(activity.failure, '模型任务队列已满，请稍后重试。');
+      assert.deepEqual(retry, { kind: 'regenerate', conversation: chat });
+    }
+  }
 });
 
 test('send recovery depends on the response reason, saved history and credential mode', () => {
@@ -196,7 +294,7 @@ test('send recovery depends on the response reason, saved history and credential
     if (generating) chat.active_message_id = '92';
     const activity = state.activity(chat.id);
     activity.send = { ...send };
-    reconcileUnconfirmedReply(state, chat, activity.send, error, refreshed, retry, credential);
+    state.activity(chat.id).reconcileUnconfirmedReply(chat, activity.send, error, refreshed, retry, credential);
     return activity.send?.requestId;
   }
 
@@ -228,9 +326,9 @@ test('continuation retries stop on a changed or unsupported reply, even if histo
       const state = new ChatState();
       const activity = state.activity(chat.id);
       activity.action = resume;
-      reconcileUnconfirmedReply(state, chat, resume, generationError({ code, error }, status), false, true, false);
+      state.activity(chat.id).reconcileUnconfirmedReply(chat, resume, generationError({ code, error }, status), false, true, false);
       assert.equal(activity.action, resume);
-      reconcileUnconfirmedReply(state, chat, resume, generationError({ code, reason, error }, status), false, true, false);
+      state.activity(chat.id).reconcileUnconfirmedReply(chat, resume, generationError({ code, reason, error }, status), false, true, false);
       assert.equal(activity.action, undefined);
     }
   }
@@ -245,7 +343,7 @@ test('stopping after the server completed a reply clears the stream without a fa
   reply.consume('meta', meta);
   reply.flight.stopped = true;
   chat.messages.push({ ...answer, state: 'completed' });
-  finishReply(state, chat, reply, {
+  state.activity(chat.id).finishReply(chat, reply, {
     refreshed: true, savedFlightError: '', quotaError: '', chatCredentialEnabled: false,
   });
   assert.equal(activity.flight, undefined);
@@ -259,11 +357,11 @@ test('quota rejection keeps a continuation retry only while the answer revision 
   const outcome = { refreshed: true, savedFlightError: '', quotaError: '额度不足', chatCredentialEnabled: false };
   const activity = state.activity(chat.id);
   const reply = createReply(chat, resume);
-  finishReply(state, chat, reply, outcome);
+  state.activity(chat.id).finishReply(chat, reply, outcome);
   assert.equal(activity.action, resume);
   assert.equal(activity.failure, '额度不足');
   chat.messages[1] = { ...answer, continue_from: 'v2' };
-  finishReply(state, chat, createReply(chat, resume, true), outcome);
+  state.activity(chat.id).finishReply(chat, createReply(chat, resume, true), outcome);
   assert.equal(activity.action, undefined);
 });
 
@@ -283,9 +381,9 @@ test('forget and reset cancel only the affected streams and discard stale retry 
   const b = createReply(conversation(), send).flight;
   Object.assign(state.activity(chat.id), { flight: a, action: resume });
   state.activity('43').flight = b;
-  assert.equal(state.matchingAction(chat), resume);
+  assert.equal(state.activity(chat.id).matchingAction(chat), resume);
   chat.messages[1] = { ...answer, continue_from: 'v2' };
-  assert.equal(state.matchingAction(chat), undefined);
+  assert.equal(state.activity(chat.id).matchingAction(chat), undefined);
   state.forget(chat.id);
   assert.equal(state.isCurrent(chat.id, a), false);
   assert.equal(a.controller.signal.aborted, true);

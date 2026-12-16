@@ -1,6 +1,6 @@
 #pragma once
 
-#include "http/HttpRequest.hpp"
+#include "http/HttpRouter.hpp"
 #include <llhttp.h>
 #include <string_view>
 
@@ -9,10 +9,10 @@ class HttpParser
 {
 public:
   enum class Status { NeedMore, Complete, Error };
-  static constexpr std::size_t kMaxBody = 256 * 1024;
+  static constexpr std::size_t kMaxBody = HttpRouter::DefaultBodyLimit;
   static constexpr std::size_t kMaxHeader = 16384 + 4;
 
-  HttpParser();
+  explicit HttpParser(const HttpRouter *routes = nullptr);
   HttpParser(const HttpParser &) = delete;
   HttpParser &operator=(const HttpParser &) = delete;
 
@@ -37,6 +37,7 @@ private:
   int Fail(int status, const char *message);
   Status status() const;
 
+  const HttpRouter *routes_;
   llhttp_settings_t settings_{};
   llhttp_t parser_{};
   HttpRequest request_;

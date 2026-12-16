@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace chat::detail
+namespace generation::detail
 {
 class LeaseRenewer
 {
@@ -220,4 +220,4 @@ private:
   std::thread thread_;
   bool stopping_ = false;
 };
-} // namespace chat::detail
+} // namespace generation::detail

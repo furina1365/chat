@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Config.hpp"
-#include "FileStore.hpp"
+#include "storage/FileStore.hpp"
 #include "db/MySql.hpp"
 
 #include <condition_variable>
@@ -59,7 +59,7 @@ struct SharedItem
 class Library
 {
 public:
-  Library(db::MySql &mysql, Config config, notify::Service &notifications);
+  Library(db::MySql &mysql, Config config, notify::Service &notifications, const storage::FileStore &files);
   ~Library();
 
   Page List(std::uint64_t user, const std::string &search, std::optional<std::uint64_t> before);
@@ -82,7 +82,7 @@ private:
   db::MySql &mysql_;
   const Config config_;
   notify::Service &notifications_;
-  const FileStore files_;
+  const storage::FileStore &files_;
   const std::chrono::milliseconds retention_;
   std::mutex mutex_;
   std::condition_variable ready_;

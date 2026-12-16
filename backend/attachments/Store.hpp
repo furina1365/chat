@@ -2,7 +2,7 @@
 
 #include "Types.hpp"
 #include "db/MySql.hpp"
-#include "library/FileStore.hpp"
+#include "storage/FileStore.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -14,7 +14,7 @@ namespace attachments
 class Store
 {
 public:
-  Store(db::MySql &mysql, const std::filesystem::path &library_storage);
+  Store(db::MySql &mysql, const storage::FileStore &files);
   ~Store();
 
   Item Upload(std::uint64_t user, const std::string &request, const std::string &name,
@@ -29,7 +29,7 @@ private:
   void CleanupLoop();
 
   db::MySql &mysql_;
-  library::FileStore files_;
+  const storage::FileStore &files_;
   std::mutex mutex_;
   std::condition_variable wake_;
   bool stopping_ = false;

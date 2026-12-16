@@ -1,10 +1,10 @@
-#include "core/src/ChatProgress.hpp"
+#include "generation/src/ChatProgress.hpp"
 
 #include <gtest/gtest.h>
 
 namespace
 {
-using namespace chat::detail;
+using namespace generation::detail;
 using namespace std::chrono_literals;
 
 TEST(ChatProgress, PersistsInitialWhitespaceAndFirstMeaningfulOutputBeforeBatching)
