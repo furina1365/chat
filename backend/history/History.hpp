@@ -15,6 +15,15 @@ namespace db
 
 namespace history
 {
+  struct ProgressDelta
+  {
+    std::uint64_t sequence;
+    std::size_t content_offset;
+    std::size_t reasoning_offset;
+    std::string content;
+    std::string reasoning;
+  };
+
   using AllowNewTurn = std::function<bool(const GenerationModel &, const std::string &request_digest,
                                           bool already_admitted)>;
   // 所有读写都校验用户归属；不存在和不属于该用户的记录统一返回 NotFound。
@@ -75,6 +84,8 @@ namespace history
     // sequence 防止乱序快照覆盖新内容，终态消息不能被旧进度重新置为生成中。
     // 对终态写入进度返回 Conflict，调用方应停止旧生成任务。
     Status SaveProgress(const GenerationRef &generation, const Progress &progress);
+    // 仅接受紧接上次成功保存的非空增量。序号或任一字节偏移不符（包括重复提交）返回 Conflict。
+    Status AppendProgress(const GenerationRef &generation, const ProgressDelta &delta);
     // 在生成活跃期间续期当前生成租约，不改动消息内容或 sequence。
     // 若消息已结束、租约已过期或已被其他生成接管，返回 Conflict。
     Status RenewLease(const GenerationRef &generation);
