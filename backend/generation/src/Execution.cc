@@ -112,6 +112,8 @@ void Execute(history::History &history, const quota::Ledger &quota, const histor
     }
     lease.Touch();
     if (stream) output.Started(turn);
+    auto saved_content = completion.content.size();
+    auto saved_reasoning = completion.reasoning.size();
     auto sink = [&](const std::string &text, bool reasoning) {
       (reasoning ? completion.reasoning : completion.content) += text;
       if (cancelled.Requested()) return false;
@@ -119,14 +121,17 @@ void Execute(history::History &history, const quota::Ledger &quota, const histor
       auto size = completion.content.size() + completion.reasoning.size();
       if (checkpoint.Due(now, size, text))
       {
-        auto saved = history.SaveProgress(generation,
-            {++completion.sequence, completion.content, completion.reasoning});
+        auto saved = history.AppendProgress(generation,
+            {++completion.sequence, saved_content, saved_reasoning,
+             completion.content.substr(saved_content), completion.reasoning.substr(saved_reasoning)});
         if (auto *error = std::get_if<history::Error>(&saved))
         {
           save_error = *error;
           save_fail_loc = CHAT_NOTIFY_LOC;
           return false;
         }
+        saved_content = completion.content.size();
+        saved_reasoning = completion.reasoning.size();
         lease.Touch();
         checkpoint.Saved(now, size, text);
       }

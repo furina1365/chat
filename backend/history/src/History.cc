@@ -658,6 +658,40 @@ Status History::RestoreUnstartedContinuation(const GenerationRef &generation, co
 }
 Status History::SaveProgress(const GenerationRef &generation, const Progress &progress)
 { return Guard<std::monostate>([&] { impl_->Update(generation, progress, nullptr); return std::monostate{}; }); }
+Status History::AppendProgress(const GenerationRef &generation, const ProgressDelta &delta)
+{
+  return Guard<std::monostate>([&] {
+    if (!delta.sequence || (delta.content.empty() && delta.reasoning.empty()))
+      throw Error{ErrorCode::InvalidRequest, "回复增量无效。"};
+    auto remaining = chat::kMaxAssistantTextBytes;
+    for (auto bytes : {delta.content_offset, delta.reasoning_offset, delta.content.size(), delta.reasoning.size()})
+    {
+      if (bytes > remaining) throw Error{ErrorCode::InvalidRequest, "回复内容过大。"};
+      remaining -= bytes;
+    }
+    const auto &[user, conversation, message, generation_id] = generation;
+    auto connection = db::Take(impl_->mysql.Acquire());
+    db::Take(connection.Begin());
+    auto owner = impl_->Owner(connection, user, conversation, true);
+    const auto now = db::NowMs();
+    if (!HasGenerationLease(owner, message, Time(now)))
+      throw Error{ErrorCode::Conflict, "生成已过期，请刷新后重试。"};
+    // 在持有会话锁时原子检查两段前缀的位置，无需把已保存的正文、思考读回服务端。
+    const auto updated = db::Take(connection.Execute(
+        "UPDATE messages SET content=CONCAT(content,?),reasoning=CONCAT(reasoning,?),"
+        "sequence=?,finish_reason='',updated_at=? WHERE id=? AND conversation_id=? "
+        "AND role='assistant' AND state='generating' AND CAST(generation_id AS BINARY)=? AND sequence=? "
+        "AND OCTET_LENGTH(content)=? AND OCTET_LENGTH(reasoning)=?",
+        {delta.content, delta.reasoning, delta.sequence, now, message, conversation, generation_id,
+         delta.sequence - 1, std::uint64_t(delta.content_offset), std::uint64_t(delta.reasoning_offset)}));
+    if (updated.affected_rows != 1)
+      throw Error{ErrorCode::Conflict, "回复进度已变化，请刷新后重试。"};
+    db::Take(connection.Execute("UPDATE conversations SET generation_deadline=? WHERE id=?",
+                                {now + impl_->lease_ms, conversation}));
+    db::Take(connection.Commit());
+    return std::monostate{};
+  });
+}
 Status History::RenewLease(const GenerationRef &generation)
 { return Guard<std::monostate>([&] { impl_->Renew(generation); return std::monostate{}; }); }
 Status History::Finish(const GenerationRef &generation, const Completion &completion)

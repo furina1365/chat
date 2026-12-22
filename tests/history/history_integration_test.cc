@@ -196,6 +196,36 @@ TEST_F(HistoryIntegration, OlderProgressCannotReplaceNewerSnapshotOrReopenFinish
   EXPECT_EQ(view.messages.back().finish_reason, "stop");
 }
 
+TEST_F(HistoryIntegration, AppendsOnlyToTheExpectedGenerationSequenceAndByteOffsets)
+{
+  const auto conversation = Value(history_->Create(user_, "Incremental progress")).id;
+  const auto generation = Ref(conversation, Value(history_->BeginTurn(user_, conversation, "turn", "Question", model_)));
+  Value(history_->SaveProgress(generation, {1, "", ""}));
+  const ProgressDelta first{2, 0, 0, "", "想"};
+  Value(history_->AppendProgress(generation, first));
+  ExpectError(history_->AppendProgress(generation, first), ErrorCode::Conflict);
+  ExpectError(history_->AppendProgress(generation, {4, 0, 3, "skip", ""}), ErrorCode::Conflict);
+  ExpectError(history_->AppendProgress(generation, {3, 1, 2, "wrong", ""}), ErrorCode::Conflict);
+  ExpectError(history_->AppendProgress(generation, {3, 0, 1, "", "wrong"}), ErrorCode::Conflict);
+  auto stale = generation;
+  stale.generation_id = "Turn";
+  ExpectError(history_->AppendProgress(stale, {3, 0, 3, "stale", ""}), ErrorCode::Conflict);
+  auto foreign = generation;
+  foreign.user_id = NewUser();
+  ExpectError(history_->AppendProgress(foreign, {3, 0, 3, "foreign", ""}), ErrorCode::NotFound);
+  ExpectSnapshot(generation, 2, MessageState::Generating, "", "想");
+  Value(history_->AppendProgress(generation, {3, 0, 3, "答", "法"}));
+  Value(history_->AppendProgress(generation, {4, 3, 6, "案", ""}));
+  ExpectSnapshot(generation, 4, MessageState::Generating, "答案", "想法");
+  ExpectError(history_->AppendProgress(generation, {5, 6, 6, std::string(4 * 1024 * 1024 - 11, 'x'), ""}),
+              ErrorCode::InvalidRequest);
+  ExpectError(history_->Finish(generation, {5, MessageState::Completed, "改写", "想法", "stop", ""}),
+              ErrorCode::Conflict);
+  Value(history_->Finish(generation, {5, MessageState::Completed, "答案。", "想法", "stop", ""}));
+  ExpectError(history_->AppendProgress(generation, {6, 9, 6, "late", ""}), ErrorCode::Conflict);
+  ExpectSnapshot(generation, 5, MessageState::Completed, "答案。", "想法");
+}
+
 TEST_F(HistoryIntegration, ExpiredTaskCannotWriteOrOverwriteContinuationOnTheSameReply)
 {
   const auto conversation = Value(history_->Create(user_, "Expired generation")).id;
@@ -205,6 +235,7 @@ TEST_F(HistoryIntegration, ExpiredTaskCannotWriteOrOverwriteContinuationOnTheSam
 
   // Move only this fixture's lease past its deadline without waiting on wall time.
   ASSERT_EQ(Sql("UPDATE conversations SET generation_deadline=1 WHERE id=?", {conversation}).affected_rows, 1u);
+  ExpectError(history_->AppendProgress(original, {2, 6, 8, " stale", ""}), ErrorCode::Conflict);
   ExpectError(history_->SaveProgress(original, {2, "prefix stale", "thinking"}), ErrorCode::Conflict);
   ExpectError(history_->Finish(original, {2, MessageState::Completed, "prefix stale", "thinking", "stop", ""}),
               ErrorCode::Conflict);
@@ -219,15 +250,17 @@ TEST_F(HistoryIntegration, ExpiredTaskCannotWriteOrOverwriteContinuationOnTheSam
   EXPECT_EQ(Value(history_->Get(user_, conversation)).active_message_id, original.message_id);
   ExpectSnapshot(replacement, 0, MessageState::Generating, "prefix", "thinking");
 
-  Value(history_->SaveProgress(replacement, {1, "prefix new", "thinking new"}));
+  Value(history_->SaveProgress(replacement, {1, "prefix", "thinking"}));
+  ExpectError(history_->AppendProgress(original, {2, 6, 8, " stale", ""}), ErrorCode::Conflict);
+  Value(history_->AppendProgress(replacement, {2, 6, 8, " new", " new"}));
   ExpectError(history_->SaveProgress(original, {50, "prefix stale", "thinking"}), ErrorCode::Conflict);
   ExpectError(history_->Finish(original, {51, MessageState::Completed, "prefix stale", "thinking", "stop", ""}),
               ErrorCode::Conflict);
   ExpectError(history_->RenewLease(original), ErrorCode::Conflict);
-  ExpectSnapshot(replacement, 1, MessageState::Generating, "prefix new", "thinking new");
+  ExpectSnapshot(replacement, 2, MessageState::Generating, "prefix new", "thinking new");
 
-  Value(history_->Finish(replacement, {2, MessageState::Completed, "prefix new done", "thinking new", "stop", ""}));
-  ExpectSnapshot(replacement, 2, MessageState::Completed, "prefix new done", "thinking new");
+  Value(history_->Finish(replacement, {3, MessageState::Completed, "prefix new done", "thinking new", "stop", ""}));
+  ExpectSnapshot(replacement, 3, MessageState::Completed, "prefix new done", "thinking new");
   EXPECT_EQ(Value(history_->Get(user_, conversation)).active_message_id, std::nullopt);
 }
 
