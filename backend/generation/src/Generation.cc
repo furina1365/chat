@@ -114,8 +114,8 @@ void Generation::Start(const auth::AuthContext &actor, const Command &command, s
       return detail::FinishInterrupted(history_, ref, assistant, false, *output);
     }
     lease = detail::LeaseRenewer::Track(leases_, ref, cancel, credential_enabled);
-    const auto messages = Take(history_.Context(actor.user_id, conversation, turn.user_message.id));
-    auto request = detail::BuildModelRequest(assistant, continuation != nullptr, messages,
+    auto messages = Take(history_.ModelContext(actor.user_id, conversation, turn.user_message.id));
+    auto request = detail::BuildModelRequest(assistant, continuation != nullptr, std::move(messages),
         attachments_.Load(actor.user_id, conversation, turn.user_message.attachments));
     pending.prepared = true;
 

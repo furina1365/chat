@@ -187,12 +187,16 @@ void Store::Sweep()
   storage::Lock(connection);
   const auto keys = files_.Keys();
   std::unordered_set<std::string> untracked(keys.begin(), keys.end());
-  if (!untracked.empty())
+  std::string after;
+  while (!untracked.empty())
   {
-    const auto rows = db::Take(connection.Query("SELECT storage_key FROM chat_attachments"));
+    const auto rows = db::Take(connection.Query(
+        "SELECT storage_key FROM chat_attachments WHERE storage_key>? ORDER BY storage_key LIMIT 1000", {after}));
     for (const auto &row : rows.values) untracked.erase(db::Text(row, 0));
-    for (const auto &key : untracked) files_.Remove(key);
+    if (rows.values.size() < 1000) break;
+    after = db::Text(rows.values.back(), 0);
   }
+  for (const auto &key : untracked) files_.Remove(key);
   db::Take(connection.Commit());
 }
 

@@ -1,6 +1,8 @@
 #include "ServerConfig.hpp"
+#include "attachments/Store.hpp"
 #include "common/Crypto.hpp"
 #include "db/MySql.hpp"
+#include "db/Support.hpp"
 #include "history/History.hpp"
 
 #include <gtest/gtest.h>
@@ -8,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -121,6 +124,34 @@ protected:
   UserId user_ = 0;
   const GenerationModel model_{"fixture", "test-model", "high"};
 };
+
+TEST_F(HistoryIntegration, AttachmentStartupPreservesTrackedFilesBeyondTheQueryRowLimit)
+{
+  const auto conversation = Value(history_->Create(user_, "Many attachments")).id;
+  // 2001 tracked keys, with only the first and last files present on disk.
+  Sql("INSERT INTO chat_attachments(user_id,conversation_id,name,mime_type,size_bytes,storage_key,"
+      "created_at,request_id,content_hash,extracted_text) "
+      "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<666) "
+      "SELECT ?,?,'test.txt','text/plain',1,LPAD(i*3+j,64,'0'),0,i*3+j,'hash','x' "
+      "FROM n CROSS JOIN (SELECT 1 j UNION ALL SELECT 2 UNION ALL SELECT 3) offsets",
+      {user_, conversation});
+  char path[] = "/tmp/chat-attachments-XXXXXX";
+  ASSERT_NE(::mkdtemp(path), nullptr);
+  struct Cleanup
+  {
+    const char *path;
+    ~Cleanup() { std::filesystem::remove_all(path); }
+  } cleanup{path};
+  storage::FileStore files(path, crypto::Random(16), false);
+  const auto first = std::string(63, '0') + "1";
+  const auto last = std::string(60, '0') + "2001";
+  const auto orphan = std::string(64, 'f');
+  for (const auto &key : {first, last, orphan}) files.Write(key, "x");
+  attachments::Store store(*mysql_, files);
+  EXPECT_EQ(files.Read(first, 1), "x");
+  EXPECT_EQ(files.Read(last, 1), "x");
+  EXPECT_FALSE(files.Read(orphan, 1));
+}
 
 TEST_F(HistoryIntegration, RejectsNonPositiveGenerationLeaseDurations)
 {
@@ -389,6 +420,66 @@ TEST_F(HistoryIntegration, AConversationEndingInAQuestionMustRetryThatQuestion)
   EXPECT_EQ(Value(history_->Get(user_, conversation)).current_message_id, retry.assistant_message.id);
 }
 
+TEST_F(HistoryIntegration, ModelContextKeepsAttachmentOnlyQuestionsAndFollowsTheRequestedBranch)
+{
+  const auto conversation = Value(history_->Create(user_, "Model input")).id;
+  const auto file = Sql("INSERT INTO chat_attachments(user_id,name,mime_type,size_bytes,storage_key,"
+                        "created_at,request_id,content_hash,extracted_text) "
+                        "VALUES(?,'a.txt','text/plain',1,?,?,'upload','hash','a')",
+                        {user_, crypto::Random(), db::NowMs()}).insert_id;
+  const auto turn = Value(history_->BeginTurn(user_, conversation, "first", "", model_, {},
+                                              {{file, attachments::Mode::Text}}));
+  const auto first = Value(history_->ModelContext(user_, conversation, turn.user_message.id));
+  ASSERT_EQ(first.size(), 1u);
+  EXPECT_TRUE(first.front().has_attachments);
+  EXPECT_EQ(first.front().id, turn.user_message.id);
+  Value(history_->Finish(Ref(conversation, turn), {1, MessageState::Completed, "original", "thought", "stop", ""}));
+  const auto next = Value(history_->BeginTurn(user_, conversation, "next", "follow-up", model_));
+  Value(history_->Finish(Ref(conversation, next), {1, MessageState::Completed, "done", "", "stop", ""}));
+  const auto alternate = Value(history_->Regenerate(user_, conversation, turn.user_message.id, "retry", model_));
+  Value(history_->Finish(Ref(conversation, alternate), {1, MessageState::Completed, "alternate", "", "stop", ""}));
+
+  const auto tip = next.user_message.id;
+  const auto input = Value(history_->ModelContext(user_, conversation, tip));
+  ASSERT_EQ(input.size(), 3u);
+  EXPECT_TRUE(input[0].has_attachments);
+  EXPECT_TRUE(input[0].content.empty());
+  EXPECT_EQ(input[1].role, Role::Assistant);
+  EXPECT_EQ(input[1].content, "original");
+  EXPECT_EQ(input[2].id, tip);
+  EXPECT_FALSE(input[2].has_attachments);
+  EXPECT_EQ(input[2].content, "follow-up");
+  ExpectError(history_->ModelContext(NewUser(), conversation, tip), ErrorCode::NotFound);
+  EXPECT_EQ(Value(history_->Context(user_, conversation, tip)).at(1).reasoning, "thought");
+}
+
+TEST_F(HistoryIntegration, FullContextRetainsLargeRepliesInBranchOrderAndRejectsForeignParents)
+{
+  const auto conversation = Value(history_->Create(user_, "Large branch")).id;
+  const auto other = Value(history_->Create(user_, "Other")).id;
+  const auto root = Value(history_->BeginTurn(user_, conversation, "first", "Question", model_));
+  auto tip = root.assistant_message.id;
+  // The combined reasoning exceeds the adapter's 16 MiB per-result limit.
+  for (int i = 0; i < 6; ++i)
+  {
+    const auto question = Sql("INSERT INTO messages(conversation_id,parent_id,role,state,content,reasoning,created_at,updated_at) "
+                              "VALUES(?,?,'user','completed','next','',0,0)", {conversation, tip}).insert_id;
+    tip = Sql("INSERT INTO messages(conversation_id,parent_id,role,state,content,reasoning,created_at,updated_at) "
+              "VALUES(?,?,'assistant','completed',?,REPEAT('r',3145728),0,0)",
+              {conversation, question, std::to_string(i)}).insert_id;
+  }
+  const auto context = Value(history_->Context(user_, conversation, tip));
+  ASSERT_EQ(context.size(), 14u);
+  for (int i = 0; i < 6; ++i)
+  {
+    EXPECT_EQ(context[3 + i * 2].content, std::to_string(i));
+    EXPECT_EQ(context[3 + i * 2].reasoning.size(), 3u * 1024 * 1024);
+  }
+  const auto foreign = Value(history_->BeginTurn(user_, other, "other", "Other question", model_));
+  Sql("UPDATE messages SET parent_id=? WHERE id=?", {foreign.user_message.id, tip});
+  ExpectError(history_->Context(user_, conversation, tip), ErrorCode::NotFound);
+}
+
 TEST_F(HistoryIntegration, SelectingAReplyRejectsAnOverlongBranchWithoutChangingTheCurrentTip)
 {
   const auto conversation = Value(history_->Create(user_, "Long branch")).id;
@@ -410,6 +501,8 @@ TEST_F(HistoryIntegration, SelectingAReplyRejectsAnOverlongBranchWithoutChanging
   const auto selected = Value(history_->SelectReply(user_, conversation, first.assistant_message.id));
   ASSERT_EQ(selected.messages.size(), 500u);
   EXPECT_EQ(selected.conversation.current_message_id, tip);
+  EXPECT_EQ(Value(history_->ModelContext(user_, conversation, selected.messages[199].id)).size(), 200u);
+  ExpectError(history_->ModelContext(user_, conversation, selected.messages[200].id), ErrorCode::InvalidRequest);
 
   Value(writer.Begin());
   append(append(tip, "user"), "assistant");

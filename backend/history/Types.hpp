@@ -122,6 +122,14 @@ namespace history
     bool CanContinue() const;
   };
 
+  struct ModelMessage
+  {
+    MessageId id;
+    Role role;
+    std::string content;
+    bool has_attachments;
+  };
+
   struct ConversationView
   {
     Conversation conversation;
