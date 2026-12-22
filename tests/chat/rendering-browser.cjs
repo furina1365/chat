@@ -4,6 +4,38 @@ const { chromium } = require('playwright-core');
 const [url, executablePath] = process.argv.slice(2);
 const [name, value] = process.env.CHAT_TEST_SESSION_COOKIE.split('=');
 
+function checkStreamingMarkdown() {
+  const parent = document.createElement('div');
+  const render = (source, streaming = true) => window.ChatMarkdown.renderInto(parent, source, streaming);
+  for (const marker of ['````', '~~~']) {
+    const prefix = '# Title\n\n' + marker + 'js\n';
+    const code = 'const example = "<img src=x>";\n'.repeat(160);
+    render(prefix + code);
+    if (parent.querySelector('code span, img') || parent.querySelector('code').textContent !== code)
+      throw new Error('An open long fence should display escaped, unhighlighted code');
+    const heading = parent.firstElementChild;
+    render(prefix + code + marker);
+    const highlighted = parent.querySelector('code .hljs-keyword');
+    if (!highlighted || parent.firstElementChild !== heading) throw new Error('Closing a fence must only update the code');
+    render(prefix + code + marker + '\n\nMore');
+    if (parent.querySelector('code .hljs-keyword') !== highlighted) throw new Error('Rebuilt an unchanged code block');
+    render(prefix + code, false);
+    if (!parent.querySelector('code .hljs-keyword')) throw new Error('Final render must highlight an unterminated fence');
+  }
+  render('[link][ref]\n\nText');
+  render('[link][ref]\n\nText\n\n[ref]: https://example.com');
+  if (!parent.querySelector('a')) throw new Error('A late reference must update the earlier paragraph');
+
+  const complete = document.createElement('div');
+  let source = '';
+  for (const part of ['# Title\n\n- [x] item', '\n- more\n\n> $x^2$', '\n\n|a|b|', '\n|-|-|\n|1|2|', '\n\nEnd']) {
+    source += part;
+    render(source);
+    window.ChatMarkdown.renderInto(complete, source);
+    if (parent.innerHTML !== complete.innerHTML) throw new Error('Streaming changed the structure of a Markdown block');
+  }
+}
+
 async function checkRendering(page) {
   const reply = page.locator('#messages .message-content').last();
   await reply.getByText('Rendering end marker').waitFor();
@@ -71,6 +103,7 @@ async function main() {
     await prompt.press('Enter');
     assert.equal((await posted).postDataJSON().content, 'first line\nsecond line');
     const rendered = await checkRendering(page);
+    await page.evaluate(checkStreamingMarkdown);
     await page.locator('#stop').waitFor({ state: 'hidden' });
     await page.reload();
     assert.equal(await checkRendering(page), rendered);

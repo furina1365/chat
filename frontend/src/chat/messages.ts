@@ -40,6 +40,7 @@ export type MessageView =
     message: Message;
     content: HTMLDivElement;
     bodyText?: string;
+    streaming?: boolean;
     note?: HTMLParagraphElement;
     reasoning?: ReasoningView;
     actions: HTMLDivElement;
@@ -149,12 +150,13 @@ export function createMessageRenderer(state: ChatState, attachmentDrafts: Attach
       view.details.open = isReasoningExpanded(conversation, messageId, view.details.open);
       setReasoningExpanded(conversation, messageId, view.details.open);
     }
+    const wasThinking = view.details.dataset.state === 'thinking';
     if (view.details.dataset.state !== state) view.details.dataset.state = state;
     const heading = state === 'thinking' ? '正在思考…' : state === 'interrupted' ? '思考已中断' : '思考过程';
     if (view.title.textContent !== heading) view.title.textContent = heading;
-    if (view.text !== text) {
+    if (view.text !== text || wasThinking !== (state === 'thinking')) {
       const follow = state === 'thinking' && view.details.open && isNearEnd(view.content, 40);
-      renderContent(view.content, text);
+      renderContent(view.content, text, state === 'thinking');
       view.text = text;
       if (follow) {
         if (view.content.isConnected) scrollToEnd(view.content);
@@ -277,9 +279,11 @@ export function createMessageRenderer(state: ChatState, attachmentDrafts: Attach
       parts.push(syncReasoningView(view.reasoning, message.reasoning, state, conversation, message.id));
     }
     if (hasBody || showRefusal) {
-      if (view.bodyText !== bodyText) {
-        renderContent(view.content, bodyText);
+      const streaming = message.state === 'generating';
+      if (view.bodyText !== bodyText || view.streaming !== streaming) {
+        renderContent(view.content, bodyText, streaming);
         view.bodyText = bodyText;
+        view.streaming = streaming;
       }
       parts.push(view.content);
     }
@@ -377,7 +381,7 @@ export function createMessageRenderer(state: ChatState, attachmentDrafts: Attach
       }
       if (hasBody) {
         if (view.text !== flight.text) {
-          renderContent(view.content, flight.text);
+          renderContent(view.content, flight.text, true);
           view.text = flight.text;
         }
         parts.push(view.content);

@@ -1,4 +1,4 @@
-import MarkdownIt from 'markdown-it';
+import MarkdownIt, { type Token } from 'markdown-it';
 import { tex } from '@mdit/plugin-tex';
 import katex from 'katex';
 import DOMPurify from 'dompurify';
@@ -46,11 +46,22 @@ const markdown = new MarkdownIt({
   },
 });
 
+// markdown-it 的 map 包含起止围栏，content 只有代码行。由解析结果判断，兼容列表和引用内的围栏。
+function openFence(token: Token) {
+  if (!token.map) return false;
+  let lines = !token.content || token.content.endsWith('\n') ? 0 : 1;
+  for (let i = token.content.indexOf('\n'); i !== -1; i = token.content.indexOf('\n', i + 1)) ++lines;
+  return token.map[1] - token.map[0] === lines + 1;
+}
+
 for (const rule of ['fence', 'code_block'] as const) {
   const render = markdown.renderer.rules[rule]!;
   markdown.renderer.rules[rule] = (tokens, index, options, env, self) => {
     const token = tokens[index]!;
     const widgets = (env as RenderEnv | undefined)?.widgets;
+    if (rule === 'fence' && env?.streaming && token.content.length >= 4096 && openFence(token)) {
+      return render(tokens, index, { ...options, highlight: null }, env, self);
+    }
     if (!widgets || (rule === 'fence' && token.info.trim() === 'math')) {
       return render(tokens, index, options, env, self);
     }
@@ -213,8 +224,8 @@ function enhanceCodeBlocks(fragment: DocumentFragment) {
   }
 }
 
-export function renderInto(parent: HTMLElement, source: string) {
-  const fragment = DOMPurify.sanitize(markdown.render(source), {
+function renderFragment(html: string) {
+  const fragment = DOMPurify.sanitize(html, {
     RETURN_DOM_FRAGMENT: true,
     USE_PROFILES: { html: true, mathMl: true, svg: true },
     FORBID_TAGS: ['style'],
@@ -239,5 +250,50 @@ export function renderInto(parent: HTMLElement, source: string) {
     scroll.append(table);
   }
   enhanceCodeBlocks(fragment);
-  parent.replaceChildren(fragment);
+  return fragment;
+}
+
+type StreamBatch = { until: number; key: string; end: ChildNode | null };
+const streamBatches = new WeakMap<HTMLElement, StreamBatch[]>();
+
+export function renderInto(parent: HTMLElement, source: string, streaming = false) {
+  if (!streaming) {
+    streamBatches.delete(parent);
+    parent.replaceChildren(renderFragment(markdown.render(source)));
+    return;
+  }
+
+  // 后续的引用定义等可能改变前面的解析结果。保留完整解析，按解析结果复用未变化的 DOM 前缀。
+  const env = { streaming: true };
+  const tokens = markdown.parse(source, env);
+  const batches = streamBatches.get(parent) ?? [];
+  let start = 0;
+  let keep = 0;
+  for (const batch of batches) {
+    if (batch.until > tokens.length || JSON.stringify(tokens.slice(start, batch.until)) !== batch.key) break;
+    start = batch.until;
+    ++keep;
+  }
+  batches.length = keep;
+  const end = batches.at(-1)?.end ?? null;
+  while (parent.lastChild && parent.lastChild !== end) parent.lastChild.remove();
+
+  // 最后一个顶层块通常还在增长。之前的块合并清洗和插入，避免长续写逐段调用 DOMPurify。
+  let tail = tokens.length;
+  while (tail > start) {
+    const token = tokens[--tail]!;
+    if (token.level !== 0 || token.nesting === -1) continue;
+    if (token.type === 'fence' && !openFence(token)) tail = tokens.length;
+    break;
+  }
+  if (tail > start) {
+    const stable = tokens.slice(start, tail);
+    const key = JSON.stringify(stable);
+    parent.append(renderFragment(markdown.renderer.render(stable, markdown.options, env)));
+    batches.push({ until: tail, key, end: parent.lastChild });
+  }
+  if (tail < tokens.length) {
+    parent.append(renderFragment(markdown.renderer.render(tokens.slice(tail), markdown.options, env)));
+  }
+  streamBatches.set(parent, batches);
 }
