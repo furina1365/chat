@@ -92,18 +92,23 @@ history::Message Message(history::Role role, std::string text)
   return message;
 }
 
+history::ModelMessage Input(history::Role role, std::string text)
+{
+  return {0, role, std::move(text), false};
+}
+
 TEST(ChatRequest, SendsTheContinuationPrefixButOmitsPriorFailedQuestions)
 {
   auto assistant = Message(history::Role::Assistant, "unfinished answer");
   assistant.reasoning = "unfinished thought";
   assistant.generation_model.reasoning_effort = "max";
   const auto request = BuildModelRequest(assistant, true, {
-    Message(history::Role::Assistant, "\t"),
-    Message(history::Role::User, "question"),
-    Message(history::Role::Assistant, "answer"),
-    Message(history::Role::User, "failed question"),
-    Message(history::Role::Assistant, u8" \u3000"),
-    Message(history::Role::User, "next question"),
+    Input(history::Role::Assistant, "\t"),
+    Input(history::Role::User, "question"),
+    Input(history::Role::Assistant, "answer"),
+    Input(history::Role::User, "failed question"),
+    Input(history::Role::Assistant, u8" \u3000"),
+    Input(history::Role::User, "next question"),
   });
   ASSERT_TRUE(request.prefix);
   EXPECT_EQ(request.prefix->content, "unfinished answer");
@@ -127,10 +132,10 @@ TEST(ChatRequest, SendsTheContinuationPrefixButOmitsPriorFailedQuestions)
 
 TEST(ChatRequest, EnforcesSeparateAggregateUserAndAssistantByteLimits)
 {
-  auto user = Message(history::Role::User, std::string(240 * 1024 - 1, 'u'));
-  auto assistant = Message(history::Role::Assistant, std::string(chat::kMaxAssistantTextBytes - 1, 'a'));
-  const auto last_user = Message(history::Role::User, "x");
-  const auto last_assistant = Message(history::Role::Assistant, "y");
+  auto user = Input(history::Role::User, std::string(240 * 1024 - 1, 'u'));
+  auto assistant = Input(history::Role::Assistant, std::string(chat::kMaxAssistantTextBytes - 1, 'a'));
+  const auto last_user = Input(history::Role::User, "x");
+  const auto last_assistant = Input(history::Role::Assistant, "y");
   EXPECT_EQ(BuildModelRequest({}, false, {user, assistant, last_user, last_assistant}).messages.size(), 4U);
   user.content.push_back('a');
   EXPECT_THROW(BuildModelRequest({}, false, {user, last_user}), history::Error);
@@ -142,11 +147,8 @@ TEST(ChatRequest, CountsAttachmentBodyAgainstTheTextContextAndRetainsOnlyCurrent
 {
   const attachments::Attached text{{31, "example.txt", "text/plain", 6, true}, attachments::Mode::Text};
   const attachments::Attached image{{32, "example.png", "image/png", 3, false}, attachments::Mode::Image};
-  auto original = Message(history::Role::User, "");
-  original.attachments.push_back(image);
-  auto question = Message(history::Role::User, "看图");
-  question.id = 5;
-  question.attachments = {text, image};
+  const history::ModelMessage original{4, history::Role::User, "", true};
+  const history::ModelMessage question{5, history::Role::User, "看图", true};
   auto answer = Message(history::Role::Assistant, "");
   answer.parent_id = question.id;
   const auto request = BuildModelRequest(answer, false, {original, question}, {{text, "正文"}, {image, "abc"}});
@@ -157,7 +159,7 @@ TEST(ChatRequest, CountsAttachmentBodyAgainstTheTextContextAndRetainsOnlyCurrent
   ASSERT_EQ(request.messages.back().images.size(), 1U);
   EXPECT_EQ(request.messages.back().images.front().DataUrl(), "data:image/png;base64,YWJj");
 
-  const auto long_message = Message(history::Role::User, std::string(240 * 1024 - 8, 'x'));
+  const auto long_message = Input(history::Role::User, std::string(240 * 1024 - 8, 'x'));
   EXPECT_THROW(BuildModelRequest(answer, false, {long_message, question}, {{text, "正文"}}), history::Error);
 }
 

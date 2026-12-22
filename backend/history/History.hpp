@@ -45,9 +45,12 @@ namespace history
     Result<MessagePage> ListMessages(UserId user_id, ConversationId conversation_id,
                                      std::size_t limit = 200,
                                      std::optional<MessageId> before = std::nullopt);
-    // 沿 parent_id 读取指定消息的上下文链，按发送顺序返回可用于模型的消息。
+    // 沿 parent_id 读取指定消息的上下文链，按发送顺序返回完整历史。
     Result<std::vector<Message>> Context(UserId user_id, ConversationId conversation_id,
                                          MessageId last_message_id, std::size_t limit = 200);
+    // 模型输入只需要正文和附件标记。续写前缀由当前 Turn 单独提供。
+    Result<std::vector<ModelMessage>> ModelContext(UserId user_id, ConversationId conversation_id,
+                                                   MessageId last_message_id);
 
     // 一个短事务保存用户消息和生成中的助手占位；request_id 用于幂等重试。
     // 同一 request_id 携带不同内容返回 Conflict。allow_new 仅在新请求将保存时执行。

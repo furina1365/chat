@@ -4,6 +4,7 @@
 #include "common/Crypto.hpp"
 #include <algorithm>
 #include <set>
+#include <unordered_map>
 
 namespace history
 {
@@ -11,6 +12,66 @@ using namespace detail;
 namespace
 {
 const std::string message_columns = "id,conversation_id,parent_id,role,state,content,reasoning,finish_reason,error,created_at,updated_at,generation_id,model_provider,model_name,reasoning_effort,reasoning_prefix_unsupported,sequence";
+
+const std::string model_columns =
+    "id,role,content,EXISTS(SELECT 1 FROM chat_message_attachments WHERE message_id=messages.id)";
+
+ModelMessage ReadModelMessage(Row &row)
+{
+  return {db::Number(row, 0), db::Text(row, 1) == "user" ? Role::User : Role::Assistant,
+          std::move(row[2].value()), db::Number(row, 3) != 0};
+}
+
+// 递归表只存路径和大小，避免把大段正文和思考过程复制进临时表。
+template<class T, class Decode>
+std::vector<T> ReadChain(db::MySql::Connection &connection, ConversationId conversation, MessageId last,
+                         std::size_t limit, const std::string &columns, const std::string &bytes, Decode decode)
+{
+  const auto path = db::Take(connection.Query(
+      "WITH RECURSIVE chain AS ("
+      "SELECT id,parent_id,1 AS depth," + bytes + " AS payload FROM messages WHERE conversation_id=? AND id=? "
+      "UNION ALL "
+      "SELECT m.id,m.parent_id,c.depth+1," + bytes + " FROM chain c JOIN messages m ON m.id=c.parent_id "
+      "WHERE m.conversation_id=? AND c.depth<?) "
+      "SELECT id,parent_id,payload FROM chain ORDER BY depth DESC",
+      {conversation, last, conversation, static_cast<std::uint64_t>(limit)}));
+  if (path.values.empty()) throw Error{ErrorCode::NotFound, "消息不存在。"};
+  if (path.values.front()[1])
+  {
+    // 到达深度上限仍有父节点（包括环），或链在本对话内断开。
+    if (path.values.size() == limit)
+      throw Error{ErrorCode::InvalidRequest, "对话过长，请新建对话继续。"};
+    throw Error{ErrorCode::NotFound, "消息不存在。"};
+  }
+
+  std::vector<T> messages(path.values.size());
+  for (std::size_t next = 0; next < path.values.size();)
+  {
+    // 每批为其他字段留出余量，避免超过 MySQL 适配层的 16 MiB 结果限制。
+    constexpr std::size_t batch_bytes = 15 * 1024 * 1024;
+    std::size_t size = 0;
+    std::unordered_map<MessageId, std::size_t> positions;
+    db::SqlParams params{conversation};
+    std::string placeholders;
+    while (next < path.values.size())
+    {
+      const auto &node = path.values[next];
+      const auto payload = db::Number(node, 2);
+      if (!positions.empty() && size + payload > batch_bytes) break;
+      size += payload;
+      const auto id = db::Number(node, 0);
+      positions.emplace(id, next++);
+      params.emplace_back(id);
+      placeholders += placeholders.empty() ? "?" : ",?";
+    }
+    auto rows = db::Take(connection.Query(
+        "SELECT " + columns + " FROM messages WHERE conversation_id=? AND id IN (" + placeholders + ")", params));
+    if (rows.values.size() != positions.size()) throw Error{ErrorCode::NotFound, "消息不存在。"};
+    for (auto &row : rows.values)
+      messages[positions.at(db::Number(row, 0))] = decode(row);
+  }
+  return messages;
+}
 
 void PopulateAttachments(db::MySql::Connection &connection, std::vector<Message> &messages)
 {
@@ -80,17 +141,9 @@ struct History::Impl
   }
   std::vector<Message> Context(db::MySql::Connection &connection, ConversationId conversation, MessageId last, std::size_t limit)
   {
-    std::vector<Message> messages;
-    std::set<MessageId> seen;
-    for (std::optional<MessageId> id = last; id;)
-    {
-      if (messages.size() >= limit || !seen.insert(*id).second)
-        throw Error{ErrorCode::InvalidRequest, "对话过长，请新建对话继续。"};
-      auto message = Read(connection, conversation, *id);
-      id = message.parent_id;
-      messages.push_back(std::move(message));
-    }
-    std::reverse(messages.begin(), messages.end());
+    auto messages = ReadChain<Message>(connection, conversation, last, limit, message_columns,
+        "OCTET_LENGTH(content)+OCTET_LENGTH(reasoning)+IFNULL(OCTET_LENGTH(model_provider),0)"
+        "+IFNULL(OCTET_LENGTH(model_name),0)+OCTET_LENGTH(error)", ReadMessage);
     PopulateAttachments(connection, messages);
     return messages;
   }
@@ -546,8 +599,32 @@ Result<std::vector<Message>> History::Context(UserId user, ConversationId conver
   return Guard<std::vector<Message>>([&] {
     ValidatePageLimit(limit, 500);
     auto connection = db::Take(impl_->mysql.Acquire());
+    // 生成中的回复可能继续增长，路径大小和正文应来自同一快照。
+    db::Take(connection.Begin());
     impl_->Owner(connection, user, conversation);
-    return impl_->Context(connection, conversation, last, limit);
+    auto messages = impl_->Context(connection, conversation, last, limit);
+    db::Take(connection.Commit());
+    return messages;
+  });
+}
+Result<std::vector<ModelMessage>> History::ModelContext(UserId user, ConversationId conversation, MessageId last)
+{
+  return Guard<std::vector<ModelMessage>>([&] {
+    auto connection = db::Take(impl_->mysql.Acquire());
+    // 首轮只需读取当前问题，在同一条查询中校验归属。
+    auto rows = db::Take(connection.Query(
+        "SELECT " + model_columns + ",parent_id FROM messages WHERE conversation_id=? AND id=? "
+        "AND EXISTS(SELECT 1 FROM conversations WHERE id=messages.conversation_id AND user_id=?)",
+        {conversation, last, user}));
+    if (rows.values.empty()) throw Error{ErrorCode::NotFound, "消息不存在。"};
+    auto &question = rows.values.front();
+    std::vector<ModelMessage> messages;
+    constexpr std::size_t limit = 200;
+    if (const auto parent = OptionalId(question, 4))
+      messages = ReadChain<ModelMessage>(connection, conversation, *parent, limit - 1,
+                                         model_columns, "OCTET_LENGTH(content)", ReadModelMessage);
+    messages.push_back(ReadModelMessage(question));
+    return messages;
   });
 }
 Result<Turn> History::BeginTurn(UserId user, ConversationId conversation, const std::string &request,

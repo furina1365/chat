@@ -21,7 +21,7 @@ const ai::ModelClient *PrefixClient(const ai::ModelManager &models, const histor
 }
 
 ai::ChatRequest BuildModelRequest(const history::Message &assistant, bool continuing,
-                                 const std::vector<history::Message> &context,
+                                 std::vector<history::ModelMessage> context,
                                  const std::vector<attachments::Input> &files)
 {
   ai::ChatRequest request;
@@ -31,16 +31,16 @@ ai::ChatRequest BuildModelRequest(const history::Message &assistant, bool contin
     request.reasoning_effort = effort == "max" ? ai::ReasoningEffort::Max : ai::ReasoningEffort::High;
   constexpr std::size_t max_user_context_bytes = 240 * 1024;
   std::size_t user_bytes = 0, assistant_bytes = 0;
-  for (const auto &message : context)
+  for (auto &message : context)
   {
-    auto content = message.content;
-    if (!message.attachments.empty() && !chat::HasMeaningfulText(content))
+    auto &content = message.content;
+    if (message.has_attachments && !chat::HasMeaningfulText(content))
       content = message.id == assistant.parent_id ? "请阅读并概述这些附件的主要内容。" : "（用户发送了附件）";
     if (message.role == history::Role::User) user_bytes += content.size();
-    else assistant_bytes += message.content.size();
+    else assistant_bytes += content.size();
     if (user_bytes > max_user_context_bytes || assistant_bytes > chat::kMaxAssistantTextBytes)
       throw history::Error{history::ErrorCode::InvalidRequest, "对话过长，请新建对话。"};
-    if (message.role == history::Role::Assistant && !chat::HasMeaningfulText(message.content))
+    if (message.role == history::Role::Assistant && !chat::HasMeaningfulText(content))
     {
       if (!request.messages.empty()) request.messages.pop_back();
       continue;
