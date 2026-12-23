@@ -8,7 +8,9 @@
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -74,6 +76,7 @@ namespace ai
       std::optional<Clock::time_point> idle_deadline;
       bool idle_timed_out = false;
       bool upstream_called = false;
+      bool request_started = false;
 
       Transfer(const ModelConfig &settings, const CancelToken &token, const TextSink *callback,
                const TextSink *reasoning_callback, std::size_t text_budget)
@@ -119,6 +122,7 @@ namespace ai
           t.failure = Failure(ErrorCode::Cancelled, "生成已停止。", CHAT_NOTIFY_LOC);
           return 0;
         }
+        if (t.terminal) return 0;
         if (t.sink && t.config.stream_idle_timeout && length)
           t.idle_deadline = Clock::now() + *t.config.stream_idle_timeout;
         const bool success = t.http_status >= 200 && t.http_status < 300;
@@ -157,6 +161,10 @@ namespace ai
           t.failure = Failure(ErrorCode::ResourceLimit, "模型 SSE 流超过大小限制。", CHAT_NOTIFY_LOC);
           return 0;
         }
+        // 正常终止事件也会让解析器停止。接收这次回调，让 libcurl 有机会
+        // 同时读完 HTTP 分帧，否则写回调报错会丢弃可复用的连接。
+        if (status == SseParser::Status::Stopped && t.terminal && !t.failure)
+          return length;
         return status == SseParser::Status::Ok ? length : 0;
       }
       catch (...)
@@ -165,9 +173,18 @@ namespace ai
         return 0;
       }
     }
-    int Progress(void *context, curl_off_t, curl_off_t, curl_off_t, curl_off_t) noexcept
+    int BeforeRequest(void *context, char *, char *, int, int) noexcept
+    {
+      // 复用连接在返回响应头之前断开时，libcurl 可能自动重发 POST。
+      // 上游可能已经开始计费，不能把同一次生成再提交一次。
+      auto &t = *static_cast<Transfer *>(context);
+      return std::exchange(t.request_started, true) ? CURL_PREREQFUNC_ABORT : CURL_PREREQFUNC_OK;
+    }
+
+    int Progress(void *context, curl_off_t, curl_off_t, curl_off_t, curl_off_t uploaded) noexcept
     {
       auto &t = *static_cast<Transfer *>(context);
+      if (uploaded > 0) t.upstream_called = true;
       return t.cancel.Requested() ? 1 : 0;
     }
 
@@ -178,10 +195,9 @@ namespace ai
       return pretransfer > 0;
     }
 
-    CURLcode Perform(CURL *curl, Transfer &transfer)
+    CURLcode Perform(CURLM *multi, CURL *curl, Transfer &transfer)
     {
-      auto multi = std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)>(curl_multi_init(), curl_multi_cleanup);
-      if (!multi || curl_multi_add_handle(multi.get(), curl) != CURLM_OK)
+      if (!multi || curl_multi_add_handle(multi, curl) != CURLM_OK)
         return CURLE_FAILED_INIT;
 
       constexpr std::chrono::milliseconds cancel_poll{50};
@@ -194,16 +210,18 @@ namespace ai
           break;
         }
         int running = 0;
-        if (curl_multi_perform(multi.get(), &running) != CURLM_OK)
+        if (curl_multi_perform(multi, &running) != CURLM_OK)
           break;
         if (!running)
         {
           int pending = 0;
-          auto *message = curl_multi_info_read(multi.get(), &pending);
-          if (message && message->msg == CURLMSG_DONE)
+          auto *message = curl_multi_info_read(multi, &pending);
+          if (message && message->msg == CURLMSG_DONE && message->easy_handle == curl)
             result = message->data.result;
           break;
         }
+        // 上游可能只发 SSE 终止事件而不结束 HTTP 响应。不要为复用连接继续等待。
+        if (transfer.terminal) break;
         auto poll = cancel_poll;
         if (transfer.sink && transfer.config.stream_idle_timeout)
         {
@@ -223,14 +241,42 @@ namespace ai
             poll = std::min(poll, std::chrono::ceil<std::chrono::milliseconds>(remaining));
           }
         }
-        if (curl_multi_poll(multi.get(), nullptr, 0, static_cast<int>(poll.count()), nullptr) != CURLM_OK)
+        if (curl_multi_poll(multi, nullptr, 0, static_cast<int>(poll.count()), nullptr) != CURLM_OK)
           break;
       }
-      curl_multi_remove_handle(multi.get(), curl);
+      if (curl_multi_remove_handle(multi, curl) != CURLM_OK) return CURLE_FAILED_INIT;
       return result;
     }
 
   } // namespace
+
+  // 同一客户端的连续请求可能由不同工作线程执行。每次调用独占一个 multi，
+  // 只在取还空闲连接时加锁，空闲缓存用完时并发调用仍可直接建连。
+  struct ModelClient::Connections
+  {
+    struct Cleanup { void operator()(CURLM *multi) const { curl_multi_cleanup(multi); } };
+    using Handle = std::unique_ptr<CURLM, Cleanup>;
+    std::mutex mutex;
+    std::array<Handle, 4> idle;
+    std::size_t count = 0;
+
+    Handle Take()
+    {
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (count) return std::move(idle[--count]);
+      }
+      return Handle(curl_multi_init());
+    }
+
+    void Put(Handle handle)
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (count < idle.size()) idle[count++] = std::move(handle);
+    }
+  };
+
+  ModelClient::~ModelClient() = default;
 
   bool ModelClient::SupportsReasoningEffort() const
   {
@@ -333,13 +379,21 @@ namespace ai
       curl_easy_setopt(curl.get(), CURLOPT_XFERINFOFUNCTION, Progress);
       curl_easy_setopt(curl.get(), CURLOPT_XFERINFODATA, &transfer);
       curl_easy_setopt(curl.get(), CURLOPT_PROTOCOLS_STR, "http,https");
-      auto code = Perform(curl.get(), transfer);
+      if (curl_easy_setopt(curl.get(), CURLOPT_PREREQFUNCTION, BeforeRequest) != CURLE_OK ||
+          curl_easy_setopt(curl.get(), CURLOPT_PREREQDATA, &transfer) != CURLE_OK)
+        return Failure(ErrorCode::Internal, "无法配置模型请求。", CHAT_NOTIFY_LOC);
+      auto multi = connections_->Take();
+      auto code = Perform(multi.get(), curl.get(), transfer);
+      if (code == CURLE_OK)
+        connections_->Put(std::move(multi));
+      else if (transfer.terminal)
+        code = CURLE_OK; // 模型已正常结束，未收完的 HTTP 连接随 multi 释放。
       long status = 0;
       curl_off_t uploaded = 0;
       curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
       curl_easy_getinfo(curl.get(), CURLINFO_SIZE_UPLOAD_T, &uploaded);
       // A connection attempt alone does not establish that the generation was sent.
-      transfer.upstream_called = status >= 200 || uploaded > 0;
+      transfer.upstream_called = transfer.upstream_called || status >= 200 || uploaded > 0;
       Json body;
       if (!transfer.body.empty())
       {
@@ -381,7 +435,7 @@ namespace ai
       }
       if (transfer.failure)
         return with_accounting(std::move(*transfer.failure));
-      if (code != CURLE_OK && !(sink && transfer.terminal && code == CURLE_WRITE_ERROR))
+      if (code != CURLE_OK)
       {
         if (code == CURLE_OPERATION_TIMEDOUT)
           return with_accounting(Failure(ErrorCode::Timeout, "模型请求超时，请重试。", CHAT_NOTIFY_LOC));
@@ -428,7 +482,7 @@ namespace ai
   }
 
   ModelClient::ModelClient(ModelConfig config, std::string api_key)
-      : config_(std::move(config)), api_key_(std::move(api_key))
+      : config_(std::move(config)), api_key_(std::move(api_key)), connections_(std::make_unique<Connections>())
   {
     InitCurl();
   }
