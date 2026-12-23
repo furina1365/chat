@@ -33,11 +33,15 @@ struct HttpReply
   std::string content_type = "application/json";
 };
 
-// Exchanges one request on an ephemeral loopback port. All I/O is bounded.
+// Accepts one connection on an ephemeral loopback port. All I/O is bounded.
 class LoopbackHttp
 {
 public:
-  struct RawResponse {};
+  struct RawResponse
+  {
+    std::size_t requests = 1;
+    bool drop_last_response = false;
+  };
 
   explicit LoopbackHttp(const HttpReply &reply, std::function<void()> before_response = {})
       : LoopbackHttp(RawResponse{}, "HTTP/1.1 " + std::to_string(reply.status) + " OK\r\n"
@@ -45,7 +49,7 @@ public:
                      "Content-Length: " + std::to_string(reply.body.size()) + "\r\n"
                      "Connection: close\r\n\r\n" + reply.body, std::move(before_response)) {}
 
-  LoopbackHttp(RawResponse, std::string wire_response, std::function<void()> before_response = {})
+  LoopbackHttp(RawResponse raw, std::string wire_response, std::function<void()> before_response = {})
   {
     if (listener_.get() < 0)
       throw std::runtime_error("could not create loopback socket");
@@ -61,11 +65,11 @@ public:
 
     port_ = ntohs(address.sin_port);
     request_ = received_.get_future();
-    worker_ = std::thread([this, wire_response = std::move(wire_response),
+    worker_ = std::thread([this, raw, wire_response = std::move(wire_response),
                           before_response = std::move(before_response)] {
       try
       {
-        Serve(wire_response, before_response);
+        Serve(raw, wire_response, before_response);
       }
       catch (...)
       {
@@ -153,7 +157,7 @@ private:
     return {std::move(headers), bytes.substr(start, length)};
   }
 
-  void Serve(std::string_view response, const std::function<void()> &before_response)
+  void Serve(RawResponse raw, std::string_view response, const std::function<void()> &before_response)
   {
     pollfd descriptor{listener_.get(), POLLIN, 0};
     if (poll(&descriptor, 1, 4000) <= 0)
@@ -166,15 +170,21 @@ private:
         setsockopt(peer.get(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0)
       throw std::runtime_error("could not configure loopback request deadline");
 
-    auto request = ReadRequest(peer.get());
-    if (before_response)
-      before_response();
-    while (!response.empty())
+    CapturedRequest request;
+    for (std::size_t i = 0; i < raw.requests; ++i)
     {
-      const auto sent = send(peer.get(), response.data(), response.size(), MSG_NOSIGNAL);
-      if (sent <= 0)
-        break;  // The client may stop reading when it receives a terminal event.
-      response.remove_prefix(static_cast<std::size_t>(sent));
+      request = ReadRequest(peer.get());
+      if (raw.drop_last_response && i + 1 == raw.requests) break;
+      if (before_response)
+        before_response();
+      auto remaining = response;
+      while (!remaining.empty())
+      {
+        const auto sent = send(peer.get(), remaining.data(), remaining.size(), MSG_NOSIGNAL);
+        if (sent <= 0)
+          break;  // The client may stop reading when it receives a terminal event.
+        remaining.remove_prefix(static_cast<std::size_t>(sent));
+      }
     }
     received_.set_value(std::move(request));
   }

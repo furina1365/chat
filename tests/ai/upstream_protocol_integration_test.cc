@@ -75,6 +75,72 @@ void ExpectError(const Result<ChatResponse> &result, ErrorCode code, int http_st
   EXPECT_EQ(error->message.find("private-upstream-detail"), std::string::npos);
 }
 
+TEST(UpstreamProtocolTest, ReusesOneConnectionAcrossWorkersWithFreshRequestBodies)
+{
+  const std::string body = R"({"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]})";
+  LoopbackHttp upstream(LoopbackHttp::RawResponse{2}, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+      "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+  const ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
+  ASSERT_TRUE(std::holds_alternative<ChatResponse>(client.Generate(Prompt(), nullptr)));
+  auto second = std::async(std::launch::async, [&] {
+    auto request = Prompt();
+    request.messages.back().content = "second";
+    return client.Generate(request, nullptr);
+  });
+  ASSERT_TRUE(std::holds_alternative<ChatResponse>(second.get()));
+  const auto sent = Json::parse(upstream.Request().body);
+  EXPECT_EQ(sent.at("messages").back().at("content"), "second");
+}
+
+TEST(UpstreamProtocolTest, DoesNotResubmitAfterUpstreamReadsPostAndDisconnects)
+{
+  const auto body = Sse({R"({"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]})", "[DONE]"});
+  LoopbackHttp upstream(LoopbackHttp::RawResponse{2, true}, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+      "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+  const ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
+  std::string text;
+  ASSERT_TRUE(std::holds_alternative<ChatResponse>(client.Stream(Prompt(), SaveTo(text), nullptr)));
+  auto request = Prompt();
+  request.messages.back().content = "once";
+  // A replay on a new connection would time out: the fixture only serves one socket.
+  ExpectError(client.Stream(request, SaveTo(text), nullptr), ErrorCode::Transport);
+  const auto sent = Json::parse(upstream.Request().body);
+  EXPECT_EQ(sent.at("messages").back().at("content"), "once");
+  EXPECT_EQ(text, "ok");
+}
+
+TEST(UpstreamProtocolTest, ReusesConnectionAfterCompleteChunkedStreams)
+{
+  const auto body = Sse({R"({"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]})", "[DONE]"});
+  std::ostringstream wire;
+  wire << "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+       << std::hex << body.size() << "\r\n" << body << "\r\n0\r\n\r\n";
+  LoopbackHttp upstream(LoopbackHttp::RawResponse{2}, wire.str());
+  const ChatCompletionsClient client(Config(upstream, Api::OpenAICompletions), "test-key");
+  for (int i = 0; i < 2; ++i)
+  {
+    std::string text;
+    ASSERT_TRUE(std::holds_alternative<ChatResponse>(client.Stream(Prompt(), SaveTo(text), nullptr)));
+    EXPECT_EQ(text, "ok");
+  }
+}
+
+TEST(UpstreamProtocolTest, TerminalEventDoesNotWaitForMissingHttpTerminator)
+{
+  const auto body = Sse({R"({"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]})", "[DONE]"});
+  // Keep the socket open waiting for another request without sending the final chunk.
+  std::ostringstream wire;
+  wire << "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+       << std::hex << body.size() << "\r\n" << body << "\r\n";
+  LoopbackHttp upstream(LoopbackHttp::RawResponse{2}, wire.str());
+  auto config = Config(upstream, Api::OpenAICompletions);
+  config.stream_idle_timeout = 300ms;
+  const ChatCompletionsClient client(config, "test-key");
+  std::string text;
+  ASSERT_TRUE(std::holds_alternative<ChatResponse>(client.Stream(Prompt(), SaveTo(text), nullptr)));
+  EXPECT_EQ(text, "ok");
+}
+
 TEST(UpstreamProtocolTest, ChatCompletionsSendsHistoryAndSeparatesThinkingFromReply)
 {
   LoopbackHttp upstream({R"({"choices":[{"index":0,"finish_reason":"length","message":{

@@ -11,7 +11,7 @@ namespace ai
   class ModelClient
   {
   public:
-    virtual ~ModelClient() = default;
+    virtual ~ModelClient();
     ModelClient(const ModelClient &) = delete;
     ModelClient &operator=(const ModelClient &) = delete;
 
@@ -52,6 +52,8 @@ namespace ai
     Result<ChatResponse> Call(const ChatRequest &request, const TextSink *sink,
                               const CancelToken &cancel, const TextSink *reasoning_sink = nullptr) const;
     const std::string api_key_;
+    struct Connections;
+    const std::unique_ptr<Connections> connections_;
   };
 
 } // namespace ai
