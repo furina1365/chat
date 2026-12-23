@@ -8,6 +8,12 @@ scripts:
   - type: afterResponse
     code: |-
       pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("完整历史提供同步标识", () => {
+        const b = pm.response.json();
+        pm.expect(b).not.to.have.property("retained");
+        pm.expect(b.sync_token).to.match(/^[0-9a-f]{64}\.[0-9a-f]{64}$/);
+        pm.variables.set("first_sync", b.sync_token);
+      });
       pm.test("历史发送时间与生成响应一致", () => {
         const { messages } = pm.response.json();
         pm.expect(messages[0].created_at).to.eql(JSON.parse(pm.variables.get("first_reply")).user_created_at);

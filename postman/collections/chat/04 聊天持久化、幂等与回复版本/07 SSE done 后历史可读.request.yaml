@@ -1,6 +1,6 @@
 $kind: http-request
 id: 45d204b9-0d20-4486-b2d8-d64a602816a5
-url: "{{base_url}}/api/conversation?id={{conversation_id}}"
+url: "{{base_url}}/api/conversation?id={{conversation_id}}&sync={{first_sync}}"
 method: GET
 headers:
   Cookie: "{{cookie_a}}"
@@ -12,7 +12,17 @@ scripts:
         const { messages } = pm.response.json();
         pm.expect(messages[messages.length - 2].created_at).to.eql(Number(pm.variables.get("last_stream_created_at")));
       });
-      pm.test("流式内容持久化", () => { const b=pm.response.json(),last=b.messages[b.messages.length-1]; pm.expect(b.messages).to.have.lengthOf(6); pm.expect(last.id).to.eql(pm.variables.get("last_stream_id")); pm.expect(last.content).to.eql(pm.variables.get("last_stream_text")); pm.expect(last.state).to.eql("completed"); });
+      pm.test("增量包含新生成的两轮且与原分支相连", () => {
+        const b = pm.response.json();
+        pm.expect(b.retained).to.eql(2);
+        pm.expect(b.messages).to.have.lengthOf(4);
+        pm.expect(b.messages[0].parent_id).to.eql(JSON.parse(pm.variables.get("first_reply")).assistant_message_id);
+        const last = b.messages[b.messages.length - 1];
+        pm.expect(last.id).to.eql(pm.variables.get("last_stream_id"));
+        pm.expect(last.content).to.eql(pm.variables.get("last_stream_text"));
+        pm.expect(last.state).to.eql("completed");
+        pm.variables.set("latest_sync", b.sync_token);
+      });
     language: text/javascript
 settings:
   disableCookies: true

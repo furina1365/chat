@@ -17,6 +17,11 @@ scripts:
   - type: afterResponse
     code: |-
       pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("切换分支返回完整快照和新同步标识", () => {
+        const b = pm.response.json();
+        pm.expect(b).not.to.have.property("retained");
+        pm.expect(b.sync_token).to.be.a("string").and.not.eql(pm.variables.get("latest_sync"));
+      });
       pm.test("恢复分支保留原消息时间", () => {
         pm.expect(pm.response.json().messages[0].created_at)
           .to.eql(JSON.parse(pm.variables.get("first_reply")).user_created_at);

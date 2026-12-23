@@ -5,6 +5,7 @@ import { createClient } from '../src/client';
 import { createDrafts } from '../src/chat/drafts';
 import { readEvents } from '../src/chat/events';
 import { createHistoryPages } from '../src/chat/history-pages';
+import { readHistory } from '../src/chat/history-sync';
 import { createReply, preservePartialReply } from '../src/chat/reply';
 import { withinContextLimit } from '../src/chat/request';
 import { ChatState } from '../src/chat/state';
@@ -77,6 +78,56 @@ const done = { assistant_message_id: '92', finish_reason: 'stop' };
 const question = { role: 'user', id: '91', parent_id: null, content: '问题' };
 const answer = { role: 'assistant', id: '92', parent_id: '91', content: '前文', reasoning: '想', continue_from: 'v1' };
 const resume = { requestId: 'r2', answerId: '92', revision: 'v1', error: '' };
+
+test('incremental history merges against the confirmed snapshot and retires a former continuation', async () => {
+  const chat = conversation([question, answer]);
+  const snapshot = { token: 'first', messages: chat.messages.slice() };
+  const next = { ...question, id: '93', parent_id: '92' };
+  const reply = { ...answer, id: '94', parent_id: '93' };
+  chat.messages.push(next, { ...reply, content: '本地流式内容' });
+  const result = await readHistory(async path => {
+    assert.equal(path, '/api/conversation?id=42&sync=first');
+    return { conversation: { current_message_id: '94' }, retained: 2, messages: [next, reply], sync_token: 'next' };
+  }, chat.id, snapshot, () => true);
+  assert.equal(result.messages[0], question);
+  assert.equal(result.messages[1].continue_from, undefined);
+  assert.equal(snapshot.messages[1].continue_from, 'v1');
+  assert.deepEqual(result.messages.slice(2), [next, reply]);
+  assert.equal(result.sync_token, 'next');
+});
+
+test('polling preserves unchanged messages and replaces a continued reply with the same ID', async () => {
+  const snapshot = { token: 'first', messages: [question, answer] };
+  const data = { conversation: { current_message_id: '92' }, sync_token: 'next' };
+  const read = delta => readHistory(async () => ({ ...data, ...delta }), '42', snapshot, () => true);
+  const idle = await read({ retained: 2, messages: [] });
+  assert.equal(idle.messages[1], answer);
+  const continued = { ...answer, content: '前文续写', continue_from: 'v2' };
+  const changed = await read({ retained: 1, messages: [continued] });
+  assert.deepEqual(changed.messages, [question, continued]);
+  const switched = await read({ messages: [question, { ...answer, id: '95' }] });
+  assert.equal(switched.messages[1].id, '95');
+});
+
+test('invalid prefixes and old servers fall back once, stale responses and auth errors do not', async () => {
+  const snapshot = { token: 'old', messages: [question, answer] };
+  const full = { conversation: { current_message_id: '92' }, messages: [question, answer] };
+  for (const invalid of [{ retained: 3, messages: [] }, { retained: 1, messages: [question] },
+    { ...full, retained: 1, messages: [] }, new ApiError('旧服务', 'invalid_request', 400)]) {
+    const requests = [];
+    const result = await readHistory(async path => {
+      requests.push(path);
+      if (requests.length > 1) return full;
+      if (invalid instanceof Error) throw invalid;
+      return invalid;
+    }, '42', snapshot, () => true);
+    assert.deepEqual(requests, ['/api/conversation?id=42&sync=old', '/api/conversation?id=42']);
+    assert.equal(result, full);
+  }
+  assert.equal(await readHistory(async () => full, '42', snapshot, () => false), undefined);
+  await assert.rejects(readHistory(async () => { throw new ApiError('登录失效', 'unauthenticated', 401); },
+    '42', snapshot, () => true), { status: 401 });
+});
 
 test('retry chooses the same original, draft, refresh or regeneration action for each state', () => {
   const state = new ChatState();

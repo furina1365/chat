@@ -21,6 +21,8 @@ scripts:
       pm.expect(last.model).to.eql(pm.variables.get("test_model"));
       pm.expect(last.reasoning_effort).to.eql("max");
       pm.expect(last.continue_from).to.be.a("string").and.not.empty;
+      pm.variables.set("cutoff_sync", body.sync_token);
+      pm.variables.set("cutoff_prefix", body.messages.length - 1);
       pm.variables.set("continue_from", last.continue_from);
     });
 settings:

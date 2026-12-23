@@ -1,9 +1,10 @@
 import type { Client } from '../client';
 import { $ } from '../dom';
 import { ApiError, errorCode, errorMessage } from '../errors';
-import type { Conversation, GetResponses, Message } from '../types';
+import type { Conversation, ConversationView, Message } from '../types';
 import type { Drafts } from './drafts';
 import { createHistoryPages } from './history-pages';
+import { readHistory, type HistorySnapshot } from './history-sync';
 import { latestAssistantModel } from './models';
 import type { ChatState } from './state';
 import { isGenerating } from './activity';
@@ -23,6 +24,7 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
   const pages = createHistoryPages(client, state, view);
   const polling = new Map<string, number>();
 
+  const snapshots = new WeakMap<Conversation, HistorySnapshot>();
   const latestRefresh = new WeakMap<Conversation, object>();
 
   async function refreshRecentOrder() {
@@ -45,20 +47,22 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
   async function refreshConversation(conversation: Conversation) {
     const refresh = {};
     latestRefresh.set(conversation, refresh);
+    const current = () => latestRefresh.get(conversation) === refresh && state.conversations.includes(conversation);
     try {
-      const data = await api(`/api/conversation?id=${conversation.id}`);
-      if (latestRefresh.get(conversation) === refresh && state.conversations.includes(conversation)) {
+      const data = await readHistory(api, conversation.id, snapshots.get(conversation), current);
+      if (data && current()) {
         applyConversation(conversation, data);
         return true;
       }
     } catch (error) {
-      if (latestRefresh.get(conversation) === refresh && state.conversations.includes(conversation)) throw error;
+      if (current()) throw error;
     }
   }
 
-  function updateConversationMessages(conversation: Conversation, messages: Message[]) {
-    const previous = new Map(conversation.messages.map((message) => [message.id, message]));
-    conversation.messages = messages.map((message) => {
+  function updateConversationMessages(conversation: Conversation, messages: Message[], retained: number) {
+    const previous = new Map(conversation.messages.slice(retained).map((message) => [message.id, message]));
+    conversation.messages = messages.map((message, index) => {
+      if (index < retained) return message;
       const existing = message.id && previous.get(message.id);
       const keys = Object.keys(message) as (keyof Message)[];
       if (!existing || Object.keys(existing).length !== keys.length) return message;
@@ -70,7 +74,7 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
     });
   }
 
-  function applyConversation(conversation: Conversation, data: GetResponses[`/api/conversation?${string}`], forceModel = false) {
+  function applyConversation(conversation: Conversation, data: ConversationView, forceModel = false) {
     const activity = state.activity(conversation.id);
     if (!conversation.loaded) {
       const draft = drafts.restore(conversation.id);
@@ -85,7 +89,9 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
       pages.markRecent(conversation);
       renderList();
     }
-    updateConversationMessages(conversation, data.messages);
+    updateConversationMessages(conversation, data.messages, data.retained ?? 0);
+    if (data.sync_token) snapshots.set(conversation, { token: data.sync_token, messages: conversation.messages.slice() });
+    else snapshots.delete(conversation);
     if (forceModel || !conversation.modelManual) {
       conversation.modelManual = false;
       const latest = latestAssistantModel(data.messages);
@@ -131,6 +137,7 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
       .find(element => element.dataset.messageId === previousMessageId);
     const top = article?.getBoundingClientRect().top;
     const activity = state.activity(conversation.id);
+    latestRefresh.delete(conversation);
     activity.setSelecting(true);
     state.formError = '';
     renderReplyProgress();
