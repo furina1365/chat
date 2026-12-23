@@ -22,18 +22,43 @@ ModelMessage ReadModelMessage(Row &row)
           std::move(row[2].value()), db::Number(row, 3) != 0};
 }
 
-// 递归表只存路径和大小，避免把大段正文和思考过程复制进临时表。
-template<class T, class Decode>
-std::vector<T> ReadChain(db::MySql::Connection &connection, ConversationId conversation, MessageId last,
-                         std::size_t limit, const std::string &columns, const std::string &bytes, Decode decode)
+struct SyncCursor
 {
-  const auto path = db::Take(connection.Query(
+  std::string_view prefix;
+  std::string_view whole;
+
+  static SyncCursor Parse(std::string_view token)
+  {
+    if (token.empty()) return {};
+    constexpr std::size_t length = 64;
+    constexpr auto hex = "0123456789abcdef";
+    if (token.size() != 2 * length + 1 || token[length] != '.' ||
+        token.substr(0, length).find_first_not_of(hex) != token.npos ||
+        token.substr(length + 1).find_first_not_of(hex) != token.npos)
+      throw Error{ErrorCode::InvalidRequest, "对话同步标识无效。"};
+    return {token.substr(0, length), token.substr(length + 1)};
+  }
+};
+
+const std::string message_bytes =
+    "OCTET_LENGTH(content)+OCTET_LENGTH(reasoning)+IFNULL(OCTET_LENGTH(model_provider),0)"
+    "+IFNULL(OCTET_LENGTH(model_name),0)+OCTET_LENGTH(error)";
+
+// 递归表只存路径和元数据，避免把大段正文和思考过程复制进临时表。
+std::vector<Row> ReadPath(db::MySql::Connection &connection, ConversationId conversation, MessageId last,
+                          std::size_t limit, const std::string &bytes, bool revisions = false)
+{
+  const std::string extra = revisions
+      ? ",role AS msg_role,state AS msg_state,generation_id AS generation,sequence AS seq,updated_at AS changed,"
+        "finish_reason AS finish" : "";
+  auto path = db::Take(connection.Query(
       "WITH RECURSIVE chain AS ("
-      "SELECT id,parent_id,1 AS depth," + bytes + " AS payload FROM messages WHERE conversation_id=? AND id=? "
+      "SELECT id,parent_id,1 AS depth," + bytes + " AS payload" + extra + " FROM messages WHERE conversation_id=? AND id=? "
       "UNION ALL "
-      "SELECT m.id,m.parent_id,c.depth+1," + bytes + " FROM chain c JOIN messages m ON m.id=c.parent_id "
+      "SELECT m.id,m.parent_id,c.depth+1," + bytes + extra + " FROM chain c JOIN messages m ON m.id=c.parent_id "
       "WHERE m.conversation_id=? AND c.depth<?) "
-      "SELECT id,parent_id,payload FROM chain ORDER BY depth DESC",
+      "SELECT id,parent_id,payload" + (revisions ? ",msg_role,msg_state,generation,seq,changed,finish" : "") +
+      " FROM chain ORDER BY depth DESC",
       {conversation, last, conversation, static_cast<std::uint64_t>(limit)}));
   if (path.values.empty()) throw Error{ErrorCode::NotFound, "消息不存在。"};
   if (path.values.front()[1])
@@ -44,8 +69,16 @@ std::vector<T> ReadChain(db::MySql::Connection &connection, ConversationId conve
     throw Error{ErrorCode::NotFound, "消息不存在。"};
   }
 
-  std::vector<T> messages(path.values.size());
-  for (std::size_t next = 0; next < path.values.size();)
+  return std::move(path.values);
+}
+
+template<class T, class Decode>
+std::vector<T> ReadMessages(db::MySql::Connection &connection, ConversationId conversation,
+                            const std::vector<Row> &path, std::size_t first,
+                            const std::string &columns, Decode decode)
+{
+  std::vector<T> messages(path.size() - first);
+  for (std::size_t next = first; next < path.size();)
   {
     // 每批为其他字段留出余量，避免超过 MySQL 适配层的 16 MiB 结果限制。
     constexpr std::size_t batch_bytes = 15 * 1024 * 1024;
@@ -53,14 +86,15 @@ std::vector<T> ReadChain(db::MySql::Connection &connection, ConversationId conve
     std::unordered_map<MessageId, std::size_t> positions;
     db::SqlParams params{conversation};
     std::string placeholders;
-    while (next < path.values.size())
+    while (next < path.size())
     {
-      const auto &node = path.values[next];
+      const auto &node = path[next];
       const auto payload = db::Number(node, 2);
       if (!positions.empty() && size + payload > batch_bytes) break;
       size += payload;
       const auto id = db::Number(node, 0);
-      positions.emplace(id, next++);
+      positions.emplace(id, next - first);
+      ++next;
       params.emplace_back(id);
       placeholders += placeholders.empty() ? "?" : ",?";
     }
@@ -141,26 +175,24 @@ struct History::Impl
   }
   std::vector<Message> Context(db::MySql::Connection &connection, ConversationId conversation, MessageId last, std::size_t limit)
   {
-    auto messages = ReadChain<Message>(connection, conversation, last, limit, message_columns,
-        "OCTET_LENGTH(content)+OCTET_LENGTH(reasoning)+IFNULL(OCTET_LENGTH(model_provider),0)"
-        "+IFNULL(OCTET_LENGTH(model_name),0)+OCTET_LENGTH(error)", ReadMessage);
+    auto path = ReadPath(connection, conversation, last, limit, message_bytes);
+    auto messages = ReadMessages<Message>(connection, conversation, path, 0, message_columns, ReadMessage);
     PopulateAttachments(connection, messages);
     return messages;
   }
-  ConversationView View(db::MySql::Connection &connection, Conversation conversation)
+  std::unordered_map<MessageId, ReplyVersions> Versions(db::MySql::Connection &connection,
+                                                         ConversationId conversation,
+                                                         const std::vector<Row> &path)
   {
-    ConversationView view{std::move(conversation), {}};
-    if (!view.conversation.current_message_id) return view;
-    view.messages = Context(connection, view.conversation.id, *view.conversation.current_message_id, 500);
     std::string placeholders;
-    db::SqlParams params{view.conversation.id};
-    for (const auto &message : view.messages)
-      if (message.role == Role::Assistant && message.state != MessageState::Generating)
+    db::SqlParams params{conversation};
+    for (const auto &row : path)
+      if (row[3] == "assistant" && row[4] != "generating")
       {
         placeholders += placeholders.empty() ? "?" : ",?";
-        params.emplace_back(message.id);
+        params.emplace_back(db::Number(row, 0));
       }
-    if (placeholders.empty()) return view;
+    if (placeholders.empty()) return {};
     auto versions = db::Take(connection.Query(
         "SELECT selected.id,COUNT(sibling.id),SUM(sibling.id<=selected.id),"
         "MAX(CASE WHEN sibling.id<selected.id THEN sibling.id END),"
@@ -168,13 +200,60 @@ struct History::Impl
         "FROM messages selected JOIN messages sibling ON sibling.conversation_id=selected.conversation_id "
         "AND sibling.parent_id=selected.parent_id AND sibling.role='assistant' AND sibling.state<>'generating' "
         "WHERE selected.conversation_id=? AND selected.id IN (" + placeholders + ") GROUP BY selected.id", params));
-    for (const auto &version : versions.values)
-      for (auto &message : view.messages)
-        if (message.id == db::Number(version, 0))
-        {
-          message.versions = ReplyVersions{db::Number(version, 2), db::Number(version, 1), OptionalId(version, 3), OptionalId(version, 4)};
-          break;
-        }
+    std::unordered_map<MessageId, ReplyVersions> result;
+    for (const auto &row : versions.values)
+      result.emplace(db::Number(row, 0), ReplyVersions{db::Number(row, 2), db::Number(row, 1),
+                                                     OptionalId(row, 3), OptionalId(row, 4)});
+    return result;
+  }
+
+  ConversationView View(db::MySql::Connection &connection, Conversation conversation, SyncCursor sync = {})
+  {
+    ConversationView view{std::move(conversation), {}};
+    const auto id = view.conversation.id;
+    if (!view.conversation.current_message_id) return view;
+    const auto path = ReadPath(connection, id, *view.conversation.current_message_id, 500, message_bytes, true);
+    std::vector<MessageId> questions;
+    for (const auto &row : path)
+      if (row[3] == "user") questions.push_back(db::Number(row, 0));
+    auto files = attachments::ForMessages(connection, questions);
+    const auto versions = Versions(connection, id, path);
+
+    // 同时记录末条之前和包含末条的摘要。续写和生成进度会原地更新末条，
+    // 新一轮则可复用整个旧分支。旧版本的兄弟回复、附件提取状态也可能变化。
+    std::string digest = crypto::Hash(std::to_string(id));
+    for (std::size_t i = 0; i < path.size(); ++i)
+    {
+      const auto &row = path[i];
+      const auto message = db::Number(row, 0);
+      const bool last = i + 1 == path.size();
+      if (last) view.sync_token = digest + ".";
+      std::string revision = digest;
+      for (const auto &field : row) revision += ":" + field.value_or("");
+      if (auto it = versions.find(message); it != versions.end())
+      {
+        const auto &v = it->second;
+        revision += ":v:" + std::to_string(v.index) + ":" + std::to_string(v.total) + ":" +
+                    std::to_string(v.previous_id.value_or(0)) + ":" + std::to_string(v.next_id.value_or(0));
+      }
+      if (auto it = files.find(message); it != files.end())
+        for (const auto &file : it->second)
+          revision += ":a:" + std::to_string(file.item.id) + (file.item.text_available ? ":1" : ":0");
+      if (last && view.conversation.active_message_id) revision += ":active";
+      digest = crypto::Hash(revision);
+      // 可续写能力还取决于当前实例的模型配置。重新读取这类末条，交给路由判断。
+      const bool check_continuation = last && !view.conversation.active_message_id &&
+          (row[4] == "interrupted" || row[4] == "failed" || row[8] == "length");
+      if (!check_continuation && (sync.whole == digest || (!last && sync.prefix == digest)))
+        view.retained = i + 1;
+    }
+    view.sync_token += digest;
+    view.messages = ReadMessages<Message>(connection, id, path, view.retained, message_columns, ReadMessage);
+    for (auto &message : view.messages)
+    {
+      if (auto it = versions.find(message.id); it != versions.end()) message.versions = it->second;
+      if (auto it = files.find(message.id); it != files.end()) message.attachments = std::move(it->second);
+    }
     return view;
   }
   void Expire(db::MySql::Connection &connection, ConversationState &owner)
@@ -476,14 +555,15 @@ Result<Conversation> History::Get(UserId user, ConversationId conversation)
     return std::move(owner.conversation);
   });
 }
-Result<ConversationView> History::GetView(UserId user, ConversationId conversation)
+Result<ConversationView> History::GetView(UserId user, ConversationId conversation, std::string_view sync_token)
 {
   return Guard<ConversationView>([&] {
+    const auto sync = SyncCursor::Parse(sync_token);
     auto connection = db::Take(impl_->mysql.Acquire());
     db::Take(connection.Begin());
     auto owner = impl_->Owner(connection, user, conversation, true);
     impl_->Expire(connection, owner);
-    auto view = impl_->View(connection, std::move(owner.conversation));
+    auto view = impl_->View(connection, std::move(owner.conversation), sync);
     db::Take(connection.Commit());
     return view;
   });
@@ -621,8 +701,10 @@ Result<std::vector<ModelMessage>> History::ModelContext(UserId user, Conversatio
     std::vector<ModelMessage> messages;
     constexpr std::size_t limit = 200;
     if (const auto parent = OptionalId(question, 4))
-      messages = ReadChain<ModelMessage>(connection, conversation, *parent, limit - 1,
-                                         model_columns, "OCTET_LENGTH(content)", ReadModelMessage);
+    {
+      auto path = ReadPath(connection, conversation, *parent, limit - 1, "OCTET_LENGTH(content)");
+      messages = ReadMessages<ModelMessage>(connection, conversation, path, 0, model_columns, ReadModelMessage);
+    }
     messages.push_back(ReadModelMessage(question));
     return messages;
   });

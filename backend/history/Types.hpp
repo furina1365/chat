@@ -134,6 +134,8 @@ namespace history
   {
     Conversation conversation;
     std::vector<Message> messages;
+    std::size_t retained = 0;
+    std::string sync_token{};
   };
 
   struct ConversationCursor

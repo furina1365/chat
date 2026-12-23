@@ -1,11 +1,13 @@
 $kind: http-request
-url: '{{base_url}}/api/conversation?id={{conversation_id}}'
+url: '{{base_url}}/api/conversation?id={{conversation_id}}&sync={{cutoff_sync}}'
 method: GET
 headers:
   Cookie: '{{cookie_a}}'
 queryParams:
 - key: id
   value: '{{conversation_id}}'
+- key: sync
+  value: '{{cutoff_sync}}'
 scripts:
 - type: afterResponse
   language: text/javascript
@@ -13,6 +15,9 @@ scripts:
     pm.test("HTTP 200", () => pm.response.to.have.status(200));
     pm.test("续写内容已合并到原回复且不再提供 continue_from", () => {
       const body = pm.response.json();
+      pm.expect(body.retained).to.eql(Number(pm.variables.get("cutoff_prefix")));
+      pm.expect(body.messages).to.have.lengthOf(1);
+      pm.expect(body.sync_token).not.to.eql(pm.variables.get("cutoff_sync"));
       const last = body.messages[body.messages.length - 1];
       pm.expect(last.id).to.eql(pm.variables.get("cutoff_assistant_id"));
       pm.expect(last.content).to.eql("截断前半段，续写完成");

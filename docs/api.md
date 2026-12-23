@@ -138,9 +138,9 @@
 | GET /api/token-usage | 无 | `personal` 和 `site`，当前账号及全站最近 24 小时的 Token 用量 |
 | POST /api/conversations | title | 201，conversation |
 | GET /api/conversations | 可选 q（标题子串）、limit（1–100）、before_updated_at、before_id | items、next；按更新时间、ID 降序 |
-| GET /api/conversation | id | conversation、messages（当前分支按发送顺序） |
+| GET /api/conversation | id，可选 sync | conversation、messages，可选 sync_token、retained |
 | POST /api/conversation/rename | conversation_id、title | ok |
-| POST /api/conversation/select | conversation_id、message_id（助手回复 ID） | conversation、messages，切换回复版本并恢复该分支的已有续聊 |
+| POST /api/conversation/select | conversation_id、message_id（助手回复 ID） | conversation、messages、sync_token，切换回复版本并恢复该分支的已有续聊 |
 | POST /api/conversation/delete | conversation_id | ok，删除消息、已发送的附件和请求幂等记录 |
 | GET /api/conversation/messages | conversation_id，可选 limit（1–500）、before | items、next_before；包含保留的旧分支 |
 | GET /api/conversation/context | conversation_id、last_message_id | items，沿 parent_id 读取上下文 |
@@ -152,6 +152,14 @@
 | POST /api/chat/stop | conversation_id、正在生成的请求的 request_id | ok，标记主动停止并取消当前任务 |
 
 `GET /api/models` 为支持思考强度的 DeepSeek Chat Completions 模型返回 `reasoning_efforts: ["high", "max"]`。对应聊天请求可传 `reasoning_effort: "high"` 或 `"max"`，缺省为 `"high"`，两档均启用思考模式。给其他模型传该字段，或使用该模型未声明的档位，返回 `400 invalid_request`。
+
+`GET /api/conversation?id=42` 与 `POST /api/conversation/select` 返回按发送顺序排列的完整当前分支。非空分支同时返回 `sync_token`，客户端可将它和本次确认的消息列表一起保存。临时展示的 SSE 消息不属于这份快照。
+
+再次读取时可用 `GET /api/conversation?id=42&sync=<sync_token>`。服务端仍校验对话归属，并始终返回完整的 `conversation`。按以下规则更新本地快照。
+
+- 响应带 `retained: N` 时，保留上次确认列表的前 N 条，用返回的 `messages` 替换剩余部分。后缀为空表示只保留这 N 条。若有新消息接在保留部分之后，移除保留部分末条的 `continue_from`。同一 ID 的续写或进度变化返回整条新消息。为按当前模型配置判断续写能力，已中断、失败或因长度截断的末条回复即使内容未变也可能重新返回。
+- 缺少 `retained` 时，用 `messages` 整体替换列表。旧分支、版本或附件信息变化导致无法复用前缀时自动返回完整分支。若本地快照缺失或与后缀无法衔接，省略 `sync` 重新读取。
+- 合并后用新的 `sync_token` 替换旧值，响应未提供时清除旧值。标识为两段各 64 位的小写十六进制字符串，中间以点分隔。格式错误或参数重复返回 `400 invalid_request`，格式正确但未命中时返回完整分支。
 
 `GET /api/conversations` 先在当前账号的全部对话中按标题筛选，再按更新时间和 ID 降序分页，每页默认 50 条。`q` 为 URL 编码的 UTF-8 搜索词，解码后最多 256 字节，省略或为空时返回最近对话。`%` 和 `_` 按普通字符匹配。搜索“山茶”可请求 `GET /api/conversations?q=%E5%B1%B1%E8%8C%B6`。取下一页时保留相同的 `q`，同时传入 `next` 中的 `before_updated_at` 和 `before_id`，`next: null` 表示结束。搜索词编码错误、超长、参数重复或游标不完整时返回 `400 invalid_request`。
 

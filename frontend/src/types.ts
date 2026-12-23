@@ -88,6 +88,13 @@ export interface ConversationSummary {
   updated_at: number;
 }
 
+export interface ConversationView {
+  conversation: ConversationSummary;
+  messages: Message[];
+  sync_token?: string;
+  retained?: number;
+}
+
 export interface Conversation extends ConversationSummary {
   messages: Message[];
   loaded: boolean;
@@ -160,7 +167,7 @@ export interface GetResponses {
   '/api/token-usage': { personal: TokenUsage; site: TokenUsage };
   '/api/conversations': { items: ConversationSummary[]; next: HistoryCursor | null };
   [path: `/api/conversations?${string}`]: GetResponses['/api/conversations'];
-  [path: `/api/conversation?${string}`]: { conversation: ConversationSummary; messages: Message[] };
+  [path: `/api/conversation?${string}`]: ConversationView;
 }
 
 type Ok = { ok: boolean };
@@ -207,5 +214,5 @@ export interface PostContracts {
   '/api/chat/attachments/discard': { body: { id: string }; response: Ok };
   '/api/conversation/rename': { body: { conversation_id: string; title: string }; response: Ok };
   '/api/conversation/delete': { body: { conversation_id: string }; response: Ok };
-  '/api/conversation/select': { body: { conversation_id: string; message_id: string }; response: { conversation: ConversationSummary; messages: Message[] } };
+  '/api/conversation/select': { body: { conversation_id: string; message_id: string }; response: ConversationView };
 }

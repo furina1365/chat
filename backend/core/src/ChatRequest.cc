@@ -58,6 +58,8 @@ generation::Command ReadCommand(const Json &body)
 Json ConversationView(const history::ConversationView &view, const ai::ModelManager &models)
 {
   auto result = ConversationView(view);
+  if (!view.sync_token.empty()) result["sync_token"] = view.sync_token;
+  if (view.retained) result["retained"] = view.retained;
   if (!view.conversation.active_message_id && !view.messages.empty())
   {
     const auto &message = view.messages.back();

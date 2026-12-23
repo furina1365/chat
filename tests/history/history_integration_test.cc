@@ -433,6 +433,85 @@ TEST_F(HistoryIntegration, ReplyVersionsShareAQuestionAndSwitchToTheirOwnTurns)
   EXPECT_EQ(replacement_branch.messages.back().content, "Follow-up answer");
 }
 
+TEST_F(HistoryIntegration, SyncReusesOnlyConfirmedPrefixesAcrossProgressAndContinuation)
+{
+  const auto id = Value(history_->Create(user_, "Incremental")).id;
+  const auto first = Value(history_->BeginTurn(user_, id, "first", "Question", model_));
+  Value(history_->Finish(Ref(id, first), {1, MessageState::Completed, "Answer", "Thought", "stop", ""}));
+  const auto base = Value(history_->GetView(user_, id));
+  EXPECT_EQ(base.retained, 0u);
+  ASSERT_FALSE(base.sync_token.empty());
+  ExpectError(history_->GetView(NewUser(), id, base.sync_token), ErrorCode::NotFound);
+  ExpectError(history_->GetView(user_, id, "broken"), ErrorCode::InvalidRequest);
+  auto stale = std::string(64, '0') + "." + std::string(64, '0');
+  EXPECT_EQ(Value(history_->GetView(user_, id, stale)).messages.size(), 2u);
+
+  const auto second = Value(history_->BeginTurn(user_, id, "second", "Next", model_));
+  const auto generation = Ref(id, second);
+  const auto pending = Value(history_->GetView(user_, id, base.sync_token));
+  EXPECT_EQ(pending.retained, 2u);
+  ASSERT_EQ(pending.messages.size(), 2u);
+  EXPECT_EQ(pending.messages.front().parent_id, first.assistant_message.id);
+  const auto idle = Value(history_->GetView(user_, id, pending.sync_token));
+  EXPECT_EQ(idle.retained, 4u);
+  EXPECT_TRUE(idle.messages.empty());
+  EXPECT_EQ(idle.sync_token, pending.sync_token);
+  Value(history_->SaveProgress(generation, {1, "半", "思考"}));
+  const auto progress = Value(history_->GetView(user_, id, pending.sync_token));
+  EXPECT_EQ(progress.retained, 3u);
+  ASSERT_EQ(progress.messages.size(), 1u);
+  EXPECT_EQ(progress.messages.back().reasoning, "思考");
+  Value(history_->Finish(generation, {2, MessageState::Completed, "半", "思考", "length", ""}));
+  const auto cutoff = Value(history_->GetView(user_, id, progress.sync_token));
+  EXPECT_EQ(cutoff.retained, 3u);
+  ASSERT_EQ(cutoff.messages.size(), 1u);
+  EXPECT_TRUE(cutoff.messages.back().CanContinue());
+  const auto recheck = Value(history_->GetView(user_, id, cutoff.sync_token));
+  EXPECT_EQ(recheck.retained, 3u);
+  ASSERT_EQ(recheck.messages.size(), 1u);
+  EXPECT_TRUE(recheck.messages.back().CanContinue());
+  const auto resumed = Value(history_->Continue(user_, id, generation.message_id, "second", "resume",
+                                                [](const Message &) { return true; }));
+  Value(history_->Finish(Ref(id, resumed), {1, MessageState::Completed, "半段", "思考", "stop", ""}));
+  const auto final = Value(history_->GetView(user_, id, cutoff.sync_token));
+  EXPECT_EQ(final.retained, 3u);
+  ASSERT_EQ(final.messages.size(), 1u);
+  EXPECT_EQ(final.messages.front().content, "半段");
+  EXPECT_EQ(final.sync_token, Value(history_->GetView(user_, id)).sync_token);
+}
+
+TEST_F(HistoryIntegration, SyncInvalidatesOldBranchesAndChangedAttachmentMetadata)
+{
+  const auto id = Value(history_->Create(user_, "Branches")).id;
+  const auto file = Sql("INSERT INTO chat_attachments(user_id,name,mime_type,size_bytes,storage_key,"
+                        "created_at,request_id,content_hash,extracted_text) VALUES(?,'a.png','image/png',1,?,?,'file','hash','')",
+                        {user_, crypto::Random(), db::NowMs()}).insert_id;
+  const auto first = Value(history_->BeginTurn(user_, id, "first", "", model_, {},
+                                               {{file, attachments::Mode::Image}}, true));
+  Value(history_->Finish(Ref(id, first), {1, MessageState::Completed, "A", "", "stop", ""}));
+  const auto second = Value(history_->BeginTurn(user_, id, "second", "Q", model_));
+  Value(history_->Finish(Ref(id, second), {1, MessageState::Completed, "B", "", "stop", ""}));
+  const auto base = Value(history_->GetView(user_, id));
+  Sql("UPDATE chat_attachments SET extracted_text='image text' WHERE id=?", {file});
+  const auto changed = Value(history_->GetView(user_, id, base.sync_token));
+  EXPECT_EQ(changed.retained, 0u);
+  ASSERT_EQ(changed.messages.size(), 4u);
+  ASSERT_EQ(changed.messages.front().attachments.size(), 1u);
+  EXPECT_TRUE(changed.messages.front().attachments.front().item.text_available);
+  const auto alternative = Value(history_->Regenerate(user_, id, first.user_message.id, "another", model_, {}, true));
+  Value(history_->Finish(Ref(id, alternative), {1, MessageState::Completed, "C", "", "stop", ""}));
+  const auto branch = Value(history_->GetView(user_, id, changed.sync_token));
+  EXPECT_EQ(branch.retained, 0u);
+  ASSERT_EQ(branch.messages.size(), 2u);
+  EXPECT_EQ(branch.messages.back().content, "C");
+  Value(history_->SelectReply(user_, id, first.assistant_message.id));
+  const auto restored = Value(history_->GetView(user_, id, changed.sync_token));
+  EXPECT_EQ(restored.retained, 0u);
+  ASSERT_EQ(restored.messages.size(), 4u);
+  ASSERT_TRUE(restored.messages[1].versions);
+  EXPECT_EQ(restored.messages[1].versions->total, 2u);
+}
+
 TEST_F(HistoryIntegration, AConversationEndingInAQuestionMustRetryThatQuestion)
 {
   const auto conversation = Value(history_->Create(user_, "Previous question")).id;

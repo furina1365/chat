@@ -427,6 +427,15 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Message"
+        sync_token:
+          type: string
+          pattern: '^[0-9a-f]{64}\.[0-9a-f]{64}$'
+          description: 与本次合并后的完整分支一起保存的同步标识。空分支省略。
+        retained:
+          type: integer
+          minimum: 1
+          maximum: 500
+          description: 仅增量命中时返回。保留上次快照开头的此数量消息，用 messages 替换其余部分。追加后清除旧末条的 continue_from。
     ChatRequest:
       type: object
       additionalProperties: false
@@ -2325,13 +2334,25 @@ paths:
           schema:
             type: string
             pattern: "^[1-9][0-9]*$"
+        - name: sync
+          in: query
+          description: 上次确认的 sync_token。省略或未命中时返回完整分支。
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{64}\.[0-9a-f]{64}$'
       responses:
         "200":
-          description: 对话详情与当前分支消息列表
+          description: 对话详情与当前分支消息列表。命中同步标识时仅返回保留部分之后的消息。
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ConversationViewResponse"
+        "400":
+          description: 查询参数格式错误或重复
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: 对话不存在或不属于当前账号
           content:

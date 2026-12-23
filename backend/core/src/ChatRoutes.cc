@@ -64,8 +64,10 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     response->Reply("200 OK", Json{{"items", items}, {"next", next}}.dump());
   });
   route("GET", "/api/conversation", [&history, &models](const auto &context, const auto &request, const auto &response) {
-    auto query = detail::Query(request, {"id"});
-    auto view = detail::HistoryTake(history.GetView(context.user_id, detail::Id(query, "id")));
+    auto query = detail::Query(request, {"id", "sync"});
+    const auto sync = query.value("sync", std::string{});
+    if (query.contains("sync") && sync.empty()) throw std::invalid_argument("sync");
+    auto view = detail::HistoryTake(history.GetView(context.user_id, detail::Id(query, "id"), sync));
     response->Reply("200 OK", detail::ConversationView(view, models).dump());
   });
   route("POST", "/api/conversation/select", [&history, &models](const auto &context, const auto &request, const auto &response) {
