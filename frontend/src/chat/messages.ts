@@ -10,6 +10,7 @@ interface ReasoningView {
   title: HTMLSpanElement;
   content: HTMLDivElement;
   text: string;
+  needsRender: boolean;
   messageId?: string;
 }
 
@@ -132,13 +133,21 @@ export function createMessageRenderer(state: ChatState, attachmentDrafts: Attach
     const content = document.createElement('div');
     content.className = 'message-content thinking-content';
     details.append(summary, content);
-    const view: ReasoningView = { details, title, content, text: '', messageId };
+    const view: ReasoningView = { details, title, content, text: '', needsRender: false, messageId };
     details.addEventListener('toggle', () => {
       if (!details.isConnected) return;
       setReasoningExpanded(conversation, view.messageId, details.open);
-      if (details.open && details.dataset.state === 'thinking') scrollToEnd(content);
+      if (!details.open) return;
+      renderReasoning(view);
+      if (details.dataset.state === 'thinking') scrollToEnd(content);
     });
     return view;
+  }
+
+  function renderReasoning(view: ReasoningView) {
+    if (!view.needsRender) return;
+    renderContent(view.content, view.text, view.details.dataset.state === 'thinking');
+    view.needsRender = false;
   }
 
   function syncReasoningView(
@@ -155,9 +164,13 @@ export function createMessageRenderer(state: ChatState, attachmentDrafts: Attach
     const heading = state === 'thinking' ? '正在思考…' : state === 'interrupted' ? '思考已中断' : '思考过程';
     if (view.title.textContent !== heading) view.title.textContent = heading;
     if (view.text !== text || wasThinking !== (state === 'thinking')) {
-      const follow = state === 'thinking' && view.details.open && isNearEnd(view.content, 40);
-      renderContent(view.content, text, state === 'thinking');
       view.text = text;
+      // 折叠期间可能收到多个增量，展开时只排版最新内容。
+      view.needsRender = true;
+    }
+    if (view.details.open && view.needsRender) {
+      const follow = state === 'thinking' && isNearEnd(view.content, 40);
+      renderReasoning(view);
       if (follow) {
         if (view.content.isConnected) scrollToEnd(view.content);
         else requestAnimationFrame(() => {
