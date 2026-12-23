@@ -2,7 +2,6 @@ name: C++ unit and integration tests
 
 on:
   pull_request:
-    branches: [master]
   push:
     branches: [master]
   workflow_dispatch:
@@ -52,12 +51,21 @@ jobs:
           ctest --test-dir build-unit -L '^database$' --no-tests=error --output-on-failure \
             --output-junit database-results.xml
 
-      - name: Run backend integration tests
+      - name: Verify branch query counts, concurrent history reads and storage
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           CHAT_TEST_DATABASES: docker
         run: |
-          ctest --test-dir build-unit -L '^integration$' --parallel 2 --no-tests=error --output-on-failure \
+          ctest --test-dir build-unit -R '^integration\.history\.progress$' --no-tests=error --verbose \
+            --output-junit history-results.xml
+
+      - name: Run remaining backend integration tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CHAT_TEST_DATABASES: docker
+        run: |
+          ctest --test-dir build-unit -L '^integration$' -E '^integration\.history\.progress$' \
+            --parallel 2 --no-tests=error --output-on-failure \
             --output-junit integration-results.xml
 
       - name: Upload backend test reports
