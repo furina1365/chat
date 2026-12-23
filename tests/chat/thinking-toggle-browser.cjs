@@ -141,10 +141,17 @@ async function main() {
     await page.reload();
     await finishedReply.waitFor({ timeout: 10000 });
     assert.equal(await finishedReply.locator('details.thinking').evaluate((el) => el.open), false);
+    const historyContent = finishedReply.locator('.thinking-content');
+    assert.equal(await historyContent.evaluate(el => el.childElementCount), 0, 'collapsed history skips Markdown rendering');
     await humanClick(page, finishedReply.locator('details.thinking summary'));
-    await page.waitForTimeout(40);
-    const finishedOpenedTop = await finishedReply.locator('.thinking-content').evaluate((el) => el.scrollTop);
+    const paragraph = await historyContent.locator('p').first().elementHandle({ timeout: 5000 });
+    assert.match(await paragraph.textContent(), /Pre-open reasoning paragraph 0/);
+    assert.match(await historyContent.textContent(), /Continued reasoning 0/);
+    const finishedOpenedTop = await historyContent.evaluate((el) => el.scrollTop);
     assert.equal(finishedOpenedTop, 0, `expected expanding finished thinking to start at top, got ${finishedOpenedTop}`);
+    await humanClick(page, finishedReply.locator('details.thinking summary'));
+    await humanClick(page, finishedReply.locator('details.thinking summary'));
+    assert.equal(await historyContent.evaluate((el, first) => el.firstElementChild === first, paragraph), true);
 
     // Scenario 2: keyboard focus & click toggle while body delta is streaming after thinking
     await page.locator('#new-chat').click();
