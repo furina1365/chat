@@ -121,6 +121,16 @@ protected:
     return {user_, conversation, turn.assistant_message.id, turn.assistant_message.generation_id};
   }
 
+  bool CanLockConversation(ConversationId id)
+  {
+    auto writer = Value(mysql_->Acquire());
+    Value(writer.Begin());
+    const auto lock = writer.Query("SELECT id FROM conversations WHERE id=? FOR UPDATE NOWAIT", {id});
+    Value(writer.Rollback());
+    const auto *rows = std::get_if<db::Rows>(&lock);
+    return rows && rows->values.size() == 1;
+  }
+
   void ExpectSnapshot(const GenerationRef &generation, std::uint64_t sequence, MessageState state,
                       const std::string &content, const std::string &reasoning)
   {
@@ -619,13 +629,7 @@ TEST_F(HistoryIntegration, ViewDoesNotBlockCompletionOrMixTwoRevisions)
   Sql("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED", {});
   bool committed = false;
   BeforeQuery on_read("SELECT id,conversation_id,parent_id,role,state,content", [&] {
-    {
-      auto writer = Value(mysql_->Acquire());
-      Value(writer.Begin());
-      const auto lock = writer.Query("SELECT id FROM conversations WHERE id=? FOR UPDATE NOWAIT", {id});
-      ASSERT_TRUE(std::holds_alternative<db::Rows>(lock)) << "View still holds the conversation lock";
-      Value(writer.Rollback());
-    }
+    ASSERT_TRUE(CanLockConversation(id)) << "View still holds the conversation lock";
     Value(history_->Finish(ref, {2, MessageState::Completed, "partial done", "thought", "stop", ""}));
     committed = true;
   });
@@ -641,6 +645,36 @@ TEST_F(HistoryIntegration, ViewDoesNotBlockCompletionOrMixTwoRevisions)
   EXPECT_EQ(after.retained, 1u);
   ASSERT_EQ(after.messages.size(), 1u);
   EXPECT_EQ(after.messages.back().content, "partial done");
+}
+
+TEST_F(HistoryIntegration, IncrementalViewDefersConcurrentAppendToTheNextSync)
+{
+  const auto id = Value(history_->Create(user_, "Concurrent progress")).id;
+  const auto ref = Ref(id, Value(history_->BeginTurn(user_, id, "first", "Q", model_)));
+  Value(history_->SaveProgress(ref, {1, "A", "thinking"}));
+  const auto before = Value(history_->GetView(user_, id));
+  Sql("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED", {});
+  bool appended = false;
+  BeforeQuery on_path("WITH RECURSIVE chain AS", [&] {
+    ASSERT_TRUE(CanLockConversation(id)) << "Incremental sync still holds the conversation lock";
+    Value(history_->AppendProgress(ref, {2, 1, 8, "B", " more"}));
+    appended = true;
+  });
+  const auto during = Value(history_->GetView(user_, id, before.sync_token));
+  ASSERT_TRUE(appended);
+  EXPECT_EQ(during.retained, 2u);
+  EXPECT_TRUE(during.messages.empty());
+  EXPECT_EQ(during.sync_token, before.sync_token);
+
+  const auto next = Value(history_->GetView(user_, id, during.sync_token));
+  EXPECT_EQ(next.retained, 1u);
+  ASSERT_EQ(next.messages.size(), 1u);
+  EXPECT_EQ(next.messages.back().id, ref.message_id);
+  EXPECT_EQ(next.messages.back().sequence, 2u);
+  EXPECT_EQ(next.messages.back().content, "AB");
+  EXPECT_EQ(next.messages.back().reasoning, "thinking more");
+  EXPECT_NE(next.sync_token, during.sync_token);
+  EXPECT_EQ(next.sync_token, Value(history_->GetView(user_, id)).sync_token);
 }
 
 TEST_F(HistoryIntegration, ViewRechecksExpiredLeaseBeforeInterrupting)
@@ -727,11 +761,18 @@ TEST_F(HistoryIntegration, SelectingAReplyRejectsAnOverlongBranchWithoutChanging
   for (int turn = 0; turn < 249; ++turn)
     tip = append(append(tip, "user"), "assistant");
   Value(writer.Commit());
+  // 两次返回同一条路径，只有定位末条回复时要走的层数不同。
   select_count = 0;
   const auto selected = Value(history_->SelectReply(user_, conversation, first.assistant_message.id));
-  EXPECT_LE(select_count, 7u) << "Selecting a branch must not query each descendant separately";
+  const auto branch_reads = select_count;
+  ASSERT_GT(branch_reads, 0u) << "The MySQL query counter must be active";
+  EXPECT_LE(branch_reads, 6u);
   ASSERT_EQ(selected.messages.size(), 500u);
   EXPECT_EQ(selected.conversation.current_message_id, tip);
+  select_count = 0;
+  const auto leaf = Value(history_->SelectReply(user_, conversation, tip));
+  EXPECT_EQ(select_count, branch_reads) << "Selecting a branch must not query each descendant separately";
+  EXPECT_EQ(selected.sync_token, leaf.sync_token);
   EXPECT_EQ(Value(history_->ModelContext(user_, conversation, selected.messages[199].id)).size(), 200u);
   ExpectError(history_->ModelContext(user_, conversation, selected.messages[200].id), ErrorCode::InvalidRequest);
 
