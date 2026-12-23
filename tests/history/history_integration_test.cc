@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -23,11 +24,28 @@ namespace
 using namespace history;
 using namespace std::chrono_literals;
 thread_local std::chrono::system_clock::time_point replay_lease_deadline;
+thread_local std::size_t select_count = 0;
+
+// 在指定 SQL 执行前用另一条连接提交修改，避免用 sleep 猜测两个事务的顺序。
+struct BeforeQuery
+{
+  std::string_view prefix;
+  std::function<void()> action;
+  static thread_local BeforeQuery *pending;
+  BeforeQuery(std::string_view sql, std::function<void()> run) : prefix(sql), action(std::move(run))
+  { pending = this; }
+  ~BeforeQuery() { pending = nullptr; }
+};
+thread_local BeforeQuery *BeforeQuery::pending = nullptr;
 }
 
 extern "C" int __real_mysql_real_query(MYSQL *mysql, const char *query, unsigned long length);
 extern "C" int __wrap_mysql_real_query(MYSQL *mysql, const char *query, unsigned long length)
 {
+  const std::string_view sql(query, length);
+  if (sql.rfind("SELECT ", 0) == 0 || sql.rfind("WITH ", 0) == 0) ++select_count;
+  if (BeforeQuery::pending && sql.rfind(BeforeQuery::pending->prefix, 0) == 0)
+    std::exchange(BeforeQuery::pending, nullptr)->action();
   if (replay_lease_deadline != std::chrono::system_clock::time_point{} &&
       std::string_view(query, length).find("SELECT request_hash,user_message_id,assistant_message_id") == 0)
   {
@@ -592,6 +610,105 @@ TEST_F(HistoryIntegration, FullContextRetainsLargeRepliesInBranchOrderAndRejects
   ExpectError(history_->Context(user_, conversation, tip), ErrorCode::NotFound);
 }
 
+TEST_F(HistoryIntegration, ViewDoesNotBlockCompletionOrMixTwoRevisions)
+{
+  const auto id = Value(history_->Create(user_, "Concurrent completion")).id;
+  const auto ref = Ref(id, Value(history_->BeginTurn(user_, id, "first", "Q", model_)));
+  Value(history_->SaveProgress(ref, {1, "partial", "thought"}));
+  const auto before = Value(history_->GetView(user_, id));
+  Sql("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED", {});
+  bool committed = false;
+  BeforeQuery on_read("SELECT id,conversation_id,parent_id,role,state,content", [&] {
+    {
+      auto writer = Value(mysql_->Acquire());
+      Value(writer.Begin());
+      const auto lock = writer.Query("SELECT id FROM conversations WHERE id=? FOR UPDATE NOWAIT", {id});
+      ASSERT_TRUE(std::holds_alternative<db::Rows>(lock)) << "View still holds the conversation lock";
+      Value(writer.Rollback());
+    }
+    Value(history_->Finish(ref, {2, MessageState::Completed, "partial done", "thought", "stop", ""}));
+    committed = true;
+  });
+  const auto during = Value(history_->GetView(user_, id));
+  ASSERT_TRUE(committed);
+  EXPECT_EQ(during.conversation.active_message_id, ref.message_id);
+  EXPECT_EQ(during.sync_token, before.sync_token);
+  ASSERT_EQ(during.messages.size(), 2u);
+  EXPECT_EQ(during.messages.back().state, MessageState::Generating);
+  EXPECT_EQ(during.messages.back().content, "partial");
+  const auto after = Value(history_->GetView(user_, id, during.sync_token));
+  EXPECT_FALSE(after.conversation.active_message_id);
+  EXPECT_EQ(after.retained, 1u);
+  ASSERT_EQ(after.messages.size(), 1u);
+  EXPECT_EQ(after.messages.back().content, "partial done");
+}
+
+TEST_F(HistoryIntegration, ViewRechecksExpiredLeaseBeforeInterrupting)
+{
+  const auto id = Value(history_->Create(user_, "Lease race")).id;
+  const auto ref = Ref(id, Value(history_->BeginTurn(user_, id, "first", "Q", model_)));
+  Sql("UPDATE conversations SET generation_deadline=1 WHERE id=?", {id});
+  bool renewed = false;
+  BeforeQuery on_retry("ROLLBACK", [&] {
+    Sql("UPDATE conversations SET generation_deadline=? WHERE id=?", {db::NowMs() + 60000, id});
+    renewed = true;
+  });
+  const auto view = Value(history_->GetView(user_, id));
+  ASSERT_TRUE(renewed);
+  EXPECT_EQ(view.conversation.active_message_id, ref.message_id);
+  ASSERT_EQ(view.messages.size(), 2u);
+  EXPECT_EQ(view.messages.back().state, MessageState::Generating);
+  Sql("UPDATE conversations SET generation_deadline=1 WHERE id=?", {id});
+  const auto expired = Value(history_->GetView(user_, id, view.sync_token));
+  EXPECT_FALSE(expired.conversation.active_message_id);
+  ASSERT_EQ(expired.messages.size(), 1u);
+  EXPECT_EQ(expired.messages.back().state, MessageState::Interrupted);
+  EXPECT_FALSE(Value(history_->Get(user_, id)).active_message_id);
+}
+
+TEST_F(HistoryIntegration, SelectingAReplyFollowsTheNewestEligibleChildAtEachStep)
+{
+  const auto id = Value(history_->Create(user_, "Branches")).id;
+  const auto other = Value(history_->Create(user_, "Other")).id;
+  const auto first = Value(history_->BeginTurn(user_, id, "first", "Q", model_));
+  Value(history_->Finish(Ref(id, first), {1, MessageState::Completed, "A", "", "stop", ""}));
+  const auto root = first.assistant_message.id;
+  auto append = [&](ConversationId conversation, MessageId parent, std::string role, std::string state) {
+    return Sql("INSERT INTO messages(conversation_id,parent_id,role,state,content,reasoning,created_at,updated_at) "
+               "VALUES(?,?,?,?,'branch','',0,0)", {conversation, parent, role, state}).insert_id;
+  };
+  const auto older = append(id, root, "user", "completed");
+  const auto newer = append(id, root, "user", "completed");
+  const auto previous = append(id, newer, "assistant", "completed");
+  const auto expected = append(id, newer, "assistant", "interrupted");
+  append(id, older, "assistant", "completed");
+  const auto pending = append(id, newer, "assistant", "generating");
+  append(other, newer, "assistant", "completed");
+  const auto selected = Value(history_->SelectReply(user_, id, root));
+  EXPECT_EQ(selected.conversation.current_message_id, expected);
+  ASSERT_EQ(selected.messages.size(), 4u);
+  EXPECT_EQ(selected.messages[2].id, newer);
+  EXPECT_EQ(selected.messages.back().id, expected);
+  ASSERT_TRUE(selected.messages.back().versions);
+  EXPECT_EQ(selected.messages.back().versions->total, 2u);
+  EXPECT_EQ(selected.messages.back().versions->previous_id, previous);
+  EXPECT_FALSE(selected.messages.back().versions->next_id);
+  const auto next = append(id, newer, "assistant", "failed");
+  const auto changed = Value(history_->GetView(user_, id, selected.sync_token));
+  EXPECT_NE(changed.sync_token, selected.sync_token);
+  EXPECT_EQ(changed.retained, 3u);
+  ASSERT_EQ(changed.messages.size(), 1u);
+  const auto &versions = changed.messages.back().versions;
+  ASSERT_TRUE(versions);
+  EXPECT_EQ(versions->index, 2u);
+  EXPECT_EQ(versions->total, 3u);
+  EXPECT_EQ(versions->previous_id, previous);
+  EXPECT_EQ(versions->next_id, next);
+  ExpectError(history_->SelectReply(user_, id, pending), ErrorCode::InvalidRequest);
+  ExpectError(history_->SelectReply(user_, other, root), ErrorCode::NotFound);
+  ExpectError(history_->SelectReply(NewUser(), id, root), ErrorCode::NotFound);
+}
+
 TEST_F(HistoryIntegration, SelectingAReplyRejectsAnOverlongBranchWithoutChangingTheCurrentTip)
 {
   const auto conversation = Value(history_->Create(user_, "Long branch")).id;
@@ -610,7 +727,9 @@ TEST_F(HistoryIntegration, SelectingAReplyRejectsAnOverlongBranchWithoutChanging
   for (int turn = 0; turn < 249; ++turn)
     tip = append(append(tip, "user"), "assistant");
   Value(writer.Commit());
+  select_count = 0;
   const auto selected = Value(history_->SelectReply(user_, conversation, first.assistant_message.id));
+  EXPECT_LE(select_count, 7u) << "Selecting a branch must not query each descendant separately";
   ASSERT_EQ(selected.messages.size(), 500u);
   EXPECT_EQ(selected.conversation.current_message_id, tip);
   EXPECT_EQ(Value(history_->ModelContext(user_, conversation, selected.messages[199].id)).size(), 200u);

@@ -3,7 +3,6 @@
 #include "attachments/Catalog.hpp"
 #include "common/Crypto.hpp"
 #include <algorithm>
-#include <set>
 #include <unordered_map>
 
 namespace history
@@ -70,6 +69,31 @@ std::vector<Row> ReadPath(db::MySql::Connection &connection, ConversationId conv
   }
 
   return std::move(path.values);
+}
+
+// 每个父节点只保留同一对话中 ID 最大的非生成中子节点，避免展开其他分支。
+// 每步至多有一个后继，环和超长路径都会到达第 501 层。
+MessageId BranchTip(db::MySql::Connection &connection, ConversationId conversation, MessageId reply)
+{
+  const auto rows = db::Take(connection.Query(
+      "WITH RECURSIVE latest AS ("
+      "SELECT parent_id,MAX(id) AS child_id FROM messages "
+      "WHERE conversation_id=? AND state<>'generating' GROUP BY parent_id),"
+      "branch AS ("
+      "SELECT id,(role='assistant' AND state<>'generating') AS valid_reply,1 AS depth "
+      "FROM messages WHERE conversation_id=? AND id=? "
+      "UNION ALL "
+      "SELECT l.child_id,b.valid_reply,b.depth+1 FROM branch b JOIN latest l ON l.parent_id=b.id "
+      "WHERE b.depth<=500 AND b.valid_reply) "
+      "SELECT id,valid_reply,depth FROM branch ORDER BY depth DESC LIMIT 1",
+      {conversation, conversation, reply}));
+  if (rows.values.empty()) throw Error{ErrorCode::NotFound, "消息不存在。"};
+  const auto &tip = rows.values.front();
+  if (!db::Number(tip, 1))
+    throw Error{ErrorCode::InvalidRequest, "请选择已结束生成的助手回复。"};
+  if (db::Number(tip, 2) > 500)
+    throw Error{ErrorCode::InvalidRequest, "对话过长，请新建对话继续。"};
+  return db::Number(tip, 0);
 }
 
 template<class T, class Decode>
@@ -167,6 +191,24 @@ struct History::Impl
     if (rows.values.empty()) throw Error{ErrorCode::NotFound, "对话不存在。"};
     return ReadConversationState(rows.values.front());
   }
+  Conversation BeginView(db::MySql::Connection &connection, UserId user, ConversationId conversation)
+  {
+    // 只设置下一次事务的隔离级别。归属、路径、版本与正文必须来自同一快照，
+    // 即使部署环境默认使用 READ COMMITTED，也不需要阻塞生成进度写入。
+    db::Take(connection.Execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"));
+    db::Take(connection.Begin());
+    auto owner = Owner(connection, user, conversation);
+    const auto active = owner.conversation.active_message_id;
+    if (active && !HasGenerationLease(owner, *active, Time(db::NowMs())))
+    {
+      // 旧快照不能与锁定读混用。等待行锁期间可能已续租、结束或切换生成。
+      db::Take(connection.Rollback());
+      db::Take(connection.Begin());
+      owner = Owner(connection, user, conversation, true);
+      Expire(connection, owner);
+    }
+    return std::move(owner.conversation);
+  }
   Message Read(db::MySql::Connection &connection, ConversationId conversation, MessageId id)
   {
     auto rows = db::Take(connection.Query("SELECT " + message_columns + " FROM messages WHERE id=? AND conversation_id=?", {id, conversation}));
@@ -193,13 +235,14 @@ struct History::Impl
         params.emplace_back(db::Number(row, 0));
       }
     if (placeholders.empty()) return {};
+    // 先在每个问题的全部已结束回复中编号，再筛出当前路径，保留路径外的相邻版本。
     auto versions = db::Take(connection.Query(
-        "SELECT selected.id,COUNT(sibling.id),SUM(sibling.id<=selected.id),"
-        "MAX(CASE WHEN sibling.id<selected.id THEN sibling.id END),"
-        "MIN(CASE WHEN sibling.id>selected.id THEN sibling.id END) "
-        "FROM messages selected JOIN messages sibling ON sibling.conversation_id=selected.conversation_id "
-        "AND sibling.parent_id=selected.parent_id AND sibling.role='assistant' AND sibling.state<>'generating' "
-        "WHERE selected.conversation_id=? AND selected.id IN (" + placeholders + ") GROUP BY selected.id", params));
+        "WITH ranked AS ("
+        "SELECT id,COUNT(*) OVER (PARTITION BY parent_id) AS total,ROW_NUMBER() OVER siblings AS position_in_set,"
+        "LAG(id) OVER siblings AS previous_id,LEAD(id) OVER siblings AS next_id "
+        "FROM messages WHERE conversation_id=? AND parent_id IS NOT NULL AND role='assistant' AND state<>'generating' "
+        "WINDOW siblings AS (PARTITION BY parent_id ORDER BY id)) "
+        "SELECT id,total,position_in_set,previous_id,next_id FROM ranked WHERE id IN (" + placeholders + ")", params));
     std::unordered_map<MessageId, ReplyVersions> result;
     for (const auto &row : versions.values)
       result.emplace(db::Number(row, 0), ReplyVersions{db::Number(row, 2), db::Number(row, 1),
@@ -548,11 +591,9 @@ Result<Conversation> History::Get(UserId user, ConversationId conversation)
 {
   return Guard<Conversation>([&] {
     auto connection = db::Take(impl_->mysql.Acquire());
-    db::Take(connection.Begin());
-    auto owner = impl_->Owner(connection, user, conversation, true);
-    impl_->Expire(connection, owner);
+    auto current = impl_->BeginView(connection, user, conversation);
     db::Take(connection.Commit());
-    return std::move(owner.conversation);
+    return current;
   });
 }
 Result<ConversationView> History::GetView(UserId user, ConversationId conversation, std::string_view sync_token)
@@ -560,10 +601,8 @@ Result<ConversationView> History::GetView(UserId user, ConversationId conversati
   return Guard<ConversationView>([&] {
     const auto sync = SyncCursor::Parse(sync_token);
     auto connection = db::Take(impl_->mysql.Acquire());
-    db::Take(connection.Begin());
-    auto owner = impl_->Owner(connection, user, conversation, true);
-    impl_->Expire(connection, owner);
-    auto view = impl_->View(connection, std::move(owner.conversation), sync);
+    auto current = impl_->BeginView(connection, user, conversation);
+    auto view = impl_->View(connection, std::move(current), sync);
     db::Take(connection.Commit());
     return view;
   });
@@ -576,21 +615,7 @@ Result<ConversationView> History::SelectReply(UserId user, ConversationId conver
     auto owner = impl_->Owner(connection, user, conversation, true);
     impl_->Expire(connection, owner);
     if (owner.conversation.active_message_id) throw Error{ErrorCode::Conflict, "请等待当前回复生成结束后再切换版本。"};
-    auto message = impl_->Read(connection, conversation, reply);
-    if (message.role != Role::Assistant || message.state == MessageState::Generating)
-      throw Error{ErrorCode::InvalidRequest, "请选择已结束生成的助手回复。"};
-    auto last = reply;
-    std::set<MessageId> seen{reply};
-    for (;;)
-    {
-      auto children = db::Take(connection.Query(
-          "SELECT id FROM messages WHERE conversation_id=? AND parent_id=? AND state<>'generating' ORDER BY id DESC LIMIT 1",
-          {conversation, last}));
-      if (children.values.empty()) break;
-      last = db::Number(children.values.front(), 0);
-      if (seen.size() >= 500 || !seen.insert(last).second)
-        throw Error{ErrorCode::InvalidRequest, "对话过长，请新建对话继续。"};
-    }
+    const auto last = BranchTip(connection, conversation, reply);
     auto now = db::NowMs();
     db::Take(connection.Execute("UPDATE conversations SET current_message_id=?,updated_at=? WHERE id=? AND user_id=?", {last, now, conversation, user}));
     owner.conversation.current_message_id = last;
