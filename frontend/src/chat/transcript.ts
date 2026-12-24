@@ -1,10 +1,25 @@
-import { onPendingMarkdownLayout } from '../content';
+import { onPendingMarkdownLayout, waitForMarkdownOrTimeout } from '../content';
 import { $, syncChildren } from '../dom';
 import type { Conversation, PendingReply } from '../types';
 import { type createMessageRenderer, type MessageView, isNearEnd, scrollToEnd } from './messages';
 import type { ReplyRequest } from './request';
 import type { ChatState } from './state';
 import { isGenerating } from './activity';
+
+interface HistoryBatch {
+  conversation: Conversation;
+  messages: Conversation['messages'];
+  start: number;
+  paused?: boolean;
+}
+
+function batchStart(messages: Conversation['messages'], end: number) {
+  let turns = 0;
+  for (let i = end - 1; i >= 0; --i) {
+    if (messages[i]!.role === 'user' && ++turns === 10) return i;
+  }
+  return 0;
+}
 
 export function bindTranscript(
   state: ChatState, messages: ReturnType<typeof createMessageRenderer>, updateComposer: () => void,
@@ -27,18 +42,72 @@ export function bindTranscript(
   }
   const activeTurnByConversation = new Map<string, ActiveTurnAnchor>();
 
+  const rendered = new WeakSet<Conversation>();
+  let backfill: HistoryBatch | undefined;
+
+  async function prependHistory(batch: HistoryBatch) {
+    // 先让最近几轮完成排版和首次绘制，再每帧向前补一批。
+    await waitForMarkdownOrTimeout();
+    await new Promise(requestAnimationFrame);
+    while (batch.start) {
+      await new Promise(requestAnimationFrame);
+      if (backfill !== batch || state.current() !== batch.conversation) return;
+      // 资料库和账号页会隐藏对话，此时无法测量滚动锚点。
+      if (!scrollArea.clientHeight && typeof ResizeObserver !== 'undefined') {
+        batch.paused = true;
+        return;
+      }
+      const anchor = messagesElement.firstElementChild;
+      const top = anchor?.getBoundingClientRect().top;
+      const end = batch.start;
+      batch.start = batchStart(batch.messages, end);
+      renderRange(batch.start, end);
+      // 只补偿浏览器自动滚动锚定后剩余的偏移，保留用户在两批之间的滚动。
+      if (anchor && top !== undefined) {
+        const delta = anchor.getBoundingClientRect().top - top;
+        if (Math.abs(delta) >= 1) scrollArea.scrollBy({ top: delta, behavior: 'instant' });
+      }
+    }
+    rendered.add(batch.conversation);
+    backfill = undefined;
+  }
+
   function renderMessages() {
     syncTurnMinHeight();
     const conversation = state.current();
+    if (backfill?.conversation !== conversation) backfill = undefined;
+    if (backfill && backfill.messages !== backfill.conversation.messages) {
+      // 切换分支或重新同步后，不能沿用旧快照里的下标。
+      rendered.add(backfill.conversation);
+      backfill = undefined;
+    }
+    if (conversation?.messages.length && !rendered.has(conversation) && !backfill) {
+      const start = batchStart(conversation.messages, conversation.messages.length);
+      if (start) {
+        const batch = { conversation, messages: conversation.messages, start };
+        backfill = batch;
+        renderRange(start);
+        void prependHistory(batch);
+        return;
+      }
+      rendered.add(conversation);
+    }
+    renderRange(backfill?.start ?? 0);
+  }
+
+  function renderRange(start: number, end?: number) {
+    const prepending = end !== undefined;
+    const conversation = state.current();
     const anchor = conversation ? activeTurnByConversation.get(conversation.id) : undefined;
     const flight = state.activity(state.activeId).flight;
-    const currentStream = buildStreamElement();
+    const currentStream = prepending ? null : buildStreamElement();
     const turns: { owner?: MessageView; userId?: string; articles: HTMLElement[] }[] = [];
     if (conversation) {
       const busy = state.busy(conversation);
       const last = conversation.messages.at(-1);
       const hiddenMessageId = flight?.continueId ?? (flight?.finished ? flight.assistantId : undefined);
-      for (const message of conversation.messages) {
+      for (let i = start; i < (end ?? conversation.messages.length); i++) {
+        const message = conversation.messages[i]!;
         if (hiddenMessageId && message.id === hiddenMessageId) continue;
         const view = syncMessageView(conversation, message);
         if (view.role === 'assistant') {
@@ -82,6 +151,10 @@ export function bindTranscript(
         ? [...turn.articles, currentStream] : turn.articles;
       syncChildren(turnEl, children);
       turnElements.push(turnEl);
+    }
+    if (prepending) {
+      messagesElement.prepend(...turnElements);
+      return;
     }
     if (hasPendingTurn && anchor) {
       let pendingTurnEl = anchor.element;
@@ -162,7 +235,13 @@ export function bindTranscript(
   }
 
   if (typeof ResizeObserver !== 'undefined') {
-    new ResizeObserver(() => requestAnimationFrame(syncTurnMinHeight)).observe(scrollArea);
+    new ResizeObserver(() => {
+      requestAnimationFrame(syncTurnMinHeight);
+      if (backfill?.paused && scrollArea.clientHeight) {
+        backfill.paused = false;
+        void prependHistory(backfill);
+      }
+    }).observe(scrollArea);
   }
 
   const latestReplyResize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateJumpToLatest) : undefined;
@@ -174,7 +253,7 @@ export function bindTranscript(
     if (distance <= 0) return;
     const padding = parseFloat(getComputedStyle(messagesElement).paddingBottom) || 0;
     scrollArea.focus({ preventScroll: true });
-    scrollArea.scrollBy({ top: distance + padding, behavior: 'auto' });
+    scrollArea.scrollBy({ top: distance + padding, behavior: backfill ? 'instant' : 'auto' });
   });
 
   function trackLatestReply() {
@@ -225,7 +304,7 @@ export function bindTranscript(
     const anchor = activeTurnByConversation.get(id);
     if (anchor?.element && !anchor.scrolled) {
       anchor.scrolled = true;
-      scrollTurnToTop(anchor.element, 'smooth');
+      scrollTurnToTop(anchor.element, backfill ? 'instant' : 'smooth');
     }
   }
 
@@ -242,6 +321,7 @@ export function bindTranscript(
   }
 
   function clear() {
+    backfill = undefined;
     activeTurnByConversation.clear();
     if (streamFrame !== null) cancelAnimationFrame(streamFrame);
     streamFrame = null;

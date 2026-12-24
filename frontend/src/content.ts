@@ -5,7 +5,11 @@ declare global {
 }
 
 type Layout = (render: () => void) => void;
-let pending: { targets: Map<HTMLElement, boolean>; layout: Layout } | undefined;
+let pending: { targets: Map<HTMLElement, boolean>; layout: Layout; ready: Promise<void> } | undefined;
+
+export function waitForMarkdownOrTimeout() {
+  return pending?.ready;
+}
 
 export function onPendingMarkdownLayout(layout: Layout) {
   if (pending) pending.layout = layout;
@@ -16,7 +20,14 @@ function loadMarkdown() {
   if (!template) return;
   const assets = document.importNode(template.content, true);
   const script = assets.querySelector('script')!;
-  pending = { targets: new Map(), layout: render => render() };
+  const ready = new Promise<void>(resolve => {
+    // 慢网络下仍可往上翻阅纯文本，不让脚本请求一直阻塞历史消息。
+    const timeout = window.setTimeout(resolve, 1000);
+    const finish = () => { clearTimeout(timeout); resolve(); };
+    script.addEventListener('load', finish);
+    script.addEventListener('error', finish);
+  });
+  pending = { targets: new Map(), layout: render => render(), ready };
   script.onload = () => {
     const batch = pending;
     const renderer = window.ChatMarkdown;
