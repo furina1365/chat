@@ -34,6 +34,96 @@ function checkStreamingMarkdown() {
     window.ChatMarkdown.renderInto(complete, source);
     if (parent.innerHTML !== complete.innerHTML) throw new Error('Streaming changed the structure of a Markdown block');
   }
+
+  source = '# Title\n\n|a|b|\n|:-|-:|\n|[link][ref]|1|\n|foo|bar';
+  render(source);
+  const row = parent.querySelector('tbody tr');
+  const scroll = parent.querySelector('.table-scroll');
+  for (const part of [' **bold**', '|\n|$x$|[B](https://example.com)|\n|3|4|', '\n\n[ref]: https://example.org', '\n\nEnd']) {
+    source += part;
+    render(source);
+    window.ChatMarkdown.renderInto(complete, source);
+    if (parent.innerHTML !== complete.innerHTML) throw new Error('Streaming changed a table');
+    if (!source.includes('[ref]:') && (parent.querySelector('tbody tr') !== row || parent.querySelector('.table-scroll') !== scroll))
+      throw new Error('Updating the last row rebuilt an unchanged row or the scroll container');
+  }
+  if (!parent.querySelector('tbody tr a')) throw new Error('A late reference must update an earlier row');
+}
+
+async function checkLongHistory(page) {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const messages = Array.from({ length: 64 }, (_, i) => ({
+    id: String(i + 1), role: i % 2 ? 'assistant' : 'user', state: 'completed', content: `**Message ${i + 1}**`,
+  }));
+  await page.route(/\/api\/conversation\?id=\d+$/, route => {
+    const id = new URL(route.request().url()).searchParams.get('id');
+    return route.fulfill({ json: {
+      conversation: { id, title: 'History', current_message_id: '64', updated_at: 1 }, messages,
+    } });
+  });
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(async () => {
+      const list = document.querySelector('#messages');
+      if (!list?.querySelector('strong')) return;
+      observer.disconnect();
+      const area = document.querySelector('#conversation-scroll');
+      const anchor = list.firstElementChild;
+      const atBottom = area.scrollHeight - area.scrollTop - area.clientHeight < 3;
+      area.scrollTo({ top: 80, behavior: 'instant' });
+      window.historyProbe = { anchor, top: anchor.getBoundingClientRect().top, count: list.childElementCount, atBottom };
+      document.querySelector('#open-library').click();
+      for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+      document.querySelector('#close-library').click();
+      window.historyProbe.returned = true;
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+  await page.goto(url + 'c/123');
+  await page.waitForFunction(() => window.historyProbe?.returned && document.querySelectorAll('#messages strong').length === 32);
+  const { count, atBottom, drift, ids } = await page.evaluate(() => {
+    const { anchor, count, atBottom, top } = window.historyProbe;
+    return { count, atBottom, drift: Math.abs(anchor.getBoundingClientRect().top - top),
+      ids: [...document.querySelectorAll('#messages article')].map(item => item.dataset.messageId) };
+  });
+  assert.equal(count, 10, 'format recent turns before the rest of history');
+  assert.ok(atBottom && drift <= 2, 'open at the bottom and preserve manual scrolling during backfill');
+  assert.deepEqual(ids, messages.map(item => item.id));
+
+  // 在首批出现的同一帧操作，避免等到所有批次都完成才测试。
+  for (const action of ['jump', 'leave']) {
+    await page.evaluate(action => {
+      const list = document.querySelector('#messages');
+      window.turnsBeforeAction = 0;
+      const observer = new MutationObserver(() => {
+        if (!list.firstElementChild) return;
+        observer.disconnect();
+        window.turnsBeforeAction = list.childElementCount;
+        if (action === 'jump') {
+          document.querySelector('#conversation-scroll').scrollTo({ top: 0, behavior: 'instant' });
+          document.querySelector('#jump-to-latest').click();
+          return;
+        }
+        history.pushState(null, '', '/');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      observer.observe(list, { childList: true });
+      history.pushState(null, '', action === 'jump' ? '/c/124' : '/c/125');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }, action);
+    await page.waitForFunction(() => window.turnsBeforeAction > 0);
+    assert.equal(await page.evaluate(() => window.turnsBeforeAction), 10);
+    if (action === 'jump') {
+      await page.waitForFunction(() => {
+        const area = document.querySelector('#conversation-scroll');
+        return document.querySelectorAll('#messages article').length === 64 &&
+          area.scrollHeight - area.scrollTop - area.clientHeight < 3;
+      });
+    }
+  }
+  await page.evaluate(async () => {
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await page.locator('#messages article').count(), 0);
 }
 
 async function checkRendering(page) {
@@ -155,6 +245,7 @@ async function main() {
     await page.locator('#sidebar').waitFor({ state: 'visible' });
     await page.locator('#model-select').waitFor({ state: 'visible' });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    await checkLongHistory(page);
   } finally {
     await browser.close();
   }

@@ -256,9 +256,13 @@ function renderFragment(html: string) {
 type StreamBatch = { until: number; key: string; end: ChildNode | null };
 const streamBatches = new WeakMap<HTMLElement, StreamBatch[]>();
 
+// 只缓存正在增长的顶层表格。按渲染后的 HTML 比较，后出现的引用定义也会使旧行失效。
+const streamTables = new WeakMap<HTMLElement, { prefix: string; body: HTMLTableSectionElement }>();
+
 export function renderInto(parent: HTMLElement, source: string, streaming = false) {
   if (!streaming) {
     streamBatches.delete(parent);
+    streamTables.delete(parent);
     parent.replaceChildren(renderFragment(markdown.render(source)));
     return;
   }
@@ -274,9 +278,9 @@ export function renderInto(parent: HTMLElement, source: string, streaming = fals
     start = batch.until;
     ++keep;
   }
+  if (keep < batches.length) streamTables.delete(parent);
   batches.length = keep;
   const end = batches.at(-1)?.end ?? null;
-  while (parent.lastChild && parent.lastChild !== end) parent.lastChild.remove();
 
   // 最后一个顶层块通常还在增长。之前的块合并清洗和插入，避免长续写逐段调用 DOMPurify。
   let tail = tokens.length;
@@ -286,14 +290,35 @@ export function renderInto(parent: HTMLElement, source: string, streaming = fals
     if (token.type === 'fence' && !openFence(token)) tail = tokens.length;
     break;
   }
+  const html = tail < tokens.length ? markdown.renderer.render(tokens.slice(tail), markdown.options, env) : '';
+  const lastRow = tokens[tail]?.type === 'table_open' && tokens.at(-2)?.type === 'tbody_close'
+    ? html.lastIndexOf('<tr>') : -1;
+  const previous = streamTables.get(parent);
+  if (tail === start && previous && lastRow >= previous.prefix.length && html.startsWith(previous.prefix)) {
+    // 旧末行可能还在生成。保留表头、完整行和横向滚动位置，新行仍经过同一套清洗。
+    const changed = renderFragment('<table><tbody>' + html.slice(previous.prefix.length)).querySelector('tbody');
+    const row = previous.body.lastElementChild;
+    if (row && changed) {
+      row.nextSibling?.remove(); // 行尾换行
+      row.remove();
+      while (changed.firstChild) previous.body.append(changed.firstChild);
+      previous.prefix = html.slice(0, lastRow);
+      return;
+    }
+  }
+  streamTables.delete(parent);
+  while (parent.lastChild && parent.lastChild !== end) parent.lastChild.remove();
   if (tail > start) {
     const stable = tokens.slice(start, tail);
     const key = JSON.stringify(stable);
     parent.append(renderFragment(markdown.renderer.render(stable, markdown.options, env)));
     batches.push({ until: tail, key, end: parent.lastChild });
   }
-  if (tail < tokens.length) {
-    parent.append(renderFragment(markdown.renderer.render(tokens.slice(tail), markdown.options, env)));
+  if (html) {
+    const fragment = renderFragment(html);
+    const body = lastRow >= 0 && fragment.querySelector('tbody');
+    if (body) streamTables.set(parent, { prefix: html.slice(0, lastRow), body });
+    parent.append(fragment);
   }
   streamBatches.set(parent, batches);
 }
