@@ -461,6 +461,38 @@ TEST_F(HistoryIntegration, ReplyVersionsShareAQuestionAndSwitchToTheirOwnTurns)
   EXPECT_EQ(replacement_branch.messages.back().content, "Follow-up answer");
 }
 
+TEST_F(HistoryIntegration, LazyViewDefersOnlyFinalizedReasoningAndScopesItToTheOwnedConversation)
+{
+  const auto id = Value(history_->Create(user_, "Lazy")).id;
+  const auto other = Value(history_->Create(user_, "Other")).id;
+  const auto turn = Value(history_->BeginTurn(user_, id, "first", "Question", model_));
+  const auto ref = Ref(id, turn);
+  Value(history_->SaveProgress(ref, {1, "", "思考"}));
+  auto lazy = [&](std::string_view token = {}) {
+    return Value(history_->GetView(user_, id, token, ReasoningMode::Lazy));
+  };
+  const auto live = lazy();
+  EXPECT_EQ(live.messages.back().reasoning, "思考");
+  ExpectError(history_->Reasoning(user_, id, ref.message_id), ErrorCode::NotFound);
+  Value(history_->Finish(ref, {2, MessageState::Completed, "Answer", "思考🙂", "stop", ""}));
+  const auto done = lazy(live.sync_token);
+  ASSERT_EQ(done.retained, 1u);
+  ASSERT_EQ(done.messages.size(), 1u);
+  EXPECT_TRUE(done.messages.back().reasoning.empty());
+  EXPECT_EQ(done.messages.back().deferred_reasoning_bytes, 10u);
+  EXPECT_EQ(lazy(done.sync_token).retained, 2u);
+  EXPECT_EQ(Value(history_->Reasoning(user_, id, ref.message_id)), "思考🙂");
+  ExpectError(history_->Reasoning(user_, other, ref.message_id), ErrorCode::NotFound);
+  ExpectError(history_->Reasoning(user_, id, turn.user_message.id), ErrorCode::NotFound);
+  ExpectError(history_->Reasoning(NewUser(), id, ref.message_id), ErrorCode::NotFound);
+
+  const auto full = Value(history_->GetView(user_, id, done.sync_token));
+  EXPECT_EQ(full.retained, 0u);
+  ASSERT_EQ(full.messages.size(), 2u);
+  EXPECT_EQ(full.messages.back().reasoning, "思考🙂");
+  EXPECT_EQ(lazy(full.sync_token).retained, 0u);
+}
+
 TEST_F(HistoryIntegration, SyncReusesOnlyConfirmedPrefixesAcrossProgressAndContinuation)
 {
   const auto id = Value(history_->Create(user_, "Incremental")).id;

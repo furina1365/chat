@@ -1,0 +1,22 @@
+$kind: http-request
+url: "{{base_url}}/api/conversation?id={{conversation_id}}&sync={{first_sync}}"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+  X-Chat-Reasoning: lazy
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("切换读取模式时不复用完整快照", () => {
+        pm.response.to.have.status(200);
+        const b = pm.response.json();
+        pm.expect(b).not.to.have.property("retained");
+        pm.expect(b.sync_token).not.to.eql(pm.variables.get("first_sync"));
+        pm.expect(b.messages[1].reasoning).to.eql("");
+        pm.expect(b.messages[1].reasoning_bytes).to.eql(18);
+        pm.expect(b.messages[0]).not.to.have.property("reasoning_bytes");
+      });
+settings:
+  disableCookies: true
+order: 4100

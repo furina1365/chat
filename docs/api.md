@@ -142,6 +142,7 @@
 | POST /api/conversation/rename | conversation_id、title | ok |
 | POST /api/conversation/select | conversation_id、message_id（助手回复 ID） | conversation、messages、sync_token，切换回复版本并恢复该分支的已有续聊 |
 | POST /api/conversation/delete | conversation_id | ok，删除消息、已发送的附件和请求幂等记录 |
+| GET /api/conversation/reasoning | conversation_id、message_id | message_id、reasoning，读取单条已定稿回复的思考原文 |
 | GET /api/conversation/messages | conversation_id，可选 limit（1–500）、before | items、next_before；包含保留的旧分支 |
 | GET /api/conversation/context | conversation_id、last_message_id | items，沿 parent_id 读取上下文 |
 | POST /api/chat/attachments | 查询参数 name、request_id，二进制请求体 | 201，attachment |
@@ -154,6 +155,10 @@
 `GET /api/models` 为支持思考强度的 DeepSeek Chat Completions 模型返回 `reasoning_efforts: ["high", "max"]`。对应聊天请求可传 `reasoning_effort: "high"` 或 `"max"`，缺省为 `"high"`，两档均启用思考模式。给其他模型传该字段，或使用该模型未声明的档位，返回 `400 invalid_request`。
 
 `GET /api/conversation?id=42` 与 `POST /api/conversation/select` 返回按发送顺序排列的完整当前分支。非空分支同时返回 `sync_token`，客户端可将它和本次确认的消息列表一起保存。临时展示的 SSE 消息不属于这份快照。
+
+网页在上述两个接口发送 `X-Chat-Reasoning: lazy`。对于 `state=completed` 且 `finish_reason` 不为 `length` 的助手回复，若思考内容非空，响应以 `reasoning: ""` 和 `reasoning_bytes`（原文 UTF-8 字节数）代替原文。其他消息仍返回原文，确保进度和续写前缀完整。省略请求头时维持原有完整响应。两种模式的同步标识不通用，切换时返回完整分支。
+
+展开时请求 `GET /api/conversation/reasoning?conversation_id=42&message_id=102`，返回 `{"message_id":"102","reasoning":"原文"}`。只允许读取当前账号在指定对话中已完成且未截断的助手回复，包含保留的其他分支。消息不存在、类型或状态不符、对话不匹配、账号不符均返回 404。已加载的内容可在本页按消息复用。
 
 再次读取时可用 `GET /api/conversation?id=42&sync=<sync_token>`。服务端仍校验对话归属，并始终返回完整的 `conversation`。按以下规则更新本地快照。
 

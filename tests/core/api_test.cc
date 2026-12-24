@@ -299,7 +299,7 @@ TEST(ApiRequestPolicy, SetsOriginHeadersOnAcceptedRequestsAndPreflight)
   const auto wire = HttpResponseTestPeer::Output(*preflight);
   EXPECT_EQ(wire.find("HTTP/1.1 204 No Content\r\n"), 0U);
   EXPECT_NE(wire.find("\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n"), wire.npos);
-  EXPECT_NE(wire.find("\r\nAccess-Control-Allow-Headers: Content-Type, X-Chat-Request, X-Chat-Session\r\n"), wire.npos);
+  EXPECT_NE(wire.find("\r\nAccess-Control-Allow-Headers: Content-Type, X-Chat-Request, X-Chat-Session, X-Chat-Reasoning\r\n"), wire.npos);
 }
 
 TEST(ApiRequestPolicy, RejectsInvalidHeadersOriginsAndMutationRequests)

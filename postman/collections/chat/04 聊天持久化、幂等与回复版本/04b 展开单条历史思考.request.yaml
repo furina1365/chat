@@ -1,0 +1,18 @@
+$kind: http-request
+url: "{{base_url}}/api/conversation/reasoning?conversation_id={{conversation_id}}&message_id={{first_assistant}}"
+method: GET
+headers:
+  Cookie: "{{cookie_a}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("按消息读取原始思考", () => {
+        pm.response.to.have.status(200);
+        const b = pm.response.json();
+        pm.expect(b.message_id).to.eql(pm.variables.get("first_assistant"));
+        pm.expect(b.reasoning).to.eql(JSON.parse(pm.variables.get("first_reply")).reasoning);
+      });
+settings:
+  disableCookies: true
+order: 4200

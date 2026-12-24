@@ -26,6 +26,10 @@ async function main() {
     const separator = cookie.indexOf('=');
     await context.addCookies([{ name: cookie.slice(0, separator), value: cookie.slice(separator + 1), url }]);
     const page = await context.newPage();
+    let reasoningRequests = 0;
+    page.on('request', request => {
+      if (request.url().includes('/api/conversation/reasoning?')) reasoningRequests++;
+    });
     await page.goto(url);
     await page.locator('#prompt:enabled').waitFor();
 
@@ -138,12 +142,32 @@ async function main() {
     );
     await releaseGate('release-mid-open');
     await finishedReply.waitFor({ timeout: 10000 });
+    assert.equal(reasoningRequests, 0, 'a completed stream already supplied the reasoning');
+    const historyResponse = page.waitForResponse(res => res.url().includes('/api/conversation?id='));
     await page.reload();
+    const history = await historyResponse;
+    const saved = (await history.json()).messages.at(-1);
+    assert.equal(saved.reasoning, '');
+    assert.ok(saved.reasoning_bytes > 0);
+    assert.equal(reasoningRequests, 0);
     await finishedReply.waitFor({ timeout: 10000 });
     assert.equal(await finishedReply.locator('details.thinking').evaluate((el) => el.open), false);
     const historyContent = finishedReply.locator('.thinking-content');
     assert.equal(await historyContent.evaluate(el => el.childElementCount), 0, 'collapsed history skips Markdown rendering');
+    await page.route('**/api/conversation/reasoning?*', route => route.abort(), { times: 1 });
     await humanClick(page, finishedReply.locator('details.thinking summary'));
+    await historyContent.getByText(/重新展开/).waitFor();
+    const toggle = finishedReply.locator('details.thinking summary');
+    await humanClick(page, toggle);
+    const pending = Promise.withResolvers();
+    await page.route('**/api/conversation/reasoning?*', pending.resolve, { times: 1 });
+    await humanClick(page, toggle);
+    const route = await pending.promise;
+    await historyContent.getByText(/正在加载/).waitFor();
+    await humanClick(page, toggle);
+    await humanClick(page, toggle);
+    assert.equal(reasoningRequests, 2, 'reopening while loading must reuse the pending request');
+    await route.continue();
     const paragraph = await historyContent.locator('p').first().elementHandle({ timeout: 5000 });
     assert.match(await paragraph.textContent(), /Pre-open reasoning paragraph 0/);
     assert.match(await historyContent.textContent(), /Continued reasoning 0/);
@@ -152,6 +176,7 @@ async function main() {
     await humanClick(page, finishedReply.locator('details.thinking summary'));
     await humanClick(page, finishedReply.locator('details.thinking summary'));
     assert.equal(await historyContent.evaluate((el, first) => el.firstElementChild === first, paragraph), true);
+    assert.equal(reasoningRequests, 2, 'one failed request, one retry and no extra request on reopen');
 
     // Scenario 2: keyboard focus & click toggle while body delta is streaming after thinking
     await page.locator('#new-chat').click();
