@@ -11,6 +11,7 @@ interface ReasoningView {
   content: HTMLDivElement;
   text: string;
   needsRender: boolean;
+  deferred?: { load(): Promise<string>; loading: boolean };
   messageId?: string;
 }
 
@@ -90,6 +91,7 @@ export function isNearEnd(target: HTMLElement, threshold = 120) {
 }
 
 export function createMessageRenderer(state: ChatState, attachmentDrafts: AttachmentDrafts, actions: {
+  loadReasoning(conversationId: string, messageId: string): Promise<string>;
   selectReply(conversation: Conversation, messageId: string, previousMessageId?: string): void;
   regenerateReply(conversation: Conversation): void;
   continueReply(conversation: Conversation, message: Message): void;
@@ -138,6 +140,7 @@ export function createMessageRenderer(state: ChatState, attachmentDrafts: Attach
       if (!details.isConnected) return;
       setReasoningExpanded(conversation, view.messageId, details.open);
       if (!details.open) return;
+      if (view.deferred && !view.text) view.needsRender = true;
       renderReasoning(view);
       if (details.dataset.state === 'thinking') scrollToEnd(content);
     });
@@ -146,8 +149,23 @@ export function createMessageRenderer(state: ChatState, attachmentDrafts: Attach
 
   function renderReasoning(view: ReasoningView) {
     if (!view.needsRender) return;
-    renderContent(view.content, view.text, view.details.dataset.state === 'thinking');
     view.needsRender = false;
+    const deferred = view.deferred;
+    if (deferred && !view.text) {
+      if (deferred.loading) return;
+      deferred.loading = true;
+      view.content.textContent = '正在加载思考过程…';
+      void deferred.load().then(text => {
+        if (view.deferred !== deferred) return;
+        view.text = text;
+        view.needsRender = true;
+        if (view.details.open) renderReasoning(view);
+      }).catch(() => {
+        if (view.deferred === deferred) view.content.textContent = '加载失败，请重新展开重试。';
+      }).finally(() => { deferred.loading = false; });
+      return;
+    }
+    renderContent(view.content, view.text, view.details.dataset.state === 'thinking');
   }
 
   function syncReasoningView(
@@ -285,11 +303,25 @@ export function createMessageRenderer(state: ChatState, attachmentDrafts: Attach
     syncChildren(view.actions, actionChildren);
 
     const parts: HTMLElement[] = [];
-    if (message.reasoning?.trim()) {
+    if (message.reasoning?.trim() || message.reasoning_bytes) {
       const state = message.state === 'generating' && !hasBody ? 'thinking'
         : interrupted && !hasBody ? 'interrupted' : 'done';
       view.reasoning ??= createReasoningView(conversation, message.id, message.state === 'generating');
-      parts.push(syncReasoningView(view.reasoning, message.reasoning, state, conversation, message.id));
+      const reasoning = view.reasoning;
+      const id = message.id;
+      // 同一条已定稿回复复用加载结果，包括在切换分支之后。
+      if (message.reasoning_bytes && id) {
+        if (!reasoning.deferred) {
+          reasoning.deferred = { load: () => actions.loadReasoning(conversation.id, id), loading: false };
+          reasoning.text = '';
+          reasoning.content.replaceChildren();
+          reasoning.needsRender = true;
+        }
+      } else {
+        reasoning.deferred = undefined;
+      }
+      parts.push(syncReasoningView(reasoning, reasoning.deferred ? reasoning.text : message.reasoning ?? '',
+        state, conversation, id));
     }
     if (hasBody || showRefusal) {
       const streaming = message.state === 'generating';

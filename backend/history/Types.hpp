@@ -99,6 +99,8 @@ namespace history
     std::string reasoning_effort;
   };
 
+  enum class ReasoningMode { Full, Lazy };
+
   struct Message
   {
     MessageId id = 0;
@@ -118,6 +120,9 @@ namespace history
     bool reasoning_prefix_unsupported = false;
     std::uint64_t sequence = 0;
     std::vector<attachments::Attached> attachments{};
+
+    // 非零表示已定稿的思考内容未随本次快照返回。
+    std::size_t deferred_reasoning_bytes = 0;
 
     bool CanContinue() const;
   };

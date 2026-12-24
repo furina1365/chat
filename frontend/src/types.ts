@@ -63,6 +63,7 @@ export interface Message {
   content: string;
   attachments?: MessageAttachment[];
   reasoning?: string;
+  reasoning_bytes?: number;
   finish_reason?: string;
   error?: string;
   interrupted?: boolean;
@@ -167,6 +168,7 @@ export interface GetResponses {
   '/api/token-usage': { personal: TokenUsage; site: TokenUsage };
   '/api/conversations': { items: ConversationSummary[]; next: HistoryCursor | null };
   [path: `/api/conversations?${string}`]: GetResponses['/api/conversations'];
+  [path: `/api/conversation/reasoning?${string}`]: { message_id: string; reasoning: string };
   [path: `/api/conversation?${string}`]: ConversationView;
 }
 

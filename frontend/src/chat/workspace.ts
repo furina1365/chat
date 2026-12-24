@@ -37,6 +37,7 @@ export function bindChat(client: Client, credential: ChatCredentialGate, shell: 
   });
   const messages = createMessageRenderer(state, composer.attachmentDrafts, {
     selectReply: history.selectReply,
+    loadReasoning: history.loadReasoning,
     regenerateReply: conversation => replies.regenerateReply(conversation),
     continueReply: (conversation, message) => replies.continueReply(conversation, message),
   });

@@ -10,7 +10,14 @@ namespace history
 using namespace detail;
 namespace
 {
-const std::string message_columns = "id,conversation_id,parent_id,role,state,content,reasoning,finish_reason,error,created_at,updated_at,generation_id,model_provider,model_name,reasoning_effort,reasoning_prefix_unsupported,sequence";
+const std::string message_start = "id,conversation_id,parent_id,role,state,content,";
+const std::string message_end = ",finish_reason,error,created_at,updated_at,generation_id,model_provider,"
+                                "model_name,reasoning_effort,reasoning_prefix_unsupported,sequence";
+const std::string message_columns = message_start + "reasoning" + message_end;
+// 只延迟读取不能再被续写的回复。生成进度与续写前缀仍随快照返回。
+const std::string finalized = "role='assistant' AND state='completed' AND finish_reason<>'length'";
+const std::string lazy_columns = message_start + "IF(" + finalized + ",'',reasoning)" + message_end +
+                                 ",OCTET_LENGTH(reasoning)";
 
 const std::string model_columns =
     "id,role,content,EXISTS(SELECT 1 FROM chat_message_attachments WHERE message_id=messages.id)";
@@ -250,7 +257,8 @@ struct History::Impl
     return result;
   }
 
-  ConversationView View(db::MySql::Connection &connection, Conversation conversation, SyncCursor sync = {})
+  ConversationView View(db::MySql::Connection &connection, Conversation conversation, SyncCursor sync,
+                        ReasoningMode mode)
   {
     ConversationView view{std::move(conversation), {}};
     const auto id = view.conversation.id;
@@ -264,7 +272,9 @@ struct History::Impl
 
     // 同时记录末条之前和包含末条的摘要。续写和生成进度会原地更新末条，
     // 新一轮则可复用整个旧分支。旧版本的兄弟回复、附件提取状态也可能变化。
-    std::string digest = crypto::Hash(std::to_string(id));
+    // 两种表示的已确认前缀不能互用。
+    const bool lazy = mode == ReasoningMode::Lazy;
+    std::string digest = crypto::Hash((lazy ? "lazy:" : "") + std::to_string(id));
     for (std::size_t i = 0; i < path.size(); ++i)
     {
       const auto &row = path[i];
@@ -291,7 +301,12 @@ struct History::Impl
         view.retained = i + 1;
     }
     view.sync_token += digest;
-    view.messages = ReadMessages<Message>(connection, id, path, view.retained, message_columns, ReadMessage);
+    view.messages = ReadMessages<Message>(connection, id, path, view.retained, lazy ? lazy_columns : message_columns,
+        [lazy](const Row &row) {
+          auto message = ReadMessage(row);
+          if (lazy && message.reasoning.empty()) message.deferred_reasoning_bytes = db::Number(row, 17);
+          return message;
+        });
     for (auto &message : view.messages)
     {
       if (auto it = versions.find(message.id); it != versions.end()) message.versions = it->second;
@@ -596,18 +611,19 @@ Result<Conversation> History::Get(UserId user, ConversationId conversation)
     return current;
   });
 }
-Result<ConversationView> History::GetView(UserId user, ConversationId conversation, std::string_view sync_token)
+Result<ConversationView> History::GetView(UserId user, ConversationId conversation, std::string_view sync_token,
+                                         ReasoningMode mode)
 {
   return Guard<ConversationView>([&] {
     const auto sync = SyncCursor::Parse(sync_token);
     auto connection = db::Take(impl_->mysql.Acquire());
     auto current = impl_->BeginView(connection, user, conversation);
-    auto view = impl_->View(connection, std::move(current), sync);
+    auto view = impl_->View(connection, std::move(current), sync, mode);
     db::Take(connection.Commit());
     return view;
   });
 }
-Result<ConversationView> History::SelectReply(UserId user, ConversationId conversation, MessageId reply)
+Result<ConversationView> History::SelectReply(UserId user, ConversationId conversation, MessageId reply, ReasoningMode mode)
 {
   return Guard<ConversationView>([&] {
     auto connection = db::Take(impl_->mysql.Acquire());
@@ -620,9 +636,21 @@ Result<ConversationView> History::SelectReply(UserId user, ConversationId conver
     db::Take(connection.Execute("UPDATE conversations SET current_message_id=?,updated_at=? WHERE id=? AND user_id=?", {last, now, conversation, user}));
     owner.conversation.current_message_id = last;
     owner.conversation.updated_at = Time(now);
-    auto view = impl_->View(connection, std::move(owner.conversation));
+    auto view = impl_->View(connection, std::move(owner.conversation), {}, mode);
     db::Take(connection.Commit());
     return view;
+  });
+}
+Result<std::string> History::Reasoning(UserId user, ConversationId conversation, MessageId message)
+{
+  return Guard<std::string>([&] {
+    auto connection = db::Take(impl_->mysql.Acquire());
+    auto rows = db::Take(connection.Query(
+        "SELECT reasoning FROM messages WHERE conversation_id=? AND id=? AND " + finalized +
+        " AND EXISTS(SELECT 1 FROM conversations WHERE id=messages.conversation_id AND user_id=?)",
+        {conversation, message, user}));
+    if (rows.values.empty()) throw Error{ErrorCode::NotFound, "消息不存在。"};
+    return std::move(rows.values.front()[0].value());
   });
 }
 Result<ConversationPage> History::List(UserId user, std::size_t limit,

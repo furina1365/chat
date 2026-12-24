@@ -44,6 +44,14 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
     } catch { /* The next history read can restore the order. */ }
   }
 
+  async function loadReasoning(conversationId: string, messageId: string) {
+    const data = await api(`/api/conversation/reasoning?conversation_id=${conversationId}&message_id=${messageId}`);
+    if (data.message_id !== messageId || typeof data.reasoning !== 'string' || !data.reasoning) {
+      throw new Error('思考内容格式异常。');
+    }
+    return data.reasoning;
+  }
+
   async function refreshConversation(conversation: Conversation) {
     const refresh = {};
     latestRefresh.set(conversation, refresh);
@@ -64,6 +72,12 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
     conversation.messages = messages.map((message, index) => {
       if (index < retained) return message;
       const existing = message.id && previous.get(message.id);
+      // 正常完成的 SSE 已收到这条定稿回复。轮询中的片段和可续写的旧前缀不能复用。
+      if (message.reasoning_bytes && existing && existing.state === 'completed' && existing.finish_reason !== 'length'
+          && existing.reasoning && new TextEncoder().encode(existing.reasoning).length === message.reasoning_bytes) {
+        message.reasoning = existing.reasoning;
+        delete message.reasoning_bytes;
+      }
       const keys = Object.keys(message) as (keyof Message)[];
       if (!existing || Object.keys(existing).length !== keys.length) return message;
       // 刷新历史时保留内容相同的节点，避免清除用户选中的文字。
@@ -198,7 +212,7 @@ export function bindHistory(client: Client, state: ChatState, drafts: Drafts, vi
   }
 
   return {
-    pages, loadDetail, selectReply, clear, forget, refreshRecentOrder,
+    pages, loadDetail, loadReasoning, selectReply, clear, forget, refreshRecentOrder,
     refresh: refreshConversation, recordError: recordConversationError, poll: scheduleConversationPoll,
   };
 }

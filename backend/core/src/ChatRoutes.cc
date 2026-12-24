@@ -12,6 +12,15 @@
 
 namespace chat
 {
+namespace
+{
+history::ReasoningMode ReasoningModeFor(const HttpRequest &request)
+{
+  return detail::Header(request, "x-chat-reasoning") == "lazy"
+      ? history::ReasoningMode::Lazy : history::ReasoningMode::Full;
+}
+} // namespace
+
 void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &history,
                         const ai::ModelManager &models, const quota::Ledger &quota,
                         generation::Generation &service, SubmitTask business_tasks,
@@ -67,12 +76,19 @@ void RegisterChatRoutes(HttpRouter &router, auth::Auth &auth, history::History &
     auto query = detail::Query(request, {"id", "sync"});
     const auto sync = query.value("sync", std::string{});
     if (query.contains("sync") && sync.empty()) throw std::invalid_argument("sync");
-    auto view = detail::HistoryTake(history.GetView(context.user_id, detail::Id(query, "id"), sync));
+    auto view = detail::HistoryTake(history.GetView(context.user_id, detail::Id(query, "id"), sync, ReasoningModeFor(request)));
     response->Reply("200 OK", detail::ConversationView(view, models).dump());
+  });
+  route("GET", "/api/conversation/reasoning", [&history](const auto &context, const auto &request, const auto &response) {
+    auto query = detail::Query(request, {"conversation_id", "message_id"});
+    const auto id = detail::Id(query, "message_id");
+    auto reasoning = detail::HistoryTake(history.Reasoning(context.user_id, detail::Id(query, "conversation_id"), id));
+    response->Reply("200 OK", Json{{"message_id", std::to_string(id)}, {"reasoning", std::move(reasoning)}}.dump());
   });
   route("POST", "/api/conversation/select", [&history, &models](const auto &context, const auto &request, const auto &response) {
     auto body = detail::Body(request, {"conversation_id", "message_id"});
-    auto view = detail::HistoryTake(history.SelectReply(context.user_id, detail::Id(body, "conversation_id"), detail::Id(body, "message_id")));
+    auto view = detail::HistoryTake(history.SelectReply(context.user_id, detail::Id(body, "conversation_id"),
+                                                        detail::Id(body, "message_id"), ReasoningModeFor(request)));
     response->Reply("200 OK", detail::ConversationView(view, models).dump());
   });
   route("POST", "/api/conversation/rename", [&history](const auto &context, const auto &request, const auto &response) {

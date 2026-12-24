@@ -1,0 +1,21 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: GET
+  url: '{{base_url}}/api/conversation/reasoning?conversation_id=101&message_id=202'
+  headers:
+  - key: Cookie
+    value: '{{cookie_a}}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {"message_id": "202", "reasoning": "先整理思路。"}
+order: 1000

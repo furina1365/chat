@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   summary: 账号认证、用户管理、资料库、历史会话与流式聊天 HTTP 接口定义
   description: >-
-    Chat 服务全部 42 个生产 HTTP 接口的机器可读 OpenAPI 3.1 契约。
+    Chat 服务所有生产 HTTP 接口的机器可读 OpenAPI 3.1 契约。
     ID 以十进制字符串表示，业务 POST 须携带 `X-Chat-Request: 1`。
     请求体默认使用 `application/json`，资料库上传使用 `application/octet-stream`。
     领域术语遵循仓库根目录 `GLOSSARY.md`（首段输出、继续生成、重新生成、
@@ -34,6 +34,13 @@ components:
       name: example_chat_session_admin
       description: 管理员 HttpOnly 会话 Cookie（独立于普通用户会话）
   parameters:
+    ReasoningHeader:
+      name: X-Chat-Reasoning
+      in: header
+      description: 传入 lazy 时延迟读取已完成且未截断的助手思考。省略时随消息返回全文。
+      schema:
+        type: string
+        enum: [lazy]
     CsrfHeader:
       name: X-Chat-Request
       in: header
@@ -391,6 +398,11 @@ components:
           type: string
         reasoning:
           type: string
+          description: 含 reasoning_bytes 时为空字符串。
+        reasoning_bytes:
+          type: integer
+          minimum: 1
+          description: 仅延迟读取时提供，表示省略的思考内容的 UTF-8 字节数。
         finish_reason:
           type: string
         error:
@@ -2327,6 +2339,7 @@ paths:
       security:
         - sessionCookie: []
       parameters:
+        - $ref: "#/components/parameters/ReasoningHeader"
         - $ref: "#/components/parameters/SessionBindingHeader"
         - name: id
           in: query
@@ -2359,6 +2372,54 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/conversation/reasoning:
+    get:
+      tags: [Chat]
+      operationId: getConversationReasoning
+      summary: 读取一条已完成且未截断的助手回复的思考原文
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/SessionBindingHeader"
+        - name: conversation_id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[1-9][0-9]*$"
+        - name: message_id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[1-9][0-9]*$"
+      responses:
+        "200":
+          description: 思考原文
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [message_id, reasoning]
+                properties:
+                  message_id:
+                    type: string
+                    pattern: "^[1-9][0-9]*$"
+                  reasoning:
+                    type: string
+        "400":
+          description: 查询参数格式错误或重复
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: 消息不可用、对话不匹配或不属于当前账号
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/conversation/select:
     post:
       tags: [Chat]
@@ -2367,6 +2428,7 @@ paths:
       security:
         - sessionCookie: []
       parameters:
+        - $ref: "#/components/parameters/ReasoningHeader"
         - $ref: "#/components/parameters/CsrfHeader"
         - $ref: "#/components/parameters/SessionBindingHeader"
       requestBody:

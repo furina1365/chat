@@ -43,10 +43,13 @@ namespace history
     Result<Conversation> Get(UserId user_id, ConversationId conversation_id);
     // 同步时保留上次快照的前 retained 条消息，messages 包含其后的完整后缀。
     Result<ConversationView> GetView(UserId user_id, ConversationId conversation_id,
-                                     std::string_view sync_token = {});
+                                     std::string_view sync_token = {},
+                                     ReasoningMode mode = ReasoningMode::Full);
+    Result<std::string> Reasoning(UserId user_id, ConversationId conversation_id, MessageId assistant_message_id);
     // 切换到指定回复，恢复该分支已有的最新续聊；生成期间返回 Conflict。
     Result<ConversationView> SelectReply(UserId user_id, ConversationId conversation_id,
-                                          MessageId assistant_message_id);
+                                          MessageId assistant_message_id,
+                                          ReasoningMode mode = ReasoningMode::Full);
     Result<ConversationPage> List(UserId user_id, std::size_t limit = 50,
                                   const std::optional<ConversationCursor> &before = std::nullopt,
                                   const std::string &title_query = {});

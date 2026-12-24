@@ -1,0 +1,30 @@
+$kind: http-example
+name: 200 OK
+request:
+  method: GET
+  url: '{{base_url}}/api/conversation?id=101&sync=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+  headers:
+  - key: X-Chat-Reasoning
+    value: lazy
+  - key: Cookie
+    value: '{{cookie_a}}'
+response:
+  statusCode: 200
+  statusText: OK
+  headers:
+  - key: Content-Type
+    value: application/json; charset=utf-8
+  - key: Cache-Control
+    value: no-store
+  body:
+    type: json
+    content: |-
+      {
+        "conversation": {"id": "101", "title": "新对话", "current_message_id": "202", "active_message_id": null, "created_at": 1733200000000, "updated_at": 1733200002000},
+        "sync_token": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "messages": [
+          {"id": "201", "role": "user", "parent_id": null, "created_at": 1733200001000, "state": "completed", "content": "你好", "reasoning": "", "finish_reason": "", "error": "", "interrupted": false, "truncated": false},
+          {"id": "202", "role": "assistant", "parent_id": "201", "created_at": 1733200001000, "state": "completed", "content": "你好世界", "reasoning": "", "reasoning_bytes": 18, "finish_reason": "stop", "error": "", "interrupted": false, "truncated": false, "provider": "deepseek", "model": "deepseek-v4-flash", "versions": {"index": 1, "total": 1, "previous_id": null, "next_id": null}}
+        ]
+      }
+order: 1000

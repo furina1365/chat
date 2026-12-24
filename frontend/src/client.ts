@@ -27,9 +27,14 @@ export function createClient(apiBase: string, onSignOut?: (message: string) => v
   function api<P extends keyof GetResponses>(path: P, body?: undefined, signal?: AbortSignal): Promise<GetResponses[P]>;
   function api<P extends keyof PostContracts>(path: P, body: PostContracts[P]['body'], signal?: AbortSignal): Promise<PostContracts[P]['response']>;
   async function api(path: string, body?: object, signal?: AbortSignal): Promise<unknown> {
+    const headers = apiHeaders(body !== undefined, path !== '/api/auth/config');
+    // 旧服务会忽略该请求头，继续返回完整思考。
+    if (path.startsWith('/api/conversation?') || path === '/api/conversation/select') {
+      headers['X-Chat-Reasoning'] = 'lazy';
+    }
     return requestJson(path, {
       method: body === undefined ? 'GET' : 'POST',
-      headers: apiHeaders(body !== undefined, path !== '/api/auth/config'),
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     });

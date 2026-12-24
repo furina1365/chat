@@ -3,6 +3,7 @@ id: efd53cec-0207-48be-bbd0-6a16cae53f59
 url: "{{base_url}}/api/conversation/select"
 method: POST
 headers:
+  X-Chat-Reasoning: lazy
   Cookie: "{{cookie_a}}"
   Content-Type: application/json
   X-Chat-Request: "1"
@@ -20,6 +21,8 @@ scripts:
       pm.test("切换分支返回完整快照和新同步标识", () => {
         const b = pm.response.json();
         pm.expect(b).not.to.have.property("retained");
+        pm.expect(b.messages[1].reasoning_bytes).to.eql(18);
+        pm.expect(b.messages[1].reasoning).to.eql("");
         pm.expect(b.sync_token).to.be.a("string").and.not.eql(pm.variables.get("latest_sync"));
       });
       pm.test("恢复分支保留原消息时间", () => {
