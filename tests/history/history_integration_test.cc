@@ -25,6 +25,7 @@ using namespace history;
 using namespace std::chrono_literals;
 thread_local std::chrono::system_clock::time_point replay_lease_deadline;
 thread_local std::size_t select_count = 0;
+thread_local std::size_t message_body_reads = 0;
 
 // 在指定 SQL 执行前用另一条连接提交修改，避免用 sleep 猜测两个事务的顺序。
 struct BeforeQuery
@@ -44,6 +45,9 @@ extern "C" int __wrap_mysql_real_query(MYSQL *mysql, const char *query, unsigned
 {
   const std::string_view sql(query, length);
   if (sql.rfind("SELECT ", 0) == 0 || sql.rfind("WITH ", 0) == 0) ++select_count;
+  if (sql.rfind("SELECT ", 0) == 0 && sql.find(" FROM messages ") != sql.npos &&
+      (sql.find("content") != sql.npos || sql.find("reasoning") != sql.npos))
+    ++message_body_reads;
   if (BeforeQuery::pending && sql.rfind(BeforeQuery::pending->prefix, 0) == 0)
     std::exchange(BeforeQuery::pending, nullptr)->action();
   if (replay_lease_deadline != std::chrono::system_clock::time_point{} &&
@@ -412,6 +416,49 @@ TEST_F(HistoryIntegration, ReplayedTurnKeepsMessageIdsAndConflictingInputsAreRej
   EXPECT_EQ(finished_replay.assistant_message.state, MessageState::Completed);
   EXPECT_EQ(finished_replay.assistant_message.content, "Saved answer");
   EXPECT_EQ(finished_replay.assistant_message.reasoning, "Saved thought");
+}
+
+TEST_F(HistoryIntegration, NewTurnsAndRenewalsDoNotReadMessageBodies)
+{
+  const auto id = Value(history_->Create(user_, "Metadata only")).id;
+  select_count = message_body_reads = 0;
+  const auto first = Value(history_->BeginTurn(user_, id, "first", "Question", model_));
+  EXPECT_LE(select_count, 2u);
+  EXPECT_EQ(message_body_reads, 0u);
+  const auto ref = Ref(id, first);
+  Value(history_->Finish(ref, {1, MessageState::Completed, "Answer", std::string(65536, 'r'), "stop", ""}));
+
+  select_count = message_body_reads = 0;
+  const auto next = Value(history_->BeginTurn(user_, id, "second", "Next", model_));
+  EXPECT_LE(select_count, 3u);
+  EXPECT_EQ(message_body_reads, 0u);
+  EXPECT_EQ(next.user_message.parent_id, first.assistant_message.id);
+  EXPECT_EQ(next.assistant_message.parent_id, next.user_message.id);
+  const auto replay = Value(history_->BeginTurn(user_, id, "second", "Next", model_));
+  EXPECT_FALSE(replay.created);
+  for (const auto &pair : {std::pair{&next.user_message, &replay.user_message},
+                           std::pair{&next.assistant_message, &replay.assistant_message}})
+  {
+    const auto &[created, stored] = pair;
+    EXPECT_EQ(created->id, stored->id);
+    EXPECT_EQ(created->conversation_id, stored->conversation_id);
+    EXPECT_EQ(created->parent_id, stored->parent_id);
+    EXPECT_EQ(created->role, stored->role);
+    EXPECT_EQ(created->state, stored->state);
+    EXPECT_EQ(created->content, stored->content);
+    EXPECT_EQ(created->created_at, stored->created_at);
+    EXPECT_EQ(created->updated_at, stored->updated_at);
+    EXPECT_EQ(created->generation_id, stored->generation_id);
+    EXPECT_EQ(created->generation_model.model, stored->generation_model.model);
+  }
+
+  auto generation = Ref(id, next);
+  Value(history_->SaveProgress(generation, {1, "partial", std::string(65536, 'r')}));
+  message_body_reads = 0;
+  Value(history_->RenewLease(generation));
+  generation.generation_id = "SECOND";
+  ExpectError(history_->RenewLease(generation), ErrorCode::Conflict);
+  EXPECT_EQ(message_body_reads, 0u);
 }
 
 TEST_F(HistoryIntegration, ReplyVersionsShareAQuestionAndSwitchToTheirOwnTurns)
