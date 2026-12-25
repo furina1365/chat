@@ -105,7 +105,8 @@ chat_test_executable(chat_history_tests
   quota/ledger_integration_test.cc
   support/allocation_fault.cc
 )
-target_link_options(chat_history_tests PRIVATE "LINKER:--wrap=mysql_thread_init" "LINKER:--wrap=mysql_real_query")
+target_link_options(chat_history_tests PRIVATE "LINKER:--wrap=mysql_thread_init" "LINKER:--wrap=mysql_real_query"
+  "LINKER:--wrap=mysql_fetch_fields")
 chat_python_test(integration.history.progress "integration;history;db" 150 tests.support.run_with_server
   --database-only "$<TARGET_FILE:chat_history_tests>" --gtest_filter=HistoryIntegration.*:StorageIntegration.*)
 chat_test_executable(chat_mysql_idle_tests database/mysql_idle_integration_test.cc)

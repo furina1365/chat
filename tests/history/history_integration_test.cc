@@ -40,14 +40,30 @@ struct BeforeQuery
 thread_local BeforeQuery *BeforeQuery::pending = nullptr;
 }
 
+// 按实际返回列的来源判断正文回读，覆盖 SELECT * 和别名，避免误计 reasoning_effort。
+extern "C" MYSQL_FIELD *__real_mysql_fetch_fields(MYSQL_RES *result);
+extern "C" MYSQL_FIELD *__wrap_mysql_fetch_fields(MYSQL_RES *result)
+{
+  auto *fields = __real_mysql_fetch_fields(result);
+  for (unsigned i = 0; i < mysql_num_fields(result); ++i)
+  {
+    const auto &field = fields[i];
+    if (!field.org_table || std::string_view(field.org_table) != "messages" || !field.org_name) continue;
+    const std::string_view name(field.org_name);
+    if (name == "content" || name == "reasoning")
+    {
+      ++message_body_reads;
+      break;
+    }
+  }
+  return fields;
+}
+
 extern "C" int __real_mysql_real_query(MYSQL *mysql, const char *query, unsigned long length);
 extern "C" int __wrap_mysql_real_query(MYSQL *mysql, const char *query, unsigned long length)
 {
   const std::string_view sql(query, length);
   if (sql.rfind("SELECT ", 0) == 0 || sql.rfind("WITH ", 0) == 0) ++select_count;
-  if (sql.rfind("SELECT ", 0) == 0 && sql.find(" FROM messages ") != sql.npos &&
-      (sql.find("content") != sql.npos || sql.find("reasoning") != sql.npos))
-    ++message_body_reads;
   if (BeforeQuery::pending && sql.rfind(BeforeQuery::pending->prefix, 0) == 0)
     std::exchange(BeforeQuery::pending, nullptr)->action();
   if (replay_lease_deadline != std::chrono::system_clock::time_point{} &&
@@ -436,6 +452,7 @@ TEST_F(HistoryIntegration, NewTurnsAndRenewalsDoNotReadMessageBodies)
   EXPECT_EQ(next.assistant_message.parent_id, next.user_message.id);
   const auto replay = Value(history_->BeginTurn(user_, id, "second", "Next", model_));
   EXPECT_FALSE(replay.created);
+  EXPECT_GT(message_body_reads, 0u) << "Replay must exercise the message body read counter";
   for (const auto &pair : {std::pair{&next.user_message, &replay.user_message},
                            std::pair{&next.assistant_message, &replay.assistant_message}})
   {
