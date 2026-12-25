@@ -25,6 +25,7 @@ using namespace history;
 using namespace std::chrono_literals;
 thread_local std::chrono::system_clock::time_point replay_lease_deadline;
 thread_local std::size_t select_count = 0;
+thread_local std::size_t message_body_reads = 0;
 
 // 在指定 SQL 执行前用另一条连接提交修改，避免用 sleep 猜测两个事务的顺序。
 struct BeforeQuery
@@ -37,6 +38,25 @@ struct BeforeQuery
   ~BeforeQuery() { pending = nullptr; }
 };
 thread_local BeforeQuery *BeforeQuery::pending = nullptr;
+}
+
+// 按实际返回列的来源判断正文回读，覆盖 SELECT * 和别名，避免误计 reasoning_effort。
+extern "C" MYSQL_FIELD *__real_mysql_fetch_fields(MYSQL_RES *result);
+extern "C" MYSQL_FIELD *__wrap_mysql_fetch_fields(MYSQL_RES *result)
+{
+  auto *fields = __real_mysql_fetch_fields(result);
+  for (unsigned i = 0; i < mysql_num_fields(result); ++i)
+  {
+    const auto &field = fields[i];
+    if (!field.org_table || std::string_view(field.org_table) != "messages" || !field.org_name) continue;
+    const std::string_view name(field.org_name);
+    if (name == "content" || name == "reasoning")
+    {
+      ++message_body_reads;
+      break;
+    }
+  }
+  return fields;
 }
 
 extern "C" int __real_mysql_real_query(MYSQL *mysql, const char *query, unsigned long length);
@@ -412,6 +432,50 @@ TEST_F(HistoryIntegration, ReplayedTurnKeepsMessageIdsAndConflictingInputsAreRej
   EXPECT_EQ(finished_replay.assistant_message.state, MessageState::Completed);
   EXPECT_EQ(finished_replay.assistant_message.content, "Saved answer");
   EXPECT_EQ(finished_replay.assistant_message.reasoning, "Saved thought");
+}
+
+TEST_F(HistoryIntegration, NewTurnsAndRenewalsDoNotReadMessageBodies)
+{
+  const auto id = Value(history_->Create(user_, "Metadata only")).id;
+  select_count = message_body_reads = 0;
+  const auto first = Value(history_->BeginTurn(user_, id, "first", "Question", model_));
+  EXPECT_LE(select_count, 2u);
+  EXPECT_EQ(message_body_reads, 0u);
+  const auto ref = Ref(id, first);
+  Value(history_->Finish(ref, {1, MessageState::Completed, "Answer", std::string(65536, 'r'), "stop", ""}));
+
+  select_count = message_body_reads = 0;
+  const auto next = Value(history_->BeginTurn(user_, id, "second", "Next", model_));
+  EXPECT_LE(select_count, 3u);
+  EXPECT_EQ(message_body_reads, 0u);
+  EXPECT_EQ(next.user_message.parent_id, first.assistant_message.id);
+  EXPECT_EQ(next.assistant_message.parent_id, next.user_message.id);
+  const auto replay = Value(history_->BeginTurn(user_, id, "second", "Next", model_));
+  EXPECT_FALSE(replay.created);
+  EXPECT_GT(message_body_reads, 0u) << "Replay must exercise the message body read counter";
+  for (const auto &pair : {std::pair{&next.user_message, &replay.user_message},
+                           std::pair{&next.assistant_message, &replay.assistant_message}})
+  {
+    const auto &[created, stored] = pair;
+    EXPECT_EQ(created->id, stored->id);
+    EXPECT_EQ(created->conversation_id, stored->conversation_id);
+    EXPECT_EQ(created->parent_id, stored->parent_id);
+    EXPECT_EQ(created->role, stored->role);
+    EXPECT_EQ(created->state, stored->state);
+    EXPECT_EQ(created->content, stored->content);
+    EXPECT_EQ(created->created_at, stored->created_at);
+    EXPECT_EQ(created->updated_at, stored->updated_at);
+    EXPECT_EQ(created->generation_id, stored->generation_id);
+    EXPECT_EQ(created->generation_model.model, stored->generation_model.model);
+  }
+
+  auto generation = Ref(id, next);
+  Value(history_->SaveProgress(generation, {1, "partial", std::string(65536, 'r')}));
+  message_body_reads = 0;
+  Value(history_->RenewLease(generation));
+  generation.generation_id = "SECOND";
+  ExpectError(history_->RenewLease(generation), ErrorCode::Conflict);
+  EXPECT_EQ(message_body_reads, 0u);
 }
 
 TEST_F(HistoryIntegration, ReplyVersionsShareAQuestionAndSwitchToTheirOwnTurns)

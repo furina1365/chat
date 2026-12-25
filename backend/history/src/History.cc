@@ -216,11 +216,17 @@ struct History::Impl
     }
     return std::move(owner.conversation);
   }
+  Row ReadFields(db::MySql::Connection &connection, ConversationId conversation, MessageId id,
+                 const std::string &columns)
+  {
+    auto rows = db::Take(connection.Query("SELECT " + columns + " FROM messages WHERE id=? AND conversation_id=?",
+                                          {id, conversation}));
+    if (rows.values.empty()) throw Error{ErrorCode::NotFound, "消息不存在。"};
+    return std::move(rows.values.front());
+  }
   Message Read(db::MySql::Connection &connection, ConversationId conversation, MessageId id)
   {
-    auto rows = db::Take(connection.Query("SELECT " + message_columns + " FROM messages WHERE id=? AND conversation_id=?", {id, conversation}));
-    if (rows.values.empty()) throw Error{ErrorCode::NotFound, "消息不存在。"};
-    return ReadMessage(rows.values.front());
+    return ReadMessage(ReadFields(connection, conversation, id, message_columns));
   }
   std::vector<Message> Context(db::MySql::Connection &connection, ConversationId conversation, MessageId last, std::size_t limit)
   {
@@ -385,7 +391,7 @@ struct History::Impl
       ReadAttachments(connection, question);
       if (HasImages(question)) RequireImageSupport(supports_images);
     }
-    else if (previous_current && Read(connection, conversation, *previous_current).role != Role::Assistant)
+    else if (previous_current && db::Text(ReadFields(connection, conversation, *previous_current, "role"), 0) != "assistant")
       throw Error{ErrorCode::Conflict, "上一条消息还没有回复，请先重试。"};
     if (const auto error = attachments::CheckForTurn(connection, user, conversation, files, supports_images))
       throw Error{error->code == attachments::SelectionError::NotFound ? ErrorCode::NotFound : ErrorCode::InvalidRequest,
@@ -395,7 +401,11 @@ struct History::Impl
     if (!regenerate)
     {
       auto inserted = db::Take(connection.Execute("INSERT INTO messages(conversation_id,parent_id,role,state,content,reasoning,created_at,updated_at) VALUES(?,?,'user','completed',?,'',?,?)", {conversation, Id(previous_current), content, now, now}));
-      question = Read(connection, conversation, inserted.insert_id);
+      question.id = inserted.insert_id;
+      question.conversation_id = conversation;
+      question.parent_id = previous_current;
+      question.content = content;
+      question.created_at = question.updated_at = Time(now);
       if (!files.empty())
       {
         attachments::Bind(connection, conversation, question.id, files);
@@ -406,7 +416,15 @@ struct History::Impl
         "INSERT INTO messages(conversation_id,parent_id,role,state,content,reasoning,created_at,updated_at,"
         "generation_id,model_provider,model_name,reasoning_effort) VALUES(?,?,'assistant','generating','','',?,?,?,?,?,?)",
         {conversation, question.id, now, now, request_id, model.provider, model.model, model.reasoning_effort}));
-    auto answer = Read(connection, conversation, inserted.insert_id);
+    Message answer;
+    answer.id = inserted.insert_id;
+    answer.conversation_id = conversation;
+    answer.parent_id = question.id;
+    answer.role = Role::Assistant;
+    answer.state = MessageState::Generating;
+    answer.created_at = answer.updated_at = Time(now);
+    answer.generation_id = request_id;
+    answer.generation_model = model;
     Remember(connection, conversation, request_id, hash, question.id, answer.id);
     if (regenerate)
       db::Take(connection.Execute("UPDATE conversations SET active_message_id=?,generation_deadline=?,updated_at=? WHERE id=?", {answer.id, now + lease_ms, now, conversation}));
@@ -571,9 +589,9 @@ struct History::Impl
     auto connection = db::Take(mysql.Acquire());
     db::Take(connection.Begin());
     auto owner = Owner(connection, user, conversation, true);
-    auto value = Read(connection, conversation, message);
-    if (value.role != Role::Assistant) throw Error{ErrorCode::InvalidRequest, "只能续租助手回复。"};
-    if (value.state != MessageState::Generating || value.generation_id != generation_id)
+    const auto fields = ReadFields(connection, conversation, message, "role,state,generation_id");
+    if (fields[0] != "assistant") throw Error{ErrorCode::InvalidRequest, "只能续租助手回复。"};
+    if (fields[1] != "generating" || fields[2] != generation_id)
       throw Error{ErrorCode::Conflict, "回复已结束，请停止旧的生成任务。"};
     auto now = db::NowMs();
     if (!HasGenerationLease(owner, message, Time(now)))
