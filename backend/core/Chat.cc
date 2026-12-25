@@ -71,12 +71,18 @@ int RunChatServer(const ServerConfig &config)
       throw std::runtime_error("test internal error");
     });
   }
-  router.SetFallback([http](const HttpRequest &request, const auto &response)
+  using chat::detail::FrontendFiles;
+#ifdef NDEBUG
+  const FrontendFiles frontend("frontend", FrontendFiles::Mode::Preload);
+#else
+  const FrontendFiles frontend("frontend", FrontendFiles::Mode::OnDemand);
+#endif
+  router.SetFallback([http, &frontend](const HttpRequest &request, const auto &response)
   {
     if (request.method == "OPTIONS")
       chat::detail::Prepare(request, response, http);
     else if (request.method == "GET")
-      chat::detail::ServeFrontendFile(request, response, "frontend");
+      frontend.Serve(request, response);
     else
       response->Reply("405 Method Not Allowed", R"({"error":"不支持此请求方法或路径。"})");
   });

@@ -47,11 +47,16 @@ protected:
     ASSERT_TRUE(output);
   }
 
-  std::string Get(const std::string &path) const
+  std::string Get(const FrontendFiles &files, const std::string &path) const
   {
     const auto response = Response();
-    ServeFrontendFile({"GET", path, {}, {}}, response, frontend_);
+    files.Serve({"GET", path, {}, {}}, response);
     return HttpResponseTestPeer::Output(*response);
+  }
+
+  std::string Get(const std::string &path) const
+  {
+    return Get(FrontendFiles(frontend_, FrontendFiles::Mode::OnDemand), path);
   }
 
   void ExpectNotFound(const std::string &path, const std::string &message) const
@@ -111,10 +116,12 @@ TEST_F(FrontendTest, ServesOnlyRecognizedAssetsAndNumericConversationPaths)
       {"/favicon.svg?v=deadbeef01", "image/svg+xml", "<svg/>", "public, max-age=31536000, immutable"},
       {"/vendor/fonts/KaTeX_Main.woff2", "font/woff2", font, "public, max-age=604800"},
   };
+  const FrontendFiles cached(frontend_, FrontendFiles::Mode::Preload);
   for (const auto &item : cases)
   {
     SCOPED_TRACE(item.path);
     const auto wire = Get(item.path);
+    EXPECT_EQ(Get(cached, item.path), wire);
     EXPECT_EQ(wire.find("HTTP/1.1 200 OK\r\n"), 0U);
     EXPECT_NE(wire.find("\r\nContent-Type: " + item.mime + "\r\n"), wire.npos);
     EXPECT_NE(wire.find("\r\nCache-Control: " + item.cache_control + "\r\n"), wire.npos);
@@ -122,6 +129,40 @@ TEST_F(FrontendTest, ServesOnlyRecognizedAssetsAndNumericConversationPaths)
     ASSERT_NE(separator, wire.npos);
     EXPECT_EQ(wire.substr(separator + 4), item.content);
   }
+}
+
+TEST_F(FrontendTest, PreloadsByFilenameAndKeepsRequestHeadersIndependent)
+{
+  Write("index.html", "chat <!-- CHAT_BUILD_TAG -->");
+  Write("src/app.js", "original");
+  Write("vendor/fonts/KaTeX_Main.woff2", "font");
+  const FrontendFiles cached(frontend_, FrontendFiles::Mode::Preload);
+  const auto home = Get("/");
+  const auto versioned = Get("/src/app.js?v=1");
+  const auto plain = Get("/src/app.js");
+  const auto font = Get("/vendor/fonts/KaTeX_Main.woff2");
+  std::filesystem::remove_all(frontend_);
+  EXPECT_EQ(Get(cached, "/c/42"), home);
+  EXPECT_EQ(Get(cached, "/index.html"), home);
+  EXPECT_EQ(Get(cached, "/src/app.js?v=2"), versioned);
+  EXPECT_EQ(Get(cached, "/src/app.js"), plain);
+  EXPECT_EQ(Get(cached, "/vendor/fonts/KaTeX_Main.woff2"), font);
+
+  Write("src/app.js", "updated");
+  EXPECT_NE(Get("/src/app.js"), plain);
+  EXPECT_EQ(Get(cached, "/src/app.js"), plain);
+  EXPECT_EQ(Get(cached, "/admin"), Get("/admin"));
+  Write("admin.html", "newly installed");
+  EXPECT_EQ(Get(cached, "/admin/"), Get("/admin/"));
+}
+
+TEST_F(FrontendTest, ServesOversizedAssetsOnDemand)
+{
+  Write("src/app.js", "");
+  std::filesystem::resize_file(frontend_ / "src/app.js", 8 * 1024 * 1024 + 1);
+  const FrontendFiles cached(frontend_, FrontendFiles::Mode::Preload);
+  Write("src/app.js", "replacement");
+  EXPECT_EQ(Get(cached, "/src/app.js"), Get("/src/app.js"));
 }
 
 TEST_F(FrontendTest, DistinguishesUnrecognizedPathsFromMissingAssets)
