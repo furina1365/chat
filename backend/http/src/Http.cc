@@ -5,12 +5,20 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <iostream>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
 
 class HttpConnection final : public TcpConnection
 {
 public:
   HttpConnection(EventLoop *loop, int fd, const HttpHandler &handler, const HttpRouter *routes)
-      : TcpConnection(loop, fd), loop_(loop), handler_(handler), parser_(routes) {}
+      : TcpConnection(loop, fd), loop_(loop), handler_(handler), parser_(routes)
+  {
+    // 大文件分段写入，最后一个短分段无需等待前一段的 ACK。
+    const int enabled = 1;
+    ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled));
+  }
   ~HttpConnection() override { OnClose(); }
 
 protected:

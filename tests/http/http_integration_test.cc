@@ -60,6 +60,22 @@ chat::test::Response Request(std::string_view bytes, bool fragment = false, bool
   return response;
 }
 
+TEST(HttpServer, EnablesTcpNoDelayOnHttpSockets)
+{
+  EventLoop loop;
+  ASSERT_TRUE(loop.Init());
+  Socket socket_fd(::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+  ASSERT_GE(socket_fd.fd(), 0);
+  const HttpHandler handler = [](const auto &, const auto &) {};
+  auto connection = http::detail::MakeConnection(&loop, socket_fd.Release(), handler);
+  int enabled = 0;
+  socklen_t size = sizeof(enabled);
+  EXPECT_EQ(getsockopt(connection->fd(), IPPROTO_TCP, TCP_NODELAY, &enabled, &size), 0);
+  EXPECT_EQ(enabled, 1);
+  connection->Stop();
+  loop.Shutdown();
+}
+
 TEST(HttpServer, HTTP01_FragmentedEchoAndHello)
 {
   const auto hello = Request("GET /api/hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
